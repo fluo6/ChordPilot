@@ -924,6 +924,12 @@ fresh power(f, t) = max(0, current power(f, t)
                 Metronome
                 <input id="metronomeEnabledInput" type="checkbox" />
               </label>
+              <label>Practice click
+                <select id="metronomeRateInput">
+                  <option value="beat">Every beat</option>
+                  <option value="bar">Bar starts only</option>
+                </select>
+              </label>
               <label class="arrangement-metronome-volume" title="Metronome volume">
                 Click
                 <input id="metronomeVolumeInput" type="range" min="0" max="1" step="0.01" value="0.45" />

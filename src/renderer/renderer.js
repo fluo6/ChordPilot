@@ -50,6 +50,7 @@ elements.arrangementPlaybackRateInput.addEventListener("change", () => {
   applyStudyPlaybackSettings();
 });
 elements.metronomeEnabledInput.addEventListener("change", () => setMetronomeEnabled(elements.metronomeEnabledInput.checked));
+elements.metronomeRateInput.addEventListener("change", () => setMetronomeRate(elements.metronomeRateInput.value));
 elements.metronomeVolumeInput.addEventListener("input", () => setMetronomeVolume(elements.metronomeVolumeInput.value));
 elements.audioPlayer.addEventListener("timeupdate", () => {
   updateActiveBarFromPlayback();

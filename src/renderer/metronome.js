@@ -102,6 +102,7 @@ function applyMetronomeSettings() {
   state.metronomeEnabled = Boolean(state.metronomeEnabled);
   state.metronomeVolume = Math.max(0, Math.min(1, Number(state.metronomeVolume) || 0));
   elements.metronomeEnabledInput.checked = state.metronomeEnabled;
+  elements.metronomeRateInput.value = state.metronomeRate;
   elements.metronomeVolumeInput.value = String(state.metronomeVolume);
   elements.metronomeVolumeText.textContent = `${Math.round(state.metronomeVolume * 100)}%`;
   elements.metronomeVolumeInput.disabled = !state.metronomeEnabled;
@@ -124,7 +125,22 @@ function setMetronomeVolume(value) {
   applyMetronomeSettings();
 }
 
+function setMetronomeRate(value) {
+  state.metronomeRate = value === "bar" ? "bar" : "beat";
+  // Keep already sounded clicks marked when switching inside the look-behind window.
+  for (const [key, tick] of metronomeScheduledTicks) {
+    if (tick.startTime > metronomeContext.currentTime) {
+      tick.oscillator?.stop();
+      metronomeScheduledTicks.delete(key);
+    }
+  }
+  applyMetronomeSettings();
+}
+
 function resetMetronomeSchedule() {
+  for (const tick of metronomeScheduledTicks.values()) {
+    if (tick.startTime > metronomeContext.currentTime) tick.oscillator?.stop();
+  }
   metronomeScheduledTicks.clear();
 }
 
@@ -168,21 +184,22 @@ function scheduleMetronomeTicks() {
   const ticks = collectMetronomeTicks(mediaTime - 0.02, mediaTime + mediaLookahead);
 
   ticks.forEach((tick) => {
-    if (metronomeScheduledTicks.has(tick.key)) {
+    if (metronomeScheduledTicks.has(tick.time)) {
       return;
     }
     const secondsUntilTick = (tick.time - mediaTime) / playbackRate;
     if (secondsUntilTick < -0.04) {
       return;
     }
-    metronomeScheduledTicks.set(tick.key, tick.time);
-    playMetronomeClick(context, context.currentTime + Math.max(0, secondsUntilTick), tick.accented);
+    const startTime = context.currentTime + Math.max(0, secondsUntilTick);
+    const oscillator = playMetronomeClick(context, startTime, tick.accented);
+    metronomeScheduledTicks.set(tick.time, { startTime, oscillator });
   });
 
   const pruneBefore = mediaTime - metronomeSecondsPerBeat() * metronomeBeatsPerBar();
-  metronomeScheduledTicks.forEach((time, key) => {
+  metronomeScheduledTicks.forEach((tick, time) => {
     if (time < pruneBefore) {
-      metronomeScheduledTicks.delete(key);
+      metronomeScheduledTicks.delete(time);
     }
   });
 }
@@ -191,17 +208,25 @@ function collectMetronomeTicks(startTime, endTime) {
   const secondsPerBeat = metronomeSecondsPerBeat();
   const beatsPerBar = metronomeBeatsPerBar();
   const bars = Array.isArray(state.chart?.bars) ? state.chart.bars : [];
+  const barOnly = state.metronomeRate === "bar";
+  const duration = Number(state.chart?.duration) || Infinity;
+  if (barOnly && bars.length) {
+    return bars.filter(bar => !bar.pickup_beats && bar.start != null).map(bar => Number(bar.start))
+      .filter(time => Number.isFinite(time) && time >= 0 && time >= startTime && time <= endTime && time < duration)
+      .map(time => ({ time, accented: true, key: `bar-start:${time}` }));
+  }
   const measured = [...new Set((state.chart?.beat_times || []).filter(Number.isFinite))].sort((a,b)=>a-b);
   if (measured.length) {
-    const duration = Number(state.chart.duration) || Infinity;
-    return measured.filter(time=>time>=0 && time>=startTime && time<=endTime && time<duration).map(time=>({
+    return measured.filter((time, index) => (!barOnly || index % beatsPerBar === 0)
+      && time>=0 && time>=startTime && time<=endTime && time<duration).map(time=>({
       time,
-      accented: bars.some(bar=>!bar.pickup_beats && Math.abs(Number(bar.start)-time)<.001),
+      accented: barOnly || bars.some(bar=>!bar.pickup_beats && Math.abs(Number(bar.start)-time)<.001),
       key: `beat:${time.toFixed(3)}`
     }));
   }
   if (!bars.length) {
-    return collectGridMetronomeTicks(startTime, endTime, secondsPerBeat, beatsPerBar);
+    const ticks = collectGridMetronomeTicks(startTime, endTime, secondsPerBeat, beatsPerBar);
+    return barOnly ? ticks.filter(tick => tick.accented && tick.time < duration) : ticks;
   }
 
   const ticks = [];
@@ -272,4 +297,5 @@ function playMetronomeClick(context, startTime, accented) {
   gain.connect(context.destination);
   oscillator.start(startTime);
   oscillator.stop(startTime + duration + 0.02);
+  return oscillator;
 }

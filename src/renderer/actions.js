@@ -731,6 +731,7 @@ function buildSessionPayload() {
       masterVolume: state.masterVolume,
       playbackRate: state.playbackRate,
       metronomeEnabled: state.metronomeEnabled,
+      metronomeRate: state.metronomeRate,
       metronomeVolume: state.metronomeVolume,
       tuningReferenceHz: state.tuningReferenceHz,
       timelineZoom: state.timelineZoom,
@@ -802,6 +803,7 @@ function restoreSessionPayload(session) {
   state.masterVolume = Number.isFinite(Number(session.ui?.masterVolume)) ? Number(session.ui.masterVolume) : state.masterVolume;
   state.playbackRate = Number.isFinite(Number(session.ui?.playbackRate)) ? Number(session.ui.playbackRate) : 1;
   state.metronomeEnabled = Boolean(session.ui?.metronomeEnabled);
+  state.metronomeRate = session.ui?.metronomeRate === "bar" ? "bar" : "beat";
   state.metronomeVolume = Number.isFinite(Number(session.ui?.metronomeVolume)) ? Number(session.ui.metronomeVolume) : state.metronomeVolume;
   state.tuningReferenceHz = Number.isFinite(Number(session.ui?.tuningReferenceHz)) ? Number(session.ui.tuningReferenceHz) : 440;
   state.timelineZoom = Number(session.ui?.timelineZoom) || 1;

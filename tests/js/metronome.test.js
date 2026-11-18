@@ -65,6 +65,48 @@ test("click scheduling validates context and silent volume", () => {
   assert.equal(created, 0);
 });
 
+test("bar-start practice clicks follow saved bars, including after a pickup or seek", () => {
+  const chart = { time_signature: "3/4", duration: 3.5, beat_times: [0, .5, 1, 1.5, 2, 2.5, 3],
+    bars: [{start: 0, pickup_beats: 2}, {start: 1.02}, {start: 2.55}, {start: 3.5}] };
+  const m = load(chart);
+  m.context.state.metronomeRate = "bar";
+  const times = (start) => plain(m.collectMetronomeTicks(start, 4)).map(t => t.time);
+  assert.deepEqual(times(0), [1.02, 2.55]);
+  assert.deepEqual(times(2), [2.55]);
+  m.context.state.chart = {time_signature: "3/4", beat_times: [.1, .48, .87, 1.24, 1.63, 2, 2.38]};
+  assert.deepEqual(times(1), [1.24, 2.38]);
+  m.context.state.chart = {time_signature: "3/4", tempo: 120};
+  assert.deepEqual(times(1), [1.5, 3]);
+});
+
+test("switching practice rate during playback cancels the queued beat and can restore it", () => {
+  const voices = [];
+  const param = { setValueAtTime() {}, exponentialRampToValueAtTime() {} };
+  const audio = { currentTime: 10, createGain: () => ({gain: param, connect() {}}),
+    createOscillator() {
+      const voice = { frequency: param, connect() {}, start(t) { this.when = t; },
+        stop(t) { this.cancelled = t === undefined; } };
+      voices.push(voice);
+      return voice;
+    } };
+  const state = {metronomeEnabled: true, metronomeVolume: .5,
+    chart: {bars: [{start: 0}], beat_times: [0, .5, 1]}};
+  const elements = {audioPlayer: {paused: false, currentTime: .4}, metronomeRateInput: {},
+    metronomeEnabledInput: {}, metronomeVolumeInput: {}, metronomeVolumeText: {}};
+  const m = loadScript("src/renderer/metronome.js", ["startMetronome", "setMetronomeRate"], {
+    state, elements, window: {AudioContext: function () {return audio;}, setInterval: () => 1}
+  });
+  m.startMetronome();
+  m.setMetronomeRate("bar");
+  assert.equal(elements.metronomeRateInput.value, "bar");
+  assert.equal(voices.length, 1);
+  assert.equal(voices[0].cancelled, true);
+  m.setMetronomeRate("beat");
+  assert.equal(voices.length, 2);
+  assert.equal(voices[1].when, 10.1);
+  assert.equal(voices[1].cancelled, false);
+});
+
 test('pickup clicks retain timing without a false downbeat accent',()=>{
   const ticks=plain(load({time_signature:'4/4',tempo:120,duration:3,
     beat_times:[0,.5,1,1.5,2,2.5],bars:[{start:0,pickup_beats:2},{start:1}]}).collectMetronomeTicks(0,3));
