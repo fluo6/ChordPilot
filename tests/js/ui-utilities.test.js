@@ -659,3 +659,31 @@ test("copying lyrics preserves manual edits and maps matching bars", () => {
     { number: 3 }
   ]);
 });
+
+test("isolated accompaniment lanes start muted and replace the combined lane on Solo", () => {
+  const state = { stemPlayers: [], soloStem: null, useStemMixPlayback: false, chart: {} };
+  const api = loadScript("src/renderer/stems.js", ["createStemPlayers", "isStemAudible", "stemLaneLabel"], {
+    state,
+    elements: { audioPlayer: { muted: false }, tableStemMixer: null },
+    Audio: class FakeAudio { constructor(url) { this.src = url; } pause() {} }
+  });
+  const ok = api.createStemPlayers({
+    ok: true,
+    stems: [{ name: "vocals", url: "v.wav" }, { name: "other", url: "o.wav" }],
+    extra_stems: [{ name: "guitar", url: "g.wav" }, { name: "piano", url: "p.wav" },
+      { name: "other_residual", url: "r.wav" }]
+  });
+  assert.equal(ok, true);
+  assert.equal(state.stemPlayers.length, 5);
+  const remaining = state.stemPlayers.find(p => p.stem.name === "other_residual");
+  const other = state.stemPlayers.find(p => p.stem.name === "other");
+  assert.equal(remaining.isExtra, true);
+  assert.equal(remaining.muted, true);
+  assert.equal(api.stemLaneLabel(remaining.stem.name), "Remaining accompaniment");
+  assert.equal(api.stemLaneLabel(other.stem.name, true), "Other (combined)");
+  assert.equal(api.isStemAudible(other), true);
+  assert.equal(api.isStemAudible(remaining), false);
+  state.soloStem = "other_residual";
+  assert.equal(api.isStemAudible(remaining), true);
+  assert.equal(api.isStemAudible(other), false);
+});

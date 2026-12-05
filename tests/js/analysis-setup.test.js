@@ -38,9 +38,11 @@ function environment(targets = ['chords'], fresh = false) {
     syncMetaToState() {}, updateButtons() {},
     setAnalysisActive(value) {state.isAnalyzing = value;},
     showErrorDialog(...args) {errors.push(args);},
-    addJob(message, status) {state.jobs.unshift({message, status});},
+    renderJobs() {},
     collectAnalysisOptions: () => ({lyrics_enabled: elements.lyricsEnabledInput.checked})
   });
+  const shell = read('shell.js');
+  vm.runInContext(shell.slice(shell.indexOf('function addJob('), shell.indexOf('function setView(')), context);
   for (const file of ['actions.js','drum-actions.js','melody-actions.js','analysis-workspace.js','prototype-workspace.js']) {
     const source = read(file).split('(function initializeAnalysisWorkspace(){')[0].split('(function initializePrototypeWorkspace(){')[0];
     vm.runInContext(source, context, {filename: file});
@@ -64,6 +66,36 @@ test('one setup state supports repeated open/hide and retains controls and retur
     assert.equal(env.active(), trigger);assert.equal(field.value, '73');assert.equal(field.checked, true);
   }
   assert.equal(env.calls.length, 0, 'opening setup never starts processing');
+});
+
+test('a chord refresh completes the same log row it started', async () => {
+  const env = environment();
+  const result = {bars: [{chord: 'Dm'}]};
+  env.context.window.chordPilot.analyze = async () => {
+    assert.equal(env.state.jobs[0].status, 'running');
+    return result;
+  };
+  assert.equal(await env.context.runAnalysisWithOptions({}, 'Refreshing chords', 'Reanalysing chords'), result);
+  assert.equal(env.state.jobs.length, 1);
+  assert.equal(env.state.jobs[0].status, 'done');
+  assert.equal(env.state.jobs[0].message, 'Reanalysing chords ready');
+  assert.equal(env.state.isAnalyzing, false);
+});
+
+test('analysis progress distinguishes vocal separation, rhythm and chord ranking', () => {
+  const {context, state} = environment();
+  const shell = read('shell.js');
+  vm.runInContext(shell.slice(shell.indexOf('function updateAnalysisProgressMessage('), shell.indexOf('function appendLog(')), context);
+  state.isAnalyzing = true;
+  context.elements.logActiveText = {};
+  for (const [line, label] of [
+    ['stems: separating vocals/instrumental with RoFormer (model)', 'Separating vocals (BS-RoFormer)...'],
+    ['hq: estimating beat grid from drums', 'Estimating tempo & beats...'],
+    ['chords: Ranking chord candidates across 245 intervals', 'Ranking chord candidates across 245 intervals...']
+  ]) {
+    context.updateAnalysisProgressMessage(line);
+    assert.equal(context.elements.logActiveText.textContent, label);
+  }
 });
 
 for (const [target, expected] of [['chords','analyze'], ['lyrics','analyze'], ['drums','analyzeDrums'], ['melody','analyzeMelody'], ['stems','prepareStems']]) {
@@ -95,6 +127,27 @@ test('busy, absent source and fresh audio without Chords cannot dispatch process
     if (condition === 'missing') env.state.audio.exists = false;
     await env.run();assert.equal(env.calls.length, 0);
   }
+});
+
+test('Separate Stems opens the model controls and runs only stem preparation', async () => {
+  const env = environment();
+  env.context.elements.demucsModelInput = env.node('demucsModelInput');
+  env.context.collectAnalysisOptions = () => ({demucs_model: 'htdemucs_6s', vocal_separator: 'roformer'});
+  env.context.window.chordPilot.prepareStems = async (...args) => {
+    env.calls.push(args);
+    return {ok: true, stems: [{name: 'vocals'}], extra_stems: [{name: 'guitar'}, {name: 'piano'}]};
+  };
+  const chart = env.state.chart;
+  env.context.openStemSeparation({currentTarget: env.node('separateStemsBtn')});
+  assert.equal(env.node('stemSeparationSettings').open, true);
+  assert.equal(env.active(), env.node('demucsModelInput'));
+  assert.equal(env.calls.length, 0);
+  await env.context.runStemSeparation();
+  assert.deepEqual(env.calls, [['original.wav', {demucs_model: 'htdemucs_6s', vocal_separator: 'roformer'}]]);
+  assert.equal(env.state.chart, chart);
+  assert.equal(chart.bars[0].chord, 'C');
+  assert.equal(chart.stems.extra_stems[0].name, 'guitar');
+  assert.equal(env.node('analysisSettingsDock').hidden, true);
 });
 
 test('source wiring keeps routes, advanced controls, keyboard Hide and one visible Run workflow', () => {

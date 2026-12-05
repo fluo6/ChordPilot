@@ -116,7 +116,9 @@ DEFAULT_ANALYSIS_OPTIONS = {
     "overtone_weighting": 0.5,
     "simplify_chords": True,
     "chord_source": "auto",
-    "demucs_model": "htdemucs",
+    "demucs_model": "htdemucs_6s",
+    "vocal_separator": "auto",
+    "dereverb": False,
     "require_stems": False,
     "use_cache": True,
     "structure_enabled": False,
@@ -214,7 +216,10 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if chord_source not in {"auto", "other", "accompaniment", "bass", "vocals", "drums", "full_mix"}:
         chord_source = "auto"
     options["chord_source"] = chord_source
-    options["demucs_model"] = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs"
+    options["demucs_model"] = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs_6s"
+    vocal_sep = str(raw.get("vocal_separator") or options["vocal_separator"]).strip().lower()
+    options["vocal_separator"] = vocal_sep if vocal_sep in {"auto", "roformer", "demucs"} else "auto"
+    options["dereverb"] = bool(raw.get("dereverb", options["dereverb"]))
     options["require_stems"] = bool(raw.get("require_stems", options["require_stems"]))
     options["use_cache"] = bool(raw.get("use_cache", options["use_cache"]))
     options['structure_enabled'] = raw.get('structure_enabled') is True
@@ -238,3 +243,61 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
 def options_cache_suffix(options: dict[str, Any]) -> str:
     payload = json.dumps(options, sort_keys=True).encode("utf8")
     return hashlib.sha256(payload).hexdigest()[:10]
+
+
+def is_cuda_oom(exc: BaseException) -> bool:
+    """Return True when an exception indicates a CUDA memory allocation failure."""
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        cuda_oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+        if isinstance(cuda_oom, type) and isinstance(exc, cuda_oom):
+            return True
+    if not isinstance(exc, (RuntimeError, MemoryError)):
+        return False
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "out of memory",
+            "cublas_status_alloc_failed",
+            "cuda error: out of memory",
+            "cudnn_status_alloc_failed",
+        )
+    )
+
+
+def clear_cuda_cache() -> None:
+    """Best-effort release of unused Python objects and PyTorch CUDA allocator blocks."""
+    try:
+        import gc
+        gc.collect()
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def resolve_torch_device(probe_mb: int = 64) -> str:
+    """Pick 'cuda' only when an actual allocation probe succeeds, otherwise 'cpu'."""
+    configured = os.environ.get("CHORDPILOT_TORCH_DEVICE", "").strip().lower()
+    if configured in {"cuda", "cpu"}:
+        return configured
+    try:
+        torch = __import__("torch")
+    except Exception:
+        return "cpu"
+    if not torch.cuda.is_available():
+        return "cpu"
+    if probe_mb > 0 and callable(getattr(torch, "empty", None)):
+        try:
+            elements = max(1, int(probe_mb) * 1024 * 1024 // 4)
+            buf = torch.empty((elements,), dtype=torch.float32, device="cuda")
+            del buf
+        except Exception as exc:
+            if is_cuda_oom(exc) or isinstance(exc, (RuntimeError, MemoryError)):
+                clear_cuda_cache()
+                log(f"torch: CUDA {probe_mb}MB probe failed ({exc}); falling back to CPU")
+                return "cpu"
+            raise
+    return "cuda"

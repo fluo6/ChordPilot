@@ -12,7 +12,8 @@ async function runDrumJob(prepare = false, force = false) {
   renderBars();addJob(label, 'running');appendLog(`drums: ${label.toLowerCase()}`);
   try {
     if (prepare) {
-      const stems = await window.chordPilot.prepareStems(audioPath);
+      const opts = typeof collectAnalysisOptions === 'function' ? collectAnalysisOptions() : undefined;
+      const stems = await window.chordPilot.prepareStems(audioPath, opts);
       if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
       if (!current()) return;
       chart.stems = stems;
@@ -20,7 +21,8 @@ async function runDrumJob(prepare = false, force = false) {
       if (chart.drums) chart.drums = {...chart.drums, stale:true};
       if (chart.melody) chart.melody = {...chart.melody, stale:true};
       renderStems(stems);
-      setStatus('Stems ready. Select Analyse Drums to create the drum sheet.');
+      const names = [...stems.stems, ...(stems.extra_stems || [])].map(stem => stem.name);
+      setStatus(`Stems ready · ${names.join(', ')}`);
     } else {
       const result = await window.chordPilot.analyzeDrums({audioPath,force});
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
@@ -33,7 +35,7 @@ async function runDrumJob(prepare = false, force = false) {
     appendLog(`drums: ${error.message}`);addJob(`${label} failed: ${error.message}`, 'error');
     if (current()) {
       state.drumError = {chart,message:error.message};
-      setStatus(error.message);showErrorDialog('Drum Analysis',error.message);
+      setStatus(error.message);showErrorDialog(prepare ? 'Stem Separation' : 'Drum Analysis',error.message);
     }
   } finally {
     state.drumBusy = false;setAnalysisActive(false);updateButtons();renderBars();renderHome();

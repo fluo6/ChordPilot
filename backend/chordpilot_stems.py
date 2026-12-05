@@ -4,6 +4,11 @@ from chordpilot_common import *
 from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks
 from chordpilot_cache import cache_key, cache_root, stems_cache_dir
 
+AUX_STEM_NAMES = ["piano", "guitar"]
+DEFAULT_ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+DEFAULT_DEREVERB_MODEL = "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt"
+
+
 def stem_info(name: str, path: Path) -> dict[str, Any]:
     duration = audio_duration(path)
     return {
@@ -14,13 +19,112 @@ def stem_info(name: str, path: Path) -> dict[str, Any]:
         "status": "ready" if path.exists() else "missing",
     }
 
-def find_existing_stems(stems_dir: Path) -> dict[str, Path]:
+def find_existing_stems(stems_dir: Path, include_aux: bool = False) -> dict[str, Path]:
     found: dict[str, Path] = {}
-    for name in STEM_NAMES:
+    names = STEM_NAMES + (AUX_STEM_NAMES if include_aux else [])
+    for name in names:
         candidates = list(stems_dir.rglob(f"{name}.wav"))
         if candidates:
             found[name] = candidates[0]
     return found
+
+
+def resolve_audio_separator_command() -> list[str] | None:
+    configured = os.environ.get("CHORDPILOT_AUDIO_SEPARATOR", "").strip()
+    if configured:
+        configured_path = Path(configured)
+        if path_exists_or_denied(configured_path):
+            return [str(configured_path)]
+        return configured.split()
+    repo_root = Path(__file__).resolve().parents[1]
+    local_bin = repo_root / ".tool-cache" / "separator" / "venv" / (
+        "Scripts/audio-separator.exe" if os.name == "nt" else "bin/audio-separator"
+    )
+    if path_exists_or_denied(local_bin):
+        return [str(local_bin)]
+    exe = shutil.which("audio-separator")
+    if exe:
+        return [exe]
+    if importlib.util.find_spec("audio_separator"):
+        return [sys.executable, "-m", "audio_separator.utils.cli"]
+    return None
+
+
+def pick_separator_output(paths: Iterable[Path], tokens: tuple[str, ...], exclude: tuple[str, ...] = ()) -> Path | None:
+    for candidate in sorted(paths, key=lambda p: p.name.lower()):
+        stem_lower = candidate.stem.lower()
+        if any(ex in stem_lower for ex in exclude):
+            continue
+        if any(token in stem_lower for token in tokens):
+            return candidate
+    return None
+
+
+def separate_with_audio_separator(input_path: Path, output_dir: Path, model_filename: str) -> list[Path]:
+    cmd = resolve_audio_separator_command()
+    if not cmd:
+        raise RuntimeError(
+            "Optional audio-separator tool is not installed. Install `pip install audio-separator[gpu]` "
+            "(or set CHORDPILOT_AUDIO_SEPARATOR) for RoFormer separation and De-Reverb."
+        )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model_dir = Path(
+        os.environ.get("CHORDPILOT_SEPARATOR_MODEL_DIR")
+        or (Path(__file__).resolve().parents[1] / ".tool-cache" / "separator" / "models")
+    )
+    model_dir.mkdir(parents=True, exist_ok=True)
+    before = {p.resolve() for p in output_dir.glob("*.wav")}
+    # Stage through a short temp directory and short filename to avoid Windows MAX_PATH failures
+    # when audio-separator appends model names and temporary suffixes to long song titles.
+    with tempfile.TemporaryDirectory(prefix="cp_sep_") as staging:
+        stage_dir = Path(staging)
+        short_input = stage_dir / f"in{input_path.suffix or '.wav'}"
+        try:
+            os.link(input_path, short_input)
+        except OSError:
+            shutil.copy2(input_path, short_input)
+        stage_out = stage_dir / "out"
+        stage_out.mkdir(parents=True, exist_ok=True)
+        full_cmd = [
+            *cmd,
+            str(short_input),
+            "--model_filename",
+            model_filename,
+            "--model_file_dir",
+            str(model_dir),
+            "--output_dir",
+            str(stage_out),
+            "--output_format",
+            "WAV",
+        ]
+        completed = subprocess.run(full_cmd, capture_output=True, text=True, env=demucs_env())
+        if completed.returncode != 0:
+            details = demucs_error_summary(completed.stdout, completed.stderr)
+            raise RuntimeError(f"audio-separator ({model_filename}) failed: {details}")
+        produced = []
+        for out_file in sorted(stage_out.glob("*.wav")):
+            dest = output_dir / out_file.name
+            shutil.move(str(out_file), str(dest))
+            produced.append(dest)
+    return produced or [p for p in sorted(output_dir.glob("*.wav")) if p.resolve() not in before]
+
+
+def dereverb_audio(input_path: Path, output_dir: Path | None = None, model_filename: str | None = None) -> Path:
+    """Remove studio reverb tail from an audio file using De-Reverb Mel-Band RoFormer."""
+    target_dir = output_dir or (stems_cache_dir(input_path) / "dereverb")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dry_target = target_dir / f"{input_path.stem}.dry.wav"
+    if dry_target.is_file():
+        return dry_target
+    model = str(model_filename or os.environ.get("CHORDPILOT_DEREVERB_MODEL") or DEFAULT_DEREVERB_MODEL).strip()
+    log(f"stems: removing reverb from {input_path.name} with {model}")
+    outputs = separate_with_audio_separator(input_path, target_dir, model)
+    chosen = pick_separator_output(outputs, ("noreverb", "no_reverb", "dry"))
+    if not chosen or not chosen.is_file():
+        raise RuntimeError(f"De-Reverb did not produce a dry output for {input_path.name}.")
+    if chosen.resolve() != dry_target.resolve():
+        shutil.copy2(chosen, dry_target)
+    return dry_target
 
 def resolve_demucs_command() -> list[str] | None:
     configured = os.environ.get("CHORDPILOT_DEMUCS", "").strip()
@@ -45,16 +149,7 @@ def resolve_demucs_command() -> list[str] | None:
     return None
 
 def resolve_demucs_device() -> str:
-    configured = os.environ.get("CHORDPILOT_TORCH_DEVICE", "").strip().lower()
-    if configured in {"cuda", "cpu"}:
-        return configured
-    try:
-        torch = __import__("torch")
-        if torch.cuda.is_available():
-            return "cuda"
-    except Exception:
-        pass
-    return "cpu"
+    return resolve_torch_device(probe_mb=128)
 
 def path_exists_or_denied(path: Path) -> bool:
     try:
@@ -80,77 +175,180 @@ def install_demucs_for_user() -> list[str] | None:
 
     return resolve_demucs_command()
 
-def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, Any]:
-    options = options or dict(DEFAULT_ANALYSIS_OPTIONS)
-    model_name = str(options.get("demucs_model", "htdemucs") or "htdemucs")
-    stems_dir = stems_cache_dir(path) / model_name
-    stems_dir.mkdir(parents=True, exist_ok=True)
-    existing = find_existing_stems(stems_dir)
-    if all(name in existing for name in STEM_NAMES):
-        log("stems: using cached Demucs stems")
-        return {
-            "ok": True,
-            "engine": "demucs cached",
-            "directory": str(stems_dir),
-            "stems": [stem_info(name, existing[name]) for name in STEM_NAMES],
-        }
+def _merge_six_stem_accompaniment(written: dict[str, Path]) -> None:
+    """Fold htdemucs_6s guitar/piano stems into other.wav so full harmonic accompaniment stays intact."""
+    other_path = written.get("other")
+    aux_paths = [written[name] for name in AUX_STEM_NAMES if name in written and written[name].is_file()]
+    if not other_path or not other_path.is_file() or not aux_paths:
+        return
+    residual_path = other_path.with_name("other_residual.wav")
+    if residual_path.exists():
+        return
+    shutil.copy2(other_path, residual_path)
+    np = __import__("numpy")
+    scipy_io = __import__("scipy.io.wavfile", fromlist=["read", "write"])
+    sr, base_data = scipy_io.read(str(residual_path))
+    acc = pcm_to_float(base_data, np)
+    for aux_path in aux_paths:
+        aux_sr, aux_data = scipy_io.read(str(aux_path))
+        if aux_sr != sr or aux_data.shape != base_data.shape:
+            return
+        acc = acc + pcm_to_float(aux_data, np)
+    mixed = (np.clip(acc, -1.0, 1.0) * 32767.0).astype(np.int16)
+    scipy_io.write(str(other_path), sr, mixed)
 
+
+def _build_stems_payload(engine: str, stems_dir: Path, found: dict[str, Path]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": True,
+        "engine": engine,
+        "directory": str(stems_dir),
+        "stems": [stem_info(name, found[name]) for name in STEM_NAMES],
+    }
+    extra = [stem_info(name, found[name]) for name in AUX_STEM_NAMES if name in found]
+    residual = found["other"].with_name("other_residual.wav")
+    if extra and residual.is_file():
+        extra.append(stem_info("other_residual", residual))
+    if extra:
+        payload["extra_stems"] = extra
+    return payload
+
+
+def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, Any]:
+    opts = options or {}
+    model_name = str(opts.get("demucs_model") or os.environ.get("CHORDPILOT_DEMUCS_MODEL") or "htdemucs_6s").strip() or "htdemucs_6s"
+    requested_sep = str(opts.get("vocal_separator") or os.environ.get("CHORDPILOT_VOCAL_SEPARATOR") or "auto").strip().lower()
+    if requested_sep == "auto":
+        vocal_separator = "roformer" if resolve_audio_separator_command() else "demucs"
+    elif requested_sep in {"demucs", "roformer"}:
+        vocal_separator = requested_sep
+    else:
+        vocal_separator = "demucs"
+    dereverb = bool(opts.get("dereverb", False)) or os.environ.get("CHORDPILOT_DEREVERB", "").strip().lower() in {"1", "true", "yes"}
+
+    cache_tag = model_name
+    if vocal_separator == "roformer":
+        cache_tag += "-roformer"
+    if dereverb:
+        cache_tag += "-dry"
+
+    cache_dir = stems_cache_dir(path)
+    postprocess = vocal_separator == "roformer" or dereverb
+    # Older processed entries may contain raw or partially postprocessed stems.
+    if postprocess:
+        cache_dir = cache_dir / "processed-v1"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    stems_dir = cache_dir / cache_tag
+    existing = find_existing_stems(stems_dir, include_aux=True)
+    if all(name in existing for name in STEM_NAMES):
+        log(f"stems: using cached {cache_tag} stems")
+        return _build_stems_payload("demucs cached", stems_dir, existing)
+
+    if postprocess:
+        with tempfile.TemporaryDirectory(dir=cache_dir, prefix=".stems-") as staging:
+            pending = Path(staging) / "bundle"
+            engine, found = _separate_stems(path, pending, model_name, vocal_separator, dereverb, opts, cache_tag)
+            try:
+                pending.rename(stems_dir)
+            except OSError:
+                # A concurrent request may already have published the same result.
+                found = find_existing_stems(stems_dir, include_aux=True)
+                if not all(name in found for name in STEM_NAMES):
+                    raise
+            else:
+                found = {name: stems_dir / source.relative_to(pending) for name, source in found.items()}
+    else:
+        engine, found = _separate_stems(path, stems_dir, model_name, vocal_separator, dereverb, opts, cache_tag)
+
+    log("stems: separation complete")
+    return _build_stems_payload(engine, stems_dir, found)
+
+
+def _separate_stems(path: Path, stems_dir: Path, model_name: str, vocal_separator: str,
+                    dereverb: bool, opts: dict[str, Any], cache_tag: str) -> tuple[str, dict[str, Path]]:
+    stems_dir.mkdir(parents=True, exist_ok=True)
     ensure_demucs_available()
 
+    demucs_input = path
+    roformer_vocals: Path | None = None
+    if vocal_separator == "roformer":
+        roformer_model = str(opts.get("roformer_model") or os.environ.get("CHORDPILOT_ROFORMER_MODEL") or DEFAULT_ROFORMER_MODEL).strip()
+        log(f"stems: separating vocals/instrumental with RoFormer ({roformer_model})")
+        rf_outputs = separate_with_audio_separator(path, stems_dir / "roformer", roformer_model)
+        roformer_vocals = pick_separator_output(rf_outputs, ("vocal",), exclude=("no_vocal", "no vocal", "non_vocal", "inst"))
+        roformer_inst = pick_separator_output(rf_outputs, ("instrumental", "no_vocals", "no vocals", "inst"))
+        if not roformer_vocals or not roformer_inst:
+            raise RuntimeError("RoFormer separation did not produce both vocal and instrumental outputs.")
+        demucs_input = roformer_inst
+
+    used_internal = False
     try:
-        return run_demucs_internal(path, stems_dir, model_name)
+        internal_res = run_demucs_internal(demucs_input, stems_dir, model_name, stem_folder_name=path.stem)
+        used_internal = True
     except Exception as internal_error:
         log(f"demucs: internal tensor path failed - {internal_error}")
         log("demucs: trying command-line fallback")
 
-    demucs_command = resolve_demucs_command()
-    if not demucs_command:
-        raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
+    if not used_internal:
+        demucs_command = resolve_demucs_command()
+        if not demucs_command:
+            raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
 
-    source = demucs_source_wav_path(path, 44100)
-    if not source.exists():
-        log("stems: decoding source for Demucs")
-        decode_to_wav(path, source, 44100, 2)
+        source = demucs_source_wav_path(demucs_input, 44100)
+        if not source.exists():
+            log("stems: decoding source for Demucs")
+            decode_to_wav(demucs_input, source, 44100, 2)
 
-    device = resolve_demucs_device()
-    log(f"stems: running Demucs separation on {device.upper()}")
-    command = [
-        *demucs_command,
-        "--name",
-        model_name,
-        "--out",
-        str(stems_dir),
-        "--device",
-        device,
-        "--jobs",
-        "1",
-        str(source),
-    ]
-    completed = subprocess.run(command, capture_output=True, text=True, env=demucs_env())
-    if completed.stdout:
-        for line in completed.stdout.splitlines():
-            if line.strip():
-                log(f"demucs: {line.strip()}")
-    if completed.stderr:
-        for line in completed.stderr.splitlines():
-            if line.strip():
-                log(f"demucs: {line.strip()}")
-    if completed.returncode != 0:
-        details = demucs_error_summary(completed.stdout, completed.stderr)
-        raise RuntimeError(f"Demucs failed with exit code {completed.returncode}: {details}")
+        device = resolve_demucs_device()
+        log(f"stems: running Demucs separation on {device.upper()}")
+        def _cli_cmd(run_dev: str) -> list[str]:
+            return [
+                *demucs_command,
+                "--name",
+                model_name,
+                "--out",
+                str(stems_dir),
+                "--device",
+                run_dev,
+                "--jobs",
+                "1",
+                str(source),
+            ]
+        completed = subprocess.run(_cli_cmd(device), capture_output=True, text=True, env=demucs_env())
+        if completed.returncode != 0 and device == "cuda" and "out of memory" in (completed.stderr or "").lower():
+            log("demucs: CUDA OOM in CLI; retrying on CPU")
+            completed = subprocess.run(_cli_cmd("cpu"), capture_output=True, text=True, env=demucs_env())
+        if completed.stdout:
+            for line in completed.stdout.splitlines():
+                if line.strip():
+                    log(f"demucs: {line.strip()}")
+        if completed.stderr:
+            for line in completed.stderr.splitlines():
+                if line.strip():
+                    log(f"demucs: {line.strip()}")
+        if completed.returncode != 0:
+            details = demucs_error_summary(completed.stdout, completed.stderr)
+            raise RuntimeError(f"Demucs failed with exit code {completed.returncode}: {details}")
 
-    found = find_existing_stems(stems_dir)
+    found = find_existing_stems(stems_dir, include_aux=True)
     missing = [name for name in STEM_NAMES if name not in found]
     if missing:
         raise RuntimeError(f"Demucs finished but missing stems: {', '.join(missing)}")
 
-    log("stems: separation complete")
-    return {
-        "ok": True,
-        "engine": f"demucs {model_name}",
-        "directory": str(stems_dir),
-        "stems": [stem_info(name, found[name]) for name in STEM_NAMES],
-    }
+    _merge_six_stem_accompaniment(found)
+
+    if roformer_vocals and roformer_vocals.is_file():
+        shutil.copy2(roformer_vocals, found["vocals"])
+
+    if dereverb:
+        for dry_name in ("other", *AUX_STEM_NAMES):
+            if dry_name in found:
+                dry_path = dereverb_audio(found[dry_name], stems_dir / "dereverb")
+                if dry_path.resolve() != found[dry_name].resolve() and dry_path.is_file():
+                    shutil.copy2(dry_path, found[dry_name])
+
+    engine_label = f"demucs {cache_tag}" + (" internal" if used_internal else "")
+    return engine_label, found
 
 def ensure_demucs_available() -> None:
     if resolve_demucs_command():
@@ -200,7 +398,7 @@ def load_demucs_mix(path: Path, target_sr: int) -> Any:
         audio = np.stack([audio, audio], axis=1)
     return audio.T.astype(np.float32)
 
-def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs") -> dict[str, Any]:
+def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs", stem_folder_name: str | None = None) -> dict[str, Any]:
     np = __import__("numpy")
     scipy_io = __import__("scipy.io.wavfile", fromlist=["write"])
     torch = __import__("torch")
@@ -210,10 +408,6 @@ def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs
     device = resolve_demucs_device()
     log(f"demucs: loading {model_name} model")
     model = pretrained.get_model(model_name)
-    if device == "cuda":
-        model.cuda()
-    else:
-        model.cpu()
     model.eval()
     sample_rate = int(getattr(model, "samplerate", 44100))
     sources = list(getattr(model, "sources", STEM_NAMES))
@@ -226,20 +420,32 @@ def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs
         ref_std = torch.tensor(1.0)
     mix = (mix - ref_mean) / ref_std
 
-    log(f"demucs: separating stems on {device.upper()}")
-    with torch.no_grad():
-        separated = apply_module.apply_model(
-            model,
-            mix.unsqueeze(0),
-            split=True,
-            overlap=0.25,
-            device=device,
-            num_workers=0,
-            progress=False,
-        )[0]
+    def _apply_on(run_device: str):
+        model.to(run_device)
+        log(f"demucs: separating stems on {run_device.upper()}")
+        with torch.no_grad():
+            return apply_module.apply_model(
+                model,
+                mix.unsqueeze(0),
+                split=True,
+                overlap=0.25,
+                device=run_device,
+                num_workers=0,
+                progress=False,
+            )[0]
+
+    try:
+        separated = _apply_on(device)
+    except Exception as exc:
+        if device == "cuda" and is_cuda_oom(exc):
+            log("demucs: CUDA OOM during separation; retrying on CPU")
+            clear_cuda_cache()
+            separated = _apply_on("cpu")
+        else:
+            raise
     separated = separated * ref_std + ref_mean
 
-    output_dir = stems_dir / model_name / path.stem
+    output_dir = stems_dir / model_name / (stem_folder_name or path.stem)
     output_dir.mkdir(parents=True, exist_ok=True)
     written: dict[str, Path] = {}
     for index, name in enumerate(sources):
@@ -254,13 +460,9 @@ def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs
     if missing:
         raise RuntimeError(f"Demucs internal path missing stems: {', '.join(missing)}")
 
+    _merge_six_stem_accompaniment(written)
     log("stems: separation complete")
-    return {
-        "ok": True,
-        "engine": f"demucs {model_name} internal",
-        "directory": str(stems_dir),
-        "stems": [stem_info(name, written[name]) for name in STEM_NAMES],
-    }
+    return _build_stems_payload(f"demucs {model_name} internal", stems_dir, written)
 
 def demucs_error_summary(stdout: str, stderr: str) -> str:
     lines = []
@@ -272,6 +474,8 @@ def demucs_error_summary(stdout: str, stderr: str) -> str:
 
 def demucs_env() -> dict[str, str]:
     env = os.environ.copy()
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
     ffmpeg = resolve_ffmpeg()
     if ffmpeg:
         ffmpeg_dir = str(Path(ffmpeg).parent)

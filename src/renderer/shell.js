@@ -174,10 +174,15 @@ function updateAnalysisProgressMessage(message) {
   let label = null;
   if (clean.startsWith("analysis: queued")) label = "Queued for analysis...";
   else if (clean.startsWith("analysis: started")) label = "Analysis started...";
-  else if (clean.startsWith("hq: preparing source separation") || clean.startsWith("hq:") || clean.includes("demucs")) label = "Separating stems (Demucs)...";
-  else if (clean.startsWith("tempo:") || clean.includes("autocorrelation")) label = "Estimating tempo & beats...";
+  else if (clean.startsWith("stems: removing reverb")) label = "Removing reverb from accompaniment...";
+  else if (clean.startsWith("stems: separating vocals/instrumental with RoFormer")) label = "Separating vocals (BS-RoFormer)...";
+  else if (clean.startsWith("hq: preparing source separation") || clean.startsWith("demucs: separating stems") || clean.startsWith("demucs: loading")) label = "Separating stems (Demucs)...";
+  else if (clean.startsWith("hq: estimating chord tones")) label = "Estimating chord tones...";
+  else if (clean.startsWith("hq: checking rhythm") || clean.startsWith("hq: estimating beat grid") ||
+      clean.startsWith("tempo:") || clean.includes("autocorrelation")) label = "Estimating tempo & beats...";
   else if (clean.startsWith("pitch:") || clean.startsWith("key:") || clean.includes("chroma")) label = "Detecting pitch & key...";
-  else if (clean.startsWith("chords:") || clean.includes("candidates")) label = "Ranking chord candidates...";
+  else if (clean.startsWith("chords: ")) label = `${clean.slice("chords: ".length)}...`;
+  else if (clean.includes("candidates")) label = "Ranking chord candidates...";
   else if (clean.startsWith("lyrics:")) label = "Transcribing lyrics...";
   else if (clean.startsWith("drums:")) label = `Drums: ${clean.slice(6).trim()}`;
   else if (clean.startsWith("analysis: still running")) {
@@ -282,11 +287,19 @@ function rememberSession(path, session) {
 }
 
 function addJob(message, status = "done") {
-  state.jobs = [{
+  const job = {
     message,
     status,
     time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
-  }, ...state.jobs].slice(0, 8);
+  };
+  state.jobs = [job, ...state.jobs].slice(0, 8);
+  renderJobs();
+  return job;
+}
+
+function finishJob(job, message, status = "done") {
+  job.message = message;
+  job.status = status;
   renderJobs();
 }
 
@@ -754,7 +767,9 @@ function collectAnalysisOptions() {
     chroma_high_hz: Number(elements.chromaHighInput.value) || 1800,
     chord_alternatives: Number(elements.alternativesInput.value) || 6,
     chord_source: elements.chordSourceInput.value || "auto",
-    demucs_model: elements.demucsModelInput.value || "htdemucs",
+    demucs_model: elements.demucsModelInput.value || "htdemucs_6s",
+    vocal_separator: elements.vocalSeparatorInput?.value || "auto",
+    dereverb: Boolean(elements.dereverbInput?.checked),
     use_cache: elements.useCacheInput.checked,
     structure_enabled: Boolean(elements.structureEnabledInput?.checked),
     simplify_chords: elements.simplifyChordsInput.checked,
@@ -785,7 +800,13 @@ function applyAnalysisOptions(options = {}, { legacyDefaults = false } = {}) {
   elements.chromaHighInput.value = options.chroma_high_hz ?? 1800;
   elements.alternativesInput.value = options.chord_alternatives ?? 6;
   elements.chordSourceInput.value = options.chord_source || "auto";
-  elements.demucsModelInput.value = options.demucs_model || "htdemucs";
+  elements.demucsModelInput.value = options.demucs_model || (legacyDefaults ? "htdemucs" : "htdemucs_6s");
+  if (elements.vocalSeparatorInput) {
+    elements.vocalSeparatorInput.value = ["auto", "roformer", "demucs"].includes(options.vocal_separator)
+      ? options.vocal_separator
+      : "auto";
+  }
+  if (elements.dereverbInput) elements.dereverbInput.checked = options.dereverb === true;
   elements.useCacheInput.checked = options.use_cache !== false;
   if(elements.structureEnabledInput)elements.structureEnabledInput.checked=options.structure_enabled===true;
   elements.simplifyChordsInput.checked = options.simplify_chords !== false;

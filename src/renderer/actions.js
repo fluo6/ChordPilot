@@ -313,7 +313,7 @@ async function analyzeAudio(settings = {}) {
   clearLog();
   openEditorPanel("log");
   appendLog(`app: analyzing ${state.audio.name} (${mode})`);
-  addJob(`Analyzing ${state.audio.name} (${mode})`, "running");
+  const job = addJob(`Analyzing ${state.audio.name} (${mode})`, "running");
   setAnalysisActive(true, `Analyzing ${state.audio.name}...`);
 
   try {
@@ -347,13 +347,13 @@ async function analyzeAudio(settings = {}) {
       showErrorDialog("Lyrics Unavailable", state.chart.lyrics.error, "Chord and stem analysis completed, but lyric transcription could not finish.");
     }
     appendLog(`result: ${state.chart.bars.length} bars, key ${chartKeyText(state.chart)}, tempo ${state.chart.tempo}`);
-    addJob(`Analysis ready: ${state.chart.bars.length} bars`, "done");
+    finishJob(job, `Analysis ready: ${state.chart.bars.length} bars`);
     renderHome();
     openEditorPanel("arrange");
     setStatus(`Draft ready: ${state.chart.bars.length} bars - ${engine}`);
   } catch (error) {
     appendLog(`error: ${error.message}`);
-    addJob(`Analysis failed: ${error.message}`, "error");
+    finishJob(job, `Analysis failed: ${error.message}`, "error");
     setStatus(error.message);
     showErrorDialog("Analysis Error", error.message);
   } finally {
@@ -397,16 +397,19 @@ async function runAnalysisWithOptions(options, loadingText, jobText) {
   const sourceAudio = state.audio, sourceChart = state.chart;
   openEditorPanel("log");
   appendLog(`app: ${jobText} (${mode})`);
-  addJob(jobText, "running");
+  const job = addJob(jobText, "running");
   setAnalysisActive(true, loadingText || jobText || "Analyzing...");
   try {
     const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
-    if (state.audio !== sourceAudio || state.chart !== sourceChart) return null;
-    addJob(`${jobText} ready`, "done");
+    if (state.audio !== sourceAudio || state.chart !== sourceChart) {
+      finishJob(job, `${jobText} finished for the previous session`);
+      return null;
+    }
+    finishJob(job, `${jobText} ready`);
     return result;
   } catch (error) {
     appendLog(`error: ${error.message}`);
-    addJob(`${jobText} failed: ${error.message}`, "error");
+    finishJob(job, `${jobText} failed: ${error.message}`, "error");
     setStatus(error.message);
     showErrorDialog(`${jobText} Error`, error.message);
     return null;

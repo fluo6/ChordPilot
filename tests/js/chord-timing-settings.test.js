@@ -11,7 +11,8 @@ test("analysis timing options default to Auto/beat and round-trip through contro
     tailReductionInput: control("0"), tailHalfLifeInput: control("0.5"), overtoneWeightingInput: control("50"),
     rhythmEngineInput: control("onset"), analysisKeyInput: control(), minBpmInput: control("60"), maxBpmInput: control("190"), beatOffsetInput: control("0"), barPhaseInput: control("0"),
     onsetFrameInput: control("2048"), onsetHopInput: control("512"), chromaLowInput: control("65"), chromaHighInput: control("1800"),
-    alternativesInput: control("6"), chordSourceInput: control("auto"), demucsModelInput: control("htdemucs"), useCacheInput: control(),
+    alternativesInput: control("6"), chordSourceInput: control("auto"), demucsModelInput: control("htdemucs_6s"),
+    vocalSeparatorInput: control("auto"), dereverbInput: control(), useCacheInput: control(),
     simplifyChordsInput: control(), lyricsEnabledInput: control(), lyricsSourceInput: control("auto"), lyricsModelInput: control("tiny"), lyricsLanguageInput: control()
   };
   const { collectAnalysisOptions, applyAnalysisOptions, applyAnalysisPreset, updateAnalysisPresetState } = loadScript("src/renderer/shell.js", ["collectAnalysisOptions", "applyAnalysisOptions", "applyAnalysisPreset", "updateAnalysisPresetState"], { elements });
@@ -99,4 +100,12 @@ test("analysis timing options default to Auto/beat and round-trip through contro
   const beforeCustom = JSON.stringify(collectAnalysisOptions());
   applyAnalysisPreset("custom");
   assert.equal(JSON.stringify(collectAnalysisOptions()), beforeCustom);
+  applyAnalysisOptions({ demucs_model: "htdemucs_6s", vocal_separator: "roformer", dereverb: true });
+  assert.equal(collectAnalysisOptions().demucs_model, "htdemucs_6s");
+  assert.equal(collectAnalysisOptions().vocal_separator, "roformer");
+  assert.equal(collectAnalysisOptions().dereverb, true);
+  applyAnalysisOptions({}, { legacyDefaults: true });
+  assert.equal(collectAnalysisOptions().demucs_model, "htdemucs");
+  assert.equal(collectAnalysisOptions().vocal_separator, "auto");
+  assert.equal(collectAnalysisOptions().dereverb, false);
 });

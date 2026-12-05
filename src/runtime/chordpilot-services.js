@@ -672,11 +672,19 @@ function createChordPilotServices({
   }
 
   function enrichChartPayload(payload) {
-    if (payload && payload.stems && Array.isArray(payload.stems.stems)) {
-      payload.stems.stems = payload.stems.stems.map((stem) => ({
-        ...stem,
-        url: stem.path ? makeUrl(stem.path) : "",
-      }));
+    if (payload && payload.stems) {
+      if (Array.isArray(payload.stems.stems)) {
+        payload.stems.stems = payload.stems.stems.map((stem) => ({
+          ...stem,
+          url: stem.path ? makeUrl(stem.path) : "",
+        }));
+      }
+      if (Array.isArray(payload.stems.extra_stems)) {
+        payload.stems.extra_stems = payload.stems.extra_stems.map((stem) => ({
+          ...stem,
+          url: stem.path ? makeUrl(stem.path) : "",
+        }));
+      }
     }
     return payload;
   }
@@ -829,9 +837,17 @@ function createChordPilotServices({
     return runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
   }
 
-  async function prepareStems({audioPath} = {}) {
+  async function prepareStems({audioPath, options = {}} = {}) {
     if (typeof audioPath !== 'string' || !fs.existsSync(audioPath)) throw new Error('Original audio is unavailable.');
-    const stems = enrichChartPayload({stems:await runBackend(['prepare-stems',audioPath])}).stems;
+    const cliArgs = ['prepare-stems', audioPath];
+    if (options && typeof options === 'object') {
+      if (options.demucs_model) cliArgs.push('--model', String(options.demucs_model));
+      if (['auto', 'demucs', 'roformer'].includes(options.vocal_separator)) {
+        cliArgs.push('--vocal-separator', options.vocal_separator);
+      }
+      if (options.dereverb === true) cliArgs.push('--dereverb');
+    }
+    const stems = enrichChartPayload({stems:await runBackend(cliArgs)}).stems;
     if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
     rememberStudySources(audioPath,{stems});
     return stems;

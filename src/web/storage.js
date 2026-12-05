@@ -563,7 +563,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!chart || typeof chart !== "object") return chart;
     const normalized = redactPaths(chart);
     if (chart.stems && typeof chart.stems === "object") {
-      normalized.stems = { ...redactPaths(chart.stems), stems: await normalizeStems(chart.stems.stems, options) };
+      normalized.stems = {
+        ...redactPaths(chart.stems),
+        stems: await normalizeStems(chart.stems.stems, options),
+        ...(Array.isArray(chart.stems.extra_stems)
+          ? { extra_stems: await normalizeStems(chart.stems.extra_stems, options) }
+          : {})
+      };
     }
     return normalized;
   }
@@ -608,7 +614,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (session?.chart) {
       normalized.chart = redactPaths(session.chart);
       if (normalized.chart?.stems && Array.isArray(normalized.chart.stems.stems)) {
-        normalized.chart.stems.stems = await normalizeSessionStems(session.chart.stems.stems);
+        normalized.chart.stems.stems = await normalizeSessionStems(normalized.chart.stems.stems);
+      }
+      if (normalized.chart?.stems && Array.isArray(normalized.chart.stems.extra_stems)) {
+        normalized.chart.stems.extra_stems = await normalizeSessionStems(normalized.chart.stems.extra_stems);
       }
     }
     return normalized;
@@ -659,7 +668,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       if (session.chart.stems && typeof session.chart.stems === "object") {
         hydrated.chart.stems = {
           ...redactPaths(session.chart.stems),
-          stems: hydrateStemList(session.chart.stems.stems)
+          stems: hydrateStemList(session.chart.stems.stems),
+          ...(Array.isArray(session.chart.stems.extra_stems)
+            ? { extra_stems: hydrateStemList(session.chart.stems.extra_stems) }
+            : {})
         };
       }
     }

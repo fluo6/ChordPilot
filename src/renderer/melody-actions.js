@@ -8,7 +8,7 @@ async function runMelodyJob(prepare=false,force=false) {
   const label=prepare?'Preparing vocal stem':'Analysing vocal melody';
   state.melodyBusy=true;state.melodyError=null;setAnalysisActive(true,`${label}…`);updateButtons();renderBars();addJob(label,'running');
   try {
-    if(prepare){const stems=await window.chordPilot.prepareStems(audioPath);
+    if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts);
       if(!stems?.ok)throw Error(stems?.error || 'Stem preparation failed.');if(!current())return;
       chart.stems=stems;if(chart.melody)chart.melody={...chart.melody,stale:true};if(chart.drums)chart.drums={...chart.drums,stale:true};
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');

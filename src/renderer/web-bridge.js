@@ -38,7 +38,8 @@
     if (value.stems && typeof value.stems === "object") {
       result.stems = {
         ...value.stems,
-        stems: Array.isArray(value.stems.stems) ? value.stems.stems.map(browserMedia) : value.stems.stems
+        stems: Array.isArray(value.stems.stems) ? value.stems.stems.map(browserMedia) : value.stems.stems,
+        ...(Array.isArray(value.stems.extra_stems) ? { extra_stems: value.stems.extra_stems.map(browserMedia) } : {})
       };
     }
     return result;
@@ -50,7 +51,8 @@
     if (chart.stems && typeof chart.stems === "object") {
       result.stems = {
         ...chart.stems,
-        stems: Array.isArray(chart.stems.stems) ? chart.stems.stems.map(browserMedia) : chart.stems.stems
+        stems: Array.isArray(chart.stems.stems) ? chart.stems.stems.map(browserMedia) : chart.stems.stems,
+        ...(Array.isArray(chart.stems.extra_stems) ? { extra_stems: chart.stems.extra_stems.map(browserMedia) } : {})
       };
     }
     return result;
@@ -153,8 +155,11 @@
       const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,...(payload.language?{language:payload.language}:{})});
       return result;
     },
-    async prepareStems(audioPath) {
-      const result = await postJson('/api/prepare-stems',{mediaId:mediaId(audioPath)});
+    async prepareStems(audioPath, options) {
+      const result = await postJson('/api/prepare-stems', {
+        mediaId: mediaId(audioPath),
+        ...(options ? { options } : {})
+      });
       return browserChart({stems:result.stems}).stems;
     },
 

@@ -22,6 +22,25 @@ function openAnalysisSetup(event) {
   setAnalysisSetupOpen(true, true, event?.currentTarget);
 }
 
+function openStemSeparation(event) {
+  if (!canSeparateStems()) return;
+  openEditorPanel('analysis');
+  setAnalysisSetupOpen(true, false, event.currentTarget);
+  document.getElementById('stemSeparationSettings').open = true;
+  elements.demucsModelInput.focus();
+}
+
+function canSeparateStems() {
+  return hasChart() && Boolean(state.audio?.path) && state.audio.exists !== false &&
+    !state.isAnalyzing && !state.drumBusy && !state.melodyBusy && !state.study?.busy;
+}
+
+async function runStemSeparation() {
+  if (!canSeparateStems()) return;
+  setAnalysisSetupOpen(false);
+  await prepareDrumStems();
+}
+
 function handleAnalysisSetupKeydown(event) {
   if(event.key==='Escape'&&!event.defaultPrevented){
     event.preventDefault();event.stopPropagation();setAnalysisSetupOpen(false);
@@ -35,7 +54,7 @@ function syncAnalysisWorkspace() {
   const panel=document.getElementById('analysisSettingsDock');
   if(!panel)return;
   const open=!panel.hidden;
-  for (const id of ['analysisSettingsToggle','analysisOpenSetupBtn','analyzeBtn']) {
+  for (const id of ['analysisSettingsToggle','analysisOpenSetupBtn','analyzeBtn','separateStemsBtn']) {
     document.getElementById(id)?.setAttribute('aria-expanded',String(open));
   }
   document.getElementById('analysisDockModeInput').value=elements.analysisModeInput.value;
@@ -43,6 +62,9 @@ function syncAnalysisWorkspace() {
   document.getElementById('analysisNextBar').disabled=!hasChart()||state.selectedIndex>=state.chart.bars.length-1;
   const busy=state.isAnalyzing||state.drumBusy||state.melodyBusy||state.study?.busy;
   document.getElementById('analysisOpenSetupBtn').disabled=!hasProject()||busy;
+  const canSeparate = canSeparateStems();
+  document.getElementById('separateStemsBtn').disabled = !canSeparate;
+  document.getElementById('runStemSeparationBtn').disabled = !canSeparate;
   if (typeof syncPrototypeResponsiveButtons === 'function') syncPrototypeResponsiveButtons();
 }
 
@@ -83,7 +105,7 @@ function analysisDefaultTrackHeight() {
   });
   elements.analysisModeInput.addEventListener('change',()=>{mode.value=elements.analysisModeInput.value;});
   const groups=[
-    ['Sources & stems',[modeLabel,'chordSourceInput','demucsModelInput','useCacheInput','structureEnabledInput'],false],
+    ['Sources & stems',[modeLabel,'chordSourceInput','demucsModelInput','vocalSeparatorInput','dereverbInput','useCacheInput','structureEnabledInput'],false],
     ['Timing & key',['rhythmEngineInput','analysisKeyInput','minBpmInput','maxBpmInput','beatOffsetInput','barPhaseInput','onsetFrameInput','onsetHopInput'],false],
     ['Chords & filtering',['chordTimingInput','chordGridInput','chordStabilityInput','alternativesInput','chromaLowInput','chromaHighInput','tailReductionInput','tailHalfLifeInput','overtoneWeightingInput','simplifyChordsInput'],false],
     ['Lyrics',['lyricsEnabledInput','lyricsSourceInput','lyricsModelInput','lyricsLanguageInput'],false]
@@ -98,7 +120,17 @@ function analysisDefaultTrackHeight() {
       const label=typeof control==='string'?byId(control).closest('label'):control;
       content.append(label);
     }
-    fields.append(content);section.append(summary,fields);sections.push(section);
+    fields.append(content);
+    if (controls.includes('demucsModelInput')) {
+      section.id = 'stemSeparationSettings';
+      const runStems = node('button');
+      runStems.id = 'runStemSeparationBtn';
+      runStems.type = 'button';
+      runStems.textContent = 'Run stem separation';
+      runStems.addEventListener('click', runStemSeparation);
+      fields.append(runStems);
+    }
+    section.append(summary,fields);sections.push(section);
   }
   grid.replaceChildren(preset,...sections);
   const actions=panel.querySelector('.reanalysis-actions');
@@ -111,10 +143,18 @@ function analysisDefaultTrackHeight() {
   analyze.dataset.analysisSetup='';
   analyze.title='Choose analysis targets and review settings before running';analyze.setAttribute('aria-controls',panel.id);analyze.setAttribute('aria-expanded','false');
   analyze.addEventListener('click',openAnalysisSetup);
-  title.append(head.querySelector('.collapse-toggle'),head.querySelector('strong'),byId('timelineSummary'),byId('analysisSettingsToggle'),analyze,byId('detailInspectorToggle'));
+  const separateStems = node('button');
+  separateStems.id = 'separateStemsBtn';
+  separateStems.type = 'button';
+  separateStems.textContent = 'Separate stems';
+  separateStems.title = 'Open stem model and vocal isolation settings for the current chart';
+  separateStems.setAttribute('aria-controls', panel.id);
+  separateStems.addEventListener('click', openStemSeparation);
+  title.append(head.querySelector('.collapse-toggle'),head.querySelector('strong'),byId('timelineSummary'),byId('analysisSettingsToggle'),analyze,separateStems,byId('detailInspectorToggle'));
   const playback=head.querySelector('.arrangement-playback-controls');
   const click=playback.querySelector('.arrangement-metronome-toggle');
-  tools.append(head.querySelector('.timeline-follow'),click,head.querySelector('.timeline-zoom'),head.querySelector('.waveform-view-controls'));
+  tools.append(head.querySelector('.timeline-follow'),click,head.querySelector('.timeline-zoom'));
+  tools.append(head.querySelector('.waveform-view-controls'));
   const playbackMenu=node('details','analysis-playback-menu');
   const playbackTitle=node('summary');playbackTitle.textContent='Playback options';
   playbackMenu.append(playbackTitle,playback);tools.append(playbackMenu);head.replaceChildren(title,tools);

@@ -149,6 +149,8 @@ const elements = {
   alternativesInput: document.getElementById("alternativesInput"),
   chordSourceInput: document.getElementById("chordSourceInput"),
   demucsModelInput: document.getElementById("demucsModelInput"),
+  vocalSeparatorInput: document.getElementById("vocalSeparatorInput"),
+  dereverbInput: document.getElementById("dereverbInput"),
   useCacheInput: document.getElementById("useCacheInput"),
   structureEnabledInput: document.getElementById('structureEnabledInput'),
   simplifyChordsInput: document.getElementById("simplifyChordsInput"),

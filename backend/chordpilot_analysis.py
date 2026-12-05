@@ -307,10 +307,11 @@ def estimate_high_quality_from_stems(source_path: Path, stems_result: dict[str, 
     duration = len(chord_audio) / float(chord_sr)
 
     if bass_path:
-        log("hq: reading bass stem as bass/root evidence")
+        log("chords: Tracking bass notes")
         bass_audio, bass_sr = load_audio(bass_path)
         add_bass_reference_to_bars(bars, bass_audio, bass_sr, np, "bass stem")
 
+    log("chords: Estimating the key and bar chords")
     estimated_key = estimate_key_from_chroma(duration_weighted_cell_chroma(chord_audio, chord_sr, bars, tempo, "4/4", beat_times, np, options), np) if bars else "C"
     key = str(options.get("known_key") or estimated_key or "C")
     normalize_bars_chords(bars, key, np, options, chord_source, "bass stem" if bass_path else None)
@@ -482,6 +483,7 @@ def attach_timed_chord_events(bars: list[dict[str, Any]], audio: Any, sr: int, t
     mode = options.get("chord_timing", "legacy")
     if mode == "legacy":
         return
+    log("chords: Measuring harmony between beats")
     from chordpilot_chords import chroma_for_segment
     beats_per_bar = parse_beats_per_bar(time_signature)
     song_duration = len(audio) / float(sr) if sr else 0.0
@@ -546,6 +548,7 @@ def attach_timed_chord_events(bars: list[dict[str, Any]], audio: Any, sr: int, t
                 cell['evidence']['detected_pitches'], cell['evidence']['detected_notes'])
         previous_power, previous_center = power, center
     provisional = []
+    log(f"chords: Ranking chord candidates across {len(cells)} intervals")
     for cell in cells:
         registered = half_diminished_hint(cell['_chroma'], cell['evidence'], cell.get('bass_reference'), np, options) if not any(
             name in evidence_source.lower() for name in ('bass', 'drum', 'vocal')) else None

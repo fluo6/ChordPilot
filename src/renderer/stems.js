@@ -1,5 +1,11 @@
 let stemPlaybackRequest = 0;
 
+function stemLaneLabel(name, hasIsolatedAccompaniment = false) {
+  if (name === "other_residual") return "Remaining accompaniment";
+  if (name === "other" && hasIsolatedAccompaniment) return "Other (combined)";
+  return name;
+}
+
 function clearStems() {
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
@@ -77,6 +83,22 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     };
     state.stemPlayers.push(player);
   });
+  const extraStems = Array.isArray(stemsResult.extra_stems) ? stemsResult.extra_stems : [];
+  extraStems.forEach((sourceStem) => {
+    if (!sourceStem?.url) return;
+    const previous = previousMix.players.get(sourceStem.name);
+    const audio = new Audio(sourceStem.url);
+    audio.preload = "auto";
+    state.stemPlayers.push({
+      stem: sourceStem,
+      audio,
+      isExtra: true,
+      soloBtn: null,
+      muteBtn: null,
+      muted: previous ? previous.muted : true,
+      volume: Number.isFinite(Number(previous?.volume)) ? Number(previous.volume) : 0.8
+    });
+  });
   if (previousMix.soloStem && state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)) {
     state.soloStem = previousMix.soloStem;
   }
@@ -92,7 +114,7 @@ function createStemVolumeInput(player, output = null) {
   input.max = "1";
   input.step = "0.01";
   input.value = String(player.volume);
-  input.title = `${player.stem.name} volume`;
+  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra))} volume`;
   input.setAttribute("aria-label", input.title);
   input.setAttribute("aria-valuetext", `${Math.round(player.volume * 100)}%`);
   if (output) output.textContent = `${Math.round(player.volume * 100)}%`;
@@ -116,7 +138,7 @@ function renderTableStemMixer() {
     const label = document.createElement("label");
     label.className = "table-stem-volume";
     const name = document.createElement("span");
-    name.textContent = player.stem.name;
+    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra));
     const output = document.createElement("output");
     label.append(name, createStemVolumeInput(player, output), output);
     mixer.append(label);
@@ -174,6 +196,12 @@ function setStemVolume(player, value) {
   }
 }
 
+function isStemAudible(player) {
+  const solo = state.soloStem;
+  if (player.isExtra && solo === player.stem.name) return true;
+  return (!solo || player.stem.name === solo) && !player.muted;
+}
+
 function applyStemMix() {
 
   const request = ++stemPlaybackRequest;
@@ -191,9 +219,8 @@ function applyStemMix() {
 
   const audiblePlayers = [];
   state.stemPlayers.forEach((player) => {
-    const selected = !solo || player.stem.name === solo;
-    const audible = selected && !player.muted;
-    player.audio.muted = player.muted || !selected;
+    const audible = isStemAudible(player);
+    player.audio.muted = !audible;
     player.soloBtn?.classList.toggle("active-control", player.stem.name === solo);
     player.muteBtn?.classList.toggle("active-control", player.muted);
 

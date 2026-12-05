@@ -18,7 +18,9 @@ function renderTimeline() {
   if (typeof ensureStemPlayersForTimeline === "function") {
     ensureStemPlayersForTimeline(state.chart.stems);
   }
-  const stemText = stems.length ? ` - ${stems.length} stems` : "";
+  const extraStems = Array.isArray(state.chart.stems?.extra_stems) ? state.chart.stems.extra_stems : [];
+  const extraLabel = extraStems.length ? ` (+${extraStems.length} isolated)` : "";
+  const stemText = stems.length ? ` - ${stems.length} stems${extraLabel}` : "";
   const lyricCount = lyricEntries().length;
   const lyricText = lyricCount ? ` - ${lyricCount} lyric lines` : "";
   elements.timelineSummary.textContent = `${state.chart.bars.length} bars - ${chartKeyText(state.chart) || "?"} - ${state.chart.tempo || "?"} BPM${stemText}${lyricText}`;
@@ -40,10 +42,11 @@ function renderTimeline() {
   buildLane(fullMixLane, { name: "Full Mix", waveform: state.chart.waveform || [], type: "waveform" });
   elements.visualStemLanes.appendChild(fullMixLane);
 
-  stems.forEach((stem) => {
+  [...stems, ...extraStems].forEach((stem) => {
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
-    buildLane(lane, { name: stem.name, waveform: stem.waveform || [], type: "waveform" });
+    const displayName = stemLaneLabel(stem.name, extraStems.length > 0);
+    buildLane(lane, { name: stem.name, displayName, waveform: stem.waveform || [], type: "waveform" });
     elements.visualStemLanes.appendChild(lane);
   });
 
@@ -73,7 +76,9 @@ function buildLane(lane, options) {
   label.className = "lane-label";
   const labelName = document.createElement("span");
   labelName.className = "lane-name";
-  labelName.textContent = options.name;
+  const displayName = options.displayName || options.name;
+  labelName.textContent = displayName;
+  if (displayName !== options.name) labelName.title = displayName;
   label.appendChild(labelName);
 
   const player = state.stemPlayers.find((item) => item.stem.name === options.name);
@@ -86,7 +91,7 @@ function buildLane(lane, options) {
       const soloBtn = document.createElement("button");
       soloBtn.type = "button";
       soloBtn.textContent = "S";
-      soloBtn.title = `Solo ${options.name}`;
+      soloBtn.title = `Solo ${displayName}`;
       soloBtn.addEventListener("click", () => {
         enableStemMixPlayback();
         state.soloStem = state.soloStem === options.name ? null : options.name;
@@ -96,7 +101,7 @@ function buildLane(lane, options) {
       const muteBtn = document.createElement("button");
       muteBtn.type = "button";
       muteBtn.textContent = "M";
-      muteBtn.title = `Mute ${options.name}`;
+      muteBtn.title = `Mute ${displayName}`;
       muteBtn.addEventListener("click", () => {
         enableStemMixPlayback();
         player.muted = !player.muted;

@@ -356,7 +356,7 @@ function createWebApp({
   app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     const stems = await queue.enqueue('Prepare stems', async () => {
-      const result = await services.prepareStems({audioPath:media.path});
+      const result = await services.prepareStems({audioPath:media.path, options:req.body?.options || {}});
       const chart = await storage.normalizeChart({stems:result},{copy:true});
       storage.associateStudyStems(media.id,chart.stems.stems);
       return chart.stems;

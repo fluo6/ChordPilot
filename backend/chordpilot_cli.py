@@ -48,6 +48,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     melody_parser.add_argument('--language', default='auto')
     stems_parser = subparsers.add_parser("prepare-stems")
     stems_parser.add_argument("audio_path")
+    stems_parser.add_argument("--model", default=None, help="Demucs model name (default: htdemucs_6s)")
+    stems_parser.add_argument("--vocal-separator", choices=["auto", "demucs", "roformer"], default="auto",
+                              help="Use RoFormer (via audio-separator) when installed before Demucs to minimize vocal bleed")
+    stems_parser.add_argument("--dereverb", action="store_true",
+                              help="Apply De-Reverb RoFormer to accompaniment stems after separation")
 
     args = parser.parse_args(argv)
 
@@ -71,7 +76,14 @@ def main(argv: Iterable[str] | None = None) -> int:
             respond(analyze_drums(args.stem_path, args.force))
         elif args.command == "prepare-stems":
             from chordpilot_stems import run_demucs
-            respond(run_demucs(Path(args.audio_path)))
+            stem_opts = {}
+            if args.model:
+                stem_opts["demucs_model"] = args.model
+            if args.vocal_separator != "auto":
+                stem_opts["vocal_separator"] = args.vocal_separator
+            if args.dereverb:
+                stem_opts["dereverb"] = True
+            respond(run_demucs(Path(args.audio_path), stem_opts or None))
         elif args.command == 'analyze-melody':
             from chordpilot_melody import analyze_melody
             respond(analyze_melody(args.stem_path, args.force, args.language))

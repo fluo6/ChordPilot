@@ -774,13 +774,26 @@ fresh power(f, t) = max(0, current power(f, t)
               <option value="bass" title="Bass supplies the main chord tones as well as root guidance. Use for inspecting bass-led evidence; it may not reveal the complete chord.">Bass as chord tones</option>
             </select>
           </label>
-          <label title="Stem separation model used in high quality mode. htdemucs is balanced; htdemucs_ft can be more detailed but slower; mdx_extra can help on some dense mixes.">
-            Demucs Model
-            <select id="demucsModelInput">
-              <option value="htdemucs" selected>htdemucs</option>
+          <label title="Stem separation model used in high quality mode. htdemucs_6s also isolates Guitar and Piano; htdemucs is faster 4-stem; htdemucs_ft and mdx_extra are alternatives.">
+            Stem Model
+            <select id="demucsModelInput" name="demucs_model">
+              <option value="htdemucs_6s" selected>6 stems (includes Guitar &amp; Piano)</option>
+              <option value="htdemucs">htdemucs (4-stem, faster)</option>
               <option value="htdemucs_ft">htdemucs_ft</option>
               <option value="mdx_extra">mdx_extra</option>
             </select>
+          </label>
+          <label title="Voice separation engine used before stem splitting. Auto uses BS-RoFormer when installed for much less vocal bleed (slower); Demucs only is fastest.">
+            Vocal Separation
+            <select id="vocalSeparatorInput" name="vocal_separator">
+              <option value="auto" selected>Auto (BS-RoFormer if installed)</option>
+              <option value="roformer">BS-RoFormer (isolated vocals)</option>
+              <option value="demucs">Demucs only (fastest)</option>
+            </select>
+          </label>
+          <label class="checkbox-label" title="Remove studio reverb tails from accompaniment, guitar, and piano stems using De-Reverb RoFormer (adds extra separation time).">
+            De-Reverb Accompaniment
+            <input id="dereverbInput" name="dereverb" type="checkbox" />
           </label>
           <label class="checkbox-label" title="Reuse previous analysis for the same file and settings. Turn this off when you want to force a fresh analysis run.">
             Cache

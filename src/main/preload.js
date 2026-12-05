@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld("chordPilot", {
   analyzeStructure: (payload) => ipcRenderer.invoke('structure:analyze', payload),
   analyzeDrums: (payload) => ipcRenderer.invoke("drums:analyze", payload),
   analyzeMelody: (payload) => ipcRenderer.invoke("melody:analyze", payload),
-  prepareStems: (audioPath) => ipcRenderer.invoke("audio:prepareStems", audioPath),
+  prepareStems: (audioPath, options) => ipcRenderer.invoke("audio:prepareStems", options ? { audioPath, options } : audioPath),
   copySpreadsheetChart: (payload) => ipcRenderer.invoke("clipboard:spreadsheetChart", payload),
   exportChart: (chart, format) => ipcRenderer.invoke("chart:export", { chart, format }),
   saveSession: (session, options) => ipcRenderer.invoke("session:save", session, options),
