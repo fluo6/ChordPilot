@@ -8,7 +8,7 @@ from chordpilot_lyrics import generate_lyrics_reference, apply_lyrics_to_bars
 from chordpilot_stems import run_demucs
 from chordpilot_bass import bass_note_events, bass_reference_from_events
 from chordpilot_structure import empty_structure, project_sections, analyze_structure, source_identity, STRUCTURE_VERSION
-from chordpilot_timing import analysis_cell_bounds, group_chord_cells, stabilize_chord_cells
+from chordpilot_timing import analysis_cell_bounds, group_chord_cells, stabilize_chord_cells, refine_registered_chord_qualities
 from chordpilot_spectrum import spectral_power_for_crop, spectrum_from_power, reduce_sustain_tail, apply_tail_to_chroma, detected_pitches_for_crop, attenuate_detected_pitches, reduce_overtones, apply_overtone_weighting, voicing_frames_for_crop
 
 def estimate_with_librosa(path: Path) -> dict[str, Any]:
@@ -581,7 +581,10 @@ def attach_timed_chord_events(bars: list[dict[str, Any]], audio: Any, sr: int, t
         if mode == 'auto' and options.get('chord_stability', 'detailed') != 'detailed':
             cell['_ranked'] = [{'chord': item['chord'], 'raw_score': item['raw_score']} for item in ranked]
     if mode == 'auto':
-        stabilize_chord_cells(cells, np, {**options, 'beat_period': 60.0 / max(tempo, 1), 'beats_per_bar': beats_per_bar, 'key': key})
+        timing_options = {**options, 'beat_period': 60.0 / max(tempo, 1), 'beats_per_bar': beats_per_bar, 'key': key}
+        stabilize_chord_cells(cells, np, timing_options)
+        if options.get('chord_stability', 'detailed') != 'detailed':
+            refine_registered_chord_qualities(cells, np, timing_options)
     for cell in cells:
         cell.pop('_ranked', None)
     for bar, bar_cells in zip(bars, cells_by_bar):
@@ -629,6 +632,10 @@ def attach_timed_chord_events(bars: list[dict[str, Any]], audio: Any, sr: int, t
             evidence['scoring_source'] = evidence_source
             if group_hint:
                 evidence['fading_root'] = group_hint
+            refinements = [cell['evidence']['quality_refinement'] for cell in raw_cells
+                if cell['evidence'].get('quality_refinement')]
+            if refinements:
+                evidence['quality_refinements'] = refinements
             if registered:
                 evidence['registered_chord'] = registered
             if not any(name in evidence_source.lower() for name in ('bass', 'drum', 'vocal')):

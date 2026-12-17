@@ -249,6 +249,69 @@ def stabilize_chord_cells(cells: list[dict[str, Any]], np: Any, options: dict[st
         symbol = parents[index][symbol]
 
 
+def refine_registered_chord_qualities(cells: list[dict[str, Any]], np: Any,
+                                    options: dict[str, Any]) -> None:
+    """Refine quality where spectral peaks and bin chroma agree on root/inversion.
+
+    Keep the original sequence and evidence available for audit. Spectral peaks
+    reduce bin leakage but can lose roots, so they cannot change root or bass.
+    """
+    from chordpilot_chords import rank_chord_candidates, parse_candidate_symbol, detected_pitch_confidence
+    registered = []
+    supported = []
+    for cell in cells:
+        evidence = cell.get('evidence', {})
+        spectrum = evidence.get('overtone_weighted_spectrum',
+            evidence.get('tail_reduced_spectrum', evidence.get('spectrum', {})))
+        chroma = np.zeros(12)
+        for peak in spectrum.get('peaks', []):
+            chroma[peak['midi'] % 12] += 10 ** (peak['level_db'] / 20)
+        supported.append(float(chroma.sum()) > 0)
+        registered.append(dict(cell, _chroma=chroma / float(chroma.sum()) if supported[-1] else cell['_chroma']))
+    if not any(supported):
+        return
+    provisional = []
+    for cell in registered:
+        ranked, _ = rank_chord_candidates(cell['_chroma'], options.get('key', 'C'), None, None,
+            cell.get('bass_reference'), np, options, fading_hint=cell['evidence'].get('fading_root'),
+            registered_hint=cell['evidence'].get('registered_chord'))
+        provisional.append(ranked[0]['chord'])
+    for index, cell in enumerate(registered):
+        ranked, _ = rank_chord_candidates(cell['_chroma'], options.get('key', 'C'),
+            provisional[index - 1] if index else None,
+            provisional[index + 1] if index + 1 < len(registered) else None,
+            cell.get('bass_reference'), np, options, fading_hint=cell['evidence'].get('fading_root'),
+            registered_hint=cell['evidence'].get('registered_chord'))
+        cell['chord'] = ranked[0]['chord']
+        cell['_ranked'] = ranked
+        # The second sequence needs its own local detections, rather than the
+        # first sequence's guide-tone anchors. The baseline cells stay intact.
+        cell.pop('detected_chord', None)
+        cell.pop('_stability', None)
+    stabilize_chord_cells(registered, np, options)
+    for baseline, proposed, has_peaks in zip(cells, registered, supported):
+        old, new = parse_candidate_symbol(baseline['chord']), parse_candidate_symbol(proposed['chord'])
+        if not has_peaks or not old or not new or baseline['chord'] == proposed['chord']:
+            continue
+        if (old['root'], old['bass']) != (new['root'], new['bass']):
+            continue
+        evidence = dict(baseline['evidence'])
+        evidence['quality_refinement'] = {'method': 'registered-quality-consensus-v1',
+            'baseline_chord': baseline['chord'], 'registered_chord': proposed['chord'],
+            'baseline_chroma': baseline['_chroma'].tolist(), 'registered_chroma': proposed['_chroma'].tolist(),
+            'baseline_confidence': baseline.get('confidence'), 'baseline_alternatives': baseline.get('alternatives', [])}
+        baseline.update(chord=proposed['chord'], _chroma=proposed['_chroma'], evidence=evidence)
+        baseline['pitch_confidence'] = detected_pitch_confidence(proposed['_chroma'], np)
+        selected = next(item for item in proposed['_ranked'] if item['chord'] == proposed['chord'])
+        baseline['alternatives'] = [{key: item.get(key, []) for key in ('chord', 'score', 'raw_score', 'reasons')}
+            for item in proposed['_ranked'][:int(options.get('chord_alternatives', 6))]]
+        baseline['confidence'] = baseline['chord_confidence'] = round(max(0., min(.98,
+            float(selected['score']) * .72 + baseline['pitch_confidence'] * .28)), 3)
+        if baseline.get('_stability'):
+            baseline['_stability'] = {**baseline['_stability'], 'selected_chord': proposed['chord'],
+                'baseline_selected_chord': evidence['quality_refinement']['baseline_chord']}
+
+
 def group_chord_cells(cells: list[dict[str, Any]], np: Any = None,
                       options: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     from chordpilot_chords import parse_candidate_symbol

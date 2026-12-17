@@ -94,7 +94,7 @@ CHORD_QUALITIES["mmaj9"] = {"intervals": [0, 3, 7, 11, 14], "third": 3,
 MAJOR_SCALE_INTERVALS = {0, 2, 4, 5, 7, 9, 11}
 MINOR_SCALE_INTERVALS = {0, 2, 3, 5, 7, 8, 10}
 BACKEND_CACHE_VERSION = "2026-10-13-beat-spectrum-v1"
-CHORD_TIMING_ALGORITHM_VERSION = "sub-bar-v24"
+CHORD_TIMING_ALGORITHM_VERSION = "sub-bar-v25"
 STEM_NAMES = ["vocals", "drums", "bass", "other"]
 DEFAULT_ANALYSIS_OPTIONS = {
     "known_key": "",
