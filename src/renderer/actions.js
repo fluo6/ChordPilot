@@ -677,26 +677,30 @@ function midiExportData(chart, track = 'all') {
   const events = (source, fields) => (Array.isArray(source) ? source : [])
     .filter(event => event && typeof event === 'object')
     .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
-  const editedPart = track === 'drums-reviewed' ? 'drums' : track === 'bass-reviewed' ? 'bass' : null;
-  const partLabel = editedPart === 'drums' ? 'drum' : 'bass';
+  const allEdits = track === 'all-reviewed';
+  const bassEdits = allEdits || track === 'bass-reviewed';
+  const drumEdits = allEdits || track === 'drums-reviewed';
   const barEnd = index => chart.bars[index + 1]?.start ?? chart.duration;
-  if (editedPart === 'drums' && (!chart.drums?.ok || chart.drums.stale)) {
+  if ((track === 'drums-reviewed' && !chart.drums?.ok) || (drumEdits && chart.drums?.stale)) {
     throw Error('Reanalyse Drums before exporting with edits.');
   }
-  if (editedPart && chart.bars.some((bar, index) => {
-    const edit = bar.transcription_review?.[editedPart];
-    return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), editedPart);
-  })) {
-    throw Error(`Review or reset stale ${partLabel} edits before exporting. The detected track is still available.`);
+  for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits]]) {
+    if (!enabled) continue;
+    const stale = chart.bars.some((bar, index) => {
+      const edit = bar.transcription_review?.[kind];
+      return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), kind);
+    });
+    if (stale) throw Error(`Review or reset stale ${kind === 'drums' ? 'drum' : 'bass'} edits before exporting. The detected track is still available.`);
   }
-  const drumEvents = editedPart === 'drums' ? reviewedDrumTrack(chart) : chart.drums?.events;
-  const selection = editedPart || track;
+  const drumEvents = drumEdits && chart.drums?.ok ? reviewedDrumTrack(chart) : chart.drums?.events;
+  const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : track;
   const wants = name => selection === 'all' || selection === name;
+  const suffix = allEdits ? 'bass and drum edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : '';
   return {
-    title: editedPart ? `${chart.title || 'Chord chart'} - ${partLabel} edits` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
     bars: chart.bars.map((bar, index) => {
-      const bass = editedPart === 'bass' && Array.isArray(bar.transcription_review?.bass?.events)
+      const bass = bassEdits && Array.isArray(bar.transcription_review?.bass?.events)
         ? effectiveTranscriptionEvents(chart, bar, barEnd(index), 'bass') : bar.bass_events;
       return {
         start: bar.start, time_signature: bar.time_signature,

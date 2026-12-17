@@ -85,3 +85,21 @@ test('edited bass MIDI can preserve a deliberate mute without falling back to th
   assert.equal(edited.bars[1].bass_events[0].midi,36);
   assert.equal(midiExportData(chart,'bass').bars[0].bass_events[0].midi,31);
 });
+
+test('edited multitrack MIDI combines bass and drum edits while leaving melody detected',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedDrumTrack']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const bar={start:0,bass_events:[{start:.1,end:1,midi:31}]};
+  const chart={title:'Song',tempo:90,bars:[bar],duration:2,drums:{ok:true,events:[{time:.2,instrument:'kick'}]},
+    melody:{ok:true,events:[{start:.3,end:.55,midi:62}]}};
+  review.setTranscriptionCorrection(chart,bar,2,'bass',[{start:.1,end:.75,midi:31}]);
+  review.setTranscriptionCorrection(chart,bar,2,'drums',[{time:.2,instrument:'snare'}]);
+  review.setTranscriptionCorrection(chart,bar,2,'melody',[{start:.3,end:.55,midi:64}]);
+  const raw=plain(midiExportData(chart)),edited=plain(midiExportData(chart,'all-reviewed'));
+  assert.equal(edited.midi_track,'all');
+  assert.equal(edited.bars[0].bass_events[0].end,.75);
+  assert.equal(edited.drums.events[0].instrument,'snare');
+  assert.deepEqual(edited.melody,raw.melody);
+  delete chart.drums; delete bar.transcription_review.drums;
+  assert.equal(plain(midiExportData(chart,'all-reviewed')).bars[0].bass_events[0].end,.75);
+});
