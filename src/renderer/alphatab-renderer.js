@@ -268,7 +268,7 @@
     if(measure&&cursor){
       const bounds=api.boundsLookup.findMasterBarByIndex(index)?.realBounds;
       const tick=AlphaTabScore.timeToTick(fixture,time);
-      const active=converted.audit.find(entry=>tick>=entry.beat.absolutePlaybackStart&&tick<entry.beat.absolutePlaybackStart+entry.beat.playbackDuration);
+      const active=AlphaTabScore.activeEntryAtTick(converted.audit,tick);
       const beat=active?api.boundsLookup.findBeat(active.beat):null;
       if(bounds)Object.assign(cursor.style,{left:`${beat?.onNotesX??bounds.x}px`,top:`${bounds.y}px`,height:`${bounds.h}px`});
       if(state.chartAutoFollow&&!elements.audioPlayer.paused&&performance.now()>=chartFollowSuspendedUntil){

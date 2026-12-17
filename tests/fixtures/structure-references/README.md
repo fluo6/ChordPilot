@@ -31,6 +31,11 @@ running inference. Boundary metrics exclude song endpoints and match one-to-one
 at 0.5/3 seconds. Group metrics use continuous duration-weighted pairwise
 agreement and are invariant to renaming A/B/C.
 
+For a fresh resource measurement, use `--cold-cache` to isolate the analysis
+and decoded-audio caches from prior runs. The report separates process CPU
+time, peak own-process RSS and traced Python allocations. The instrumented
+RSS is not a total process-tree or GPU peak and includes trace overhead.
+
 When roles are annotated, the report also gives duration agreement and explicit
 coverage. Unknown roles are abstentions, not correct answers. Reference and
 prediction content hashes must match when both are supplied.

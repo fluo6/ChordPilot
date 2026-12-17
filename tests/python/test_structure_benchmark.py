@@ -11,6 +11,13 @@ if path.exists():
 
 
 class StructureBenchmarkTests(unittest.TestCase):
+    def test_process_resources_distinguish_cpu_and_working_set_from_python_heap(self):
+        stats = benchmark.process_resources()
+        self.assertGreaterEqual(stats['process_cpu_seconds'], 0)
+        if stats['peak_process_rss_bytes'] is not None:
+            self.assertGreater(stats['peak_process_rss_bytes'], 1024)
+            self.assertNotEqual(stats['peak_process_rss_bytes'], stats.get('peak_traced_bytes'))
+
     def test_native_pre_chorus_label_keeps_its_distinct_role(self):
         reference={'duration':10,'segments':[{'start':0,'end':10,'role':'pre_chorus'}]}
         prediction={'duration':10,'segments':[{'start':0,'end':10,'label':'pre-chorus'}]}

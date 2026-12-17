@@ -164,8 +164,9 @@ async function applyAudioPreview(options = {}) {
 }
 
 function audioPreviewStemSources(chart = state.chart) {
-  const stems = chart?.stems?.ok && Array.isArray(chart.stems.stems) ? chart.stems.stems : [];
-  return stems
+  if (!chart?.stems?.ok) return [];
+  const { stems, extra_stems: extraStems } = chart.stems;
+  return [...(Array.isArray(stems) ? stems : []), ...(Array.isArray(extraStems) ? extraStems : [])]
     .filter((stem) => stem?.path)
     .map((stem) => ({ ...stem }));
 }
@@ -173,7 +174,7 @@ function audioPreviewStemSources(chart = state.chart) {
 async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate) {
   const previewInputs = Array.isArray(stems) ? stems.filter((stem) => stem?.path) : [];
   const mixPromise = window.chordPilot.processAudio({ audioPath, semitones, tempoRate });
-  const stemPromises = previewInputs.map(async (stem) => {
+  async function renderPreviewStem(stem) {
     try {
       const result = await window.chordPilot.processAudio({
         audioPath: stem.path,
@@ -191,10 +192,17 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate)
     } catch (_error) {
       return null;
     }
-  });
-  const [mixResult, previewStems] = await Promise.all([mixPromise, Promise.all(stemPromises)]);
-  const completePreviewStems = previewStems.filter(Boolean);
-  if (completePreviewStems.length === previewInputs.length && completePreviewStems.length) {
+  }
+  const renderStems = async () => {
+    const rendered = [];
+    // Keep expanded manifests from spawning an unbounded number of encoders.
+    for (let first = 0; first < previewInputs.length; first += 4) {
+      rendered.push(...await Promise.all(previewInputs.slice(first, first + 4).map(renderPreviewStem)));
+    }
+    return rendered.filter(Boolean);
+  };
+  const [mixResult, completePreviewStems] = await Promise.all([mixPromise, renderStems()]);
+  if (completePreviewStems.length) {
     mixResult.stems = {
       ok: true,
       stems: completePreviewStems
@@ -708,7 +716,8 @@ function midiExportData(chart, track = 'all') {
     midi_track: selection, beat_times: chart.beat_times || [],
     bars: chart.bars.map((bar, index) => {
       const end = barEnd(index);
-      const bass = bassEdits && Array.isArray(bar.transcription_review?.bass?.events)
+      const bassReviewed = bassEdits && Array.isArray(bar.transcription_review?.bass?.events);
+      const bass = bassReviewed
         ? effectiveTranscriptionEvents(chart, bar, end, 'bass').map((note, _, edited) => {
           if (note.end !== end || (note.attack_start ?? note.start) !== note.start) return note;
           const next = chart.bars[index + 1]?.bass_events || [];
@@ -723,7 +732,14 @@ function midiExportData(chart, track = 'all') {
         }) : bar.bass_events;
       return {
         start: bar.start, time_signature: bar.time_signature,
-        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']) : []
+        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']).map(note => {
+          if (!bassReviewed) return note;
+          const originals = (bar.bass_events || []).filter(raw => raw?.midi === note.midi &&
+            (raw.attack_start ?? raw.start) === (note.attack_start ?? note.start));
+          if (!originals.some(raw => raw.start === note.start)) note.reviewed_start = true;
+          if (!originals.some(raw => raw.end === note.end)) note.reviewed_end = true;
+          return note;
+        }) : []
       };
     }),
     drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},

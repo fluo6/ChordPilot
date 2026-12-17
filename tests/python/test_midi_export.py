@@ -117,3 +117,20 @@ class MidiExportTests(unittest.TestCase):
     def test_empty_requested_track_does_not_export_a_different_track(self):
         with self.assertRaisesRegex(ValueError,"No detected bass"):
             self.export({"midi_track":"bass","drums":{"ok":True,"events":[{"time":0,"instrument":"kick"}]}})
+
+    def test_reviewed_bass_only_disables_tick_allowance_for_the_edited_edge(self):
+        def notes(first=None, second=None, attack=1):
+            spans = [{"start":1,"end":1.9995,"midi":40,"attack_start":1,**(first or {})},
+                     {"start":2,"end":3,"midi":40,"attack_start":attack,**(second or {})}]
+            _, (_, bass) = self.export({"tempo":120,"midi_track":"bass",
+                                        "bars":[{"bass_events":[span]} for span in spans]})
+            return [(t, status) for t, status, *_ in bass if status in (128,144)]
+        # Changing a distant release (or attack) must not affect the join.
+        self.assertEqual(notes(second={"end":2.8,"reviewed_end":True}), [(1920,144),(5376,128)])
+        self.assertEqual(notes(first={"start":1.1,"reviewed_start":True}), [(2112,144),(5760,128)])
+        split = [(1920,144),(3839,128),(3840,144),(5760,128)]
+        self.assertEqual(notes(first={"reviewed_end":True}), split)
+        self.assertEqual(notes(second={"reviewed_start":True}), split)
+        self.assertEqual(notes(first={"end":2,"reviewed_end":True}), [(1920,144),(5760,128)])
+        self.assertEqual(notes(first={"end":2},attack=2),
+                         [(1920,144),(3840,128),(3840,144),(5760,128)])
