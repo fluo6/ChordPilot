@@ -78,6 +78,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(harmonies), 3)
         self.assertEqual(harmonies[1].findtext("kind"), "none")
         self.assertIsNone(harmonies[1].find("root"))
+        self.assertIsNotNone(harmonies[1].find("function"))
+        self.assertEqual(harmonies[1].find("kind").get("text"), "N.C.")
         # 1.1s is beat 2 in the measured irregular beat grid: 2 eighth-note beats = 1 quarter.
         divisions = int(measure.findtext("attributes/divisions"))
         self.assertEqual(int(harmonies[1].findtext("offset")), divisions)

@@ -272,6 +272,9 @@ def render_musicxml(chart: dict[str, Any]) -> str:
 def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     if (symbol or "").strip().lower() in {"n.c.", "nc", "no chord", "no-chord"}:
         harmony = ET.Element("harmony")
+        # MusicXML 3.1 requires a root or function before kind. A no-chord
+        # indication has no root; use the empty function rather than add a pitch.
+        ET.SubElement(harmony, "function")
         kind = ET.SubElement(harmony, "kind")
         kind.text = "none"
         kind.set("text", symbol or "N.C.")
