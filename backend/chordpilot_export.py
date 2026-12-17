@@ -212,7 +212,9 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             attributes = ET.SubElement(measure, "attributes")
             ET.SubElement(attributes, "divisions").text = "96"
             key = ET.SubElement(attributes, "key")
-            ET.SubElement(key, "fifths").text = str(key_to_fifths(chart.get("key", "C")))
+            chart_key = str(chart.get("key", "C"))
+            ET.SubElement(key, "fifths").text = str(key_to_fifths(chart_key))
+            ET.SubElement(key, "mode").text = "minor" if chart_key.endswith("m") else "major"
             time = ET.SubElement(attributes, "time")
             ET.SubElement(time, "beats").text = str(beats)
             ET.SubElement(time, "beat-type").text = str(beat_type)
@@ -372,4 +374,9 @@ def key_to_fifths(key: str) -> int:
         "F#": 6,
         "C#": 7,
     }
-    return lookup.get(str(key).replace("m", ""), 0)
+    # Same circle-of-fifths order as the major lookup, using relative minors.
+    minor_keys = ("Abm", "Ebm", "Bbm", "Fm", "Cm", "Gm", "Dm", "Am",
+                  "Em", "Bm", "F#m", "C#m", "G#m", "D#m", "A#m")
+    if key in minor_keys:
+        return minor_keys.index(key) - 7
+    return lookup.get(str(key), 0)

@@ -115,9 +115,29 @@ class ExportTests(unittest.TestCase):
 
     def test_key_fifths_handles_major_minor_and_unknown(self):
         self.assertEqual(key_to_fifths("Cb"), -7)
-        self.assertEqual(key_to_fifths("F#m"), 6)
+        self.assertEqual(key_to_fifths("F#m"), 3)
         self.assertEqual(key_to_fifths("C"), 0)
         self.assertEqual(key_to_fifths("H"), 0)
+
+    def test_musicxml_export_preserves_the_key_signature_and_mode(self):
+        cases = (
+            ("Ebm", "-6", "minor"), ("F#m", "3", "minor"),
+            ("Am", "0", "minor"), ("Cm", "-3", "minor"),
+            ("A#m", "7", "minor"), ("Abm", "-7", "minor"),
+            ("Gb", "-6", "major"), ("F#", "6", "major"),
+            ("Eb", "-3", "major"), ("C", "0", "major"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "chart.json"
+            destination = Path(directory) / "chart.musicxml"
+            for key, fifths, mode in cases:
+                with self.subTest(key=key):
+                    source.write_text(json.dumps({**CHART, "key": key}), encoding="utf8")
+                    export_chart(str(source), "musicxml", str(destination))
+                    measure = ET.parse(destination).find("./part/measure")
+                    self.assertEqual(measure.findtext("attributes/key/fifths"), fifths)
+                    self.assertEqual(measure.findtext("attributes/key/mode"), mode)
+                    self.assertEqual(measure.findtext("harmony/kind"), "major-seventh")
 
     def test_chord_symbol_quality_parsing(self):
         cases = {
