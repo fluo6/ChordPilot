@@ -150,12 +150,19 @@ function createStringFretboard(notes, names, instrument) {
   return svg;
 }
 
+function bassMeter(bar, chart) {
+  function parse(value) {
+    const match = /^(\d+)\/(2|4|8|16)$/.exec(value || '');
+    const count = Number(match?.[1]);
+    return count >= 1 && count <= 32 ? { fullBeats: count, beatValue: Number(match[2]) } : null;
+  }
+  return parse(bar?.time_signature) || parse(chart?.time_signature) || { fullBeats: 4, beatValue: 4 };
+}
+
 function bassRhythm(notes, bar, barEnd, chart = {}) {
   if (!bar || !Number.isFinite(bar.start) || !(barEnd > bar.start)) return null;
-  const signature = /^(\d+)\/(2|4|8|16)$/.exec(bar.time_signature || chart.time_signature || '4/4');
-  const fullBeats = signature && Number(signature[1]) >= 1 && Number(signature[1]) <= 32 ? Number(signature[1]) : 4;
+  const {fullBeats, beatValue} = bassMeter(bar, chart);
   const beats = Number.isInteger(bar.pickup_beats) && bar.pickup_beats > 0 && bar.pickup_beats < fullBeats ? bar.pickup_beats : fullBeats;
-  const beatValue = signature ? Number(signature[2]) : 4;
   let unitDenominator=16, pulse=16/beatValue, totalUnits=beats*pulse;
   const measured = [...new Set((chart.beat_times || []).filter(Number.isFinite))]
     .filter(time => time > bar.start + .04 && time < barEnd - .04).sort((a,b)=>a-b);
@@ -216,7 +223,7 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     append(start,end,index); cursor=end;
   });
   if(cursor<totalUnits) append(cursor,totalUnits,null);
-  return {beats,beatValue,totalUnits,unitDenominator,events,anchors,diagnostics};
+  return {beats,fullBeats,beatValue,totalUnits,unitDenominator,events,anchors,diagnostics};
 }
 
 function notationSpacing(offsets,total,left,right,startX,endX) {
@@ -329,7 +336,8 @@ function layoutBassNotation(model, voices, stave, tab) {
 function layoutBassSystem(sources, strings, chart, key, minimumWidth = 400) {
   const {Stave,TabStave,Clef,Beam,Fraction,Stem,Barline}=Vex.Flow;
   const measures=[];
-  let scoreBottom=0,stemLength=35;
+  let scoreBottom=0,stemLength=35,previousSignature=null;
+  const signatureText = ({fullBeats, beatValue}) => `${fullBeats}/${beatValue}`;
   sources.forEach(source=>{
     const {bar,barEnd,notes,chords}=source;
     const model=bassRhythm(notes,bar,barEnd,chart);
@@ -341,18 +349,24 @@ function layoutBassSystem(sources, strings, chart, key, minimumWidth = 400) {
     if(first) {
       stave.addClef('bass');
       if(key) stave.addKeySignature(key);
-      const signature=chart.time_signature || '4/4';
-      const showTimeSignature=source.index===undefined || source.index===0;
-      if(showTimeSignature) stave.addTimeSignature(signature);
       const clef=new Clef('tab');
       // VexFlow's TAB clef baseline assumes six strings; copy before adapting it.
       clef.clef={...clef.clef,line:(strings-1)/2};
       tab.addModifier(clef);
-      if(showTimeSignature) tab.addTimeSignature(signature);
     } else {
       stave.setBegBarType(Barline.type.NONE);
       tab.setBegBarType(Barline.type.NONE);
     }
+    // The underlying voice can be shorter in a pickup. Print the full bar
+    // meter, including changes that fall on a new system.
+    const signature = signatureText(model);
+    const prior = previousSignature ?? (source.index > 0
+      ? signatureText(bassMeter(chart.bars?.[source.index - 1], chart)) : null);
+    if (signature !== prior) {
+      stave.addTimeSignature(signature);
+      tab.addTimeSignature(signature);
+    }
+    previousSignature = signature;
     if(bar.repeat_start) {stave.setBegBarType(Barline.type.REPEAT_BEGIN);tab.setBegBarType(Barline.type.REPEAT_BEGIN);}
     if(bar.repeat_end) {stave.setEndBarType(Barline.type.REPEAT_END);tab.setEndBarType(Barline.type.REPEAT_END);}
     const symbols=notes.map(note=>chords?.find(event=>note.start>=event.start && note.start<event.end)?.chord);
@@ -476,7 +490,8 @@ function renderDetailBass(bar, barEnd, time) {
   const bassEvents = barHasBass ? (typeof reviewedBassTrack==='function' ? reviewedBassTrack(state.chart) : state.chart.bars.flatMap(item => item.bass_events || [])) : undefined;
   const notes = bassBarNotes(bar, barEnd, strings, bassEvents);
   const current = activeBassNote(notes, time);
-  const signature = JSON.stringify([bar?.number, bar?.start, bar?.chord, barEnd, notes, strings, state.chart?.time_signature,
+  const signature = JSON.stringify([bar?.number, bar?.start, bar?.chord, bar?.time_signature, bar?.pickup_beats,
+    barEnd, notes, strings, state.chart?.time_signature,
     (state.chart?.beat_times || []).filter(time=>time>=bar?.start && time<=barEnd),
     notationKeySignature(state.chart, state.notationUseKeySignature !== false)]);
   if (container._bassSignature !== signature) {
