@@ -156,3 +156,30 @@ test('combined export refuses to drop unavailable edited melody',()=>{
  chart.melody.ok=false;
  assert.throws(()=>midiExportData(chart,'all-reviewed'),/Reanalyse Vocal Melody/);
 });
+test('moving sustained melody onset to downbeat or across a barline keeps ties without merging adjacent attacks',()=>{
+ const r=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+ const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],r);
+ const downbeat={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:5,midi:64},{start:5,end:5.5,midi:64}]}};
+ r.setTranscriptionCorrection(downbeat,downbeat.bars[0],2,'melody',[{start:0,end:2,midi:64}]);
+ assert.deepEqual(plain(midiExportData(downbeat,'melody-reviewed')).melody.events,[{start:0,end:5,midi:64},{start:5,end:5.5,midi:64}]);
+ const crossed={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:5,midi:64},{start:5,end:5.5,midi:64}]}};
+ r.setTranscriptionCorrection(crossed,crossed.bars[0],2,'melody',[]);
+ r.setTranscriptionCorrection(crossed,crossed.bars[1],4,'melody',[{start:2.5,end:4,midi:64}]);
+ assert.deepEqual(plain(midiExportData(crossed,'melody-reviewed')).melody.events,[{start:2.5,end:5,midi:64},{start:5,end:5.5,midi:64}]);
+ const adjacent={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:2,midi:64},{start:2,end:5,midi:64}]}};
+ r.setTranscriptionCorrection(adjacent,adjacent.bars[0],2,'melody',[{start:1.1,end:2,midi:64}]);
+ assert.deepEqual(plain(midiExportData(adjacent,'melody-reviewed')).melody.events,[{start:1.1,end:2,midi:64},{start:2,end:5,midi:64}]);
+});
+test('retimed bass onset preserves outgoing tie while combined export refuses unavailable edited drums',()=>{
+ const r=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedDrumTrack']);
+ const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],r);
+ const chart={duration:4,bars:[
+  {start:0,bass_events:[{start:1,end:2,midi:40,attack_start:1}]},
+  {start:2,bass_events:[{start:2,end:3.5,midi:40,attack_start:1}]}
+ ],drums:{ok:true,events:[{time:.2,instrument:'kick'}]}};
+ r.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:1.1,end:2,midi:40}]);
+ assert.equal(plain(midiExportData(chart,'bass-reviewed')).bars[0].bass_events[0].attack_start,1);
+ r.setTranscriptionCorrection(chart,chart.bars[0],2,'drums',[{time:.2,instrument:'snare'}]);
+ chart.drums.ok=false;
+ assert.throws(()=>midiExportData(chart,'all-reviewed'),/Reanalyse Drums/);
+});
