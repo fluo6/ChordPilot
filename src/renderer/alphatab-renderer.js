@@ -344,6 +344,8 @@
     try{fixture=AlphaTabScore.buildFixture(kind);}catch(error){return showAlphaTabError(container,error);}
     const measures=fixture.measures.map(source=>[
       source.number,source.start,source.end,source.section,source.sectionId,Boolean(source.bar?.repeat_start),source.bar?.repeat_end,
+      // A pickup's played beats can stay unchanged when the printed meter changes.
+      source.bar?.time_signature || fixture.chart.time_signature,source.bar?.pickup_beats,
       source.model.beats,source.model.beatValue,source.model.unitDenominator,source.model.anchors,
       source.model.events.map(event=>[event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
         event.position?.string,event.position?.fret,event.tieToNext,event.tieToFollowingBar,event.tieFromPrevious,event.instruments,
