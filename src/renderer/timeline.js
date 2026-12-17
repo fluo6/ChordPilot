@@ -173,7 +173,7 @@ function buildLane(lane, options) {
         region.classList.toggle("unlabeled", !region.textContent);
         region.classList.toggle("selected", index === state.selectedIndex && eventIndex === state.selectedChordEventIndex);
         region.classList.toggle("active", index === state.activeIndex && eventIndex === state.activeChordEventIndex);
-        region.title = `Bar ${bar.number || index + 1}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - confidence ${formatConfidence(chordEvent.confidence ?? chordEvent.chord_confidence)}`;
+        region.title = `Bar ${bar.number || index + 1}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - match score ${formatChordScore(chordEvent.chord_confidence ?? chordEvent.confidence)}`;
         if (eventIndex < events.length - 1) {
           const boundary = document.createElement("span");
           boundary.className = "chord-event-boundary";

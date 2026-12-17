@@ -248,7 +248,7 @@ function renderBars() {
     chordInput.addEventListener('focus', () => { chordInput.value = bar.chord || ''; });
     chordInput.addEventListener('blur', () => { chordInput.value = displayChordSymbol(bar.chord, false); });
     if (Array.isArray(bar.alternatives) && bar.alternatives.length) {
-      chordInput.title = `Alternatives: ${bar.alternatives.map((item) => `${item.chord} ${Math.round(item.score * 100)}%`).join(", ")}`;
+      chordInput.title = `Alternatives (match scores): ${bar.alternatives.map((item) => `${item.chord} ${formatChordScore(item.score)}`).join(", ")}`;
     }
     chordInput.title = `Edit using letter-name chords. ${chordInput.title || ''}`.trim();
     chordCell.appendChild(chordInput);
@@ -273,8 +273,9 @@ function renderBars() {
     }
 
     const confidenceCell = document.createElement("td");
-    confidenceCell.className = confidenceClass(bar.confidence);
-    confidenceCell.textContent = formatConfidence(bar.confidence);
+    const chordScore = bar.chord_confidence ?? bar.confidence;
+    confidenceCell.className = confidenceClass(chordScore);
+    confidenceCell.textContent = formatChordScore(chordScore);
 
     const repeatCell = document.createElement("td");
     repeatCell.className = "repeat-cell";
@@ -384,9 +385,11 @@ function renderDetailChordSymbol(symbol, confidence) {
   const badge = elements.detailChordConfidence;
   if (badge) {
     badge.className = `${confidenceClass(confidence)} detail-chord-confidence`;
-    badge.textContent = formatConfidence(confidence);
+    const score = formatChordScore(confidence);
+    badge.textContent = `Score ${score}`;
     badge.title = "Heuristic chord ranking score, not a calibrated probability. Check notes and alternatives.";
-    badge.hidden = false;
+    badge.setAttribute("aria-label", `Chord match score ${score}. ${badge.title}`);
+    badge.hidden = score === "-";
   }
 }
 
@@ -974,7 +977,7 @@ function updateDetailPane() {
   alternatives.forEach((item) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = `${displayChordSymbol(item.chord, false)} · ${formatConfidence(item.score)}`;
+    button.textContent = `${displayChordSymbol(item.chord, false)} · ${formatChordScore(item.score)}`;
     button.title = `Use ${item.chord}`;
     button.addEventListener("click", () => {
       applySelectedChordCorrection('chord', item.chord);
@@ -1005,7 +1008,7 @@ function renderChartReasonPane(bar = getSelectedBar()) {
   chord.textContent = barChordText(display);
   const confidence = document.createElement("span");
   confidence.className = confidenceClass(display.chord_confidence ?? display.confidence);
-  confidence.textContent = `Chord ${formatConfidence(display.chord_confidence ?? display.confidence)} / pitch ${formatConfidence(display.pitch_confidence ?? display.evidence?.pitch_confidence)}`;
+  confidence.textContent = `Chord match score ${formatChordScore(display.chord_confidence ?? display.confidence)} · Pitch focus ${formatConfidence(display.pitch_confidence ?? display.evidence?.pitch_confidence)}`;
   const why = document.createElement("p");
   why.textContent = chordEvidenceText(display, state.selectedIndex);
   elements.chartReasonPane.append(chord, confidence, why, createPianoEvidence(display));
@@ -1020,7 +1023,7 @@ function renderChartReasonPane(bar = getSelectedBar()) {
       const symbol = document.createElement("span");
       symbol.className = "chord-symbol";
       symbol.textContent = displayChordSymbol(item.chord, false);
-      option.append(symbol, ` ${formatConfidence(item.score)}`);
+      option.append(symbol, ` ${formatChordScore(item.score)}`);
       option.addEventListener("click", () => {
         applySelectedChordCorrection('chord',item.chord);
         renderBars();
@@ -1157,8 +1160,8 @@ function createChordDebug(bar) {
   addLine("Chord tones source", debug.chord_tones_source || bar?.evidence?.source);
   addLine("Bass reference source", debug.bass_reference_source);
   addLine("Detected notes", detectedNotesText(bar, 7));
-  addLine("Chosen chord", `${debug.chosen_chord || bar?.chord || "-"} (${formatConfidence(debug.chosen_score ?? bar?.chord_confidence ?? bar?.confidence)})`);
-  addLine("Alternatives", alternatives.slice(0, 5).map((item) => `${item.chord} ${formatConfidence(item.score)}`).join(", "));
+  addLine("Chosen chord", `${debug.chosen_chord || bar?.chord || "-"} (score ${formatChordScore(debug.chosen_score ?? bar?.chord_confidence ?? bar?.confidence)})`);
+  addLine("Alternatives", alternatives.slice(0, 5).map((item) => `${item.chord} ${formatChordScore(item.score)}`).join(", "));
   addLine("Bass evidence", bass ? `${bass.note} ${formatConfidence(bass.confidence)}` : "none");
   addLine("Why selected", reasons.length ? reasons.join("; ") : bar?.evidence?.summary);
   return panel;
@@ -1396,9 +1399,9 @@ function chordEvidenceText(bar, index) {
   }
   const source = bar.evidence?.source || "analysis audio";
   const notes = detectedNotesText(bar, 5);
-  const chordScore = formatConfidence(bar.chord_confidence ?? bar.confidence);
+  const chordScore = formatChordScore(bar.chord_confidence ?? bar.confidence);
   const pitchScore = formatConfidence(bar.pitch_confidence ?? bar.evidence?.pitch_confidence);
-  return `Based on ${source}, ${evidenceRangeText(bar, index)}. Detected notes: ${notes}. Chord score: ${chordScore}. Pitch confidence: ${pitchScore}.`;
+  return `Based on ${source}, ${evidenceRangeText(bar, index)}. Detected notes: ${notes}. Chord score: ${chordScore} (ranks matches, not a probability). Pitch focus: ${pitchScore}.`;
 }
 
 function hideChordSuggestion() {
@@ -1432,7 +1435,7 @@ function showChordSuggestion(index, anchor) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = item.chord === target.chord ? "suggestion-option current" : "suggestion-option";
-    const score = Number.isFinite(item.score) ? formatConfidence(item.score) : "-";
+    const score = Number.isFinite(item.score) ? formatChordScore(item.score) : "-";
     const chord = document.createElement("span");
     chord.textContent = displayChordSymbol(item.chord, false);
     const confidence = document.createElement("em");

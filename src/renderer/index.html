@@ -1039,7 +1039,7 @@ fresh power(f, t) = max(0, current power(f, t)
                   <div class="detail-chord-row">
                     <div id="detailChordDisplay" class="detail-chord-display"></div>
                     <input id="detailChordInput" type="text" aria-label="Edit chord" hidden />
-                    <span id="detailChordConfidence" class="confidence detail-chord-confidence" title="Chord confidence" hidden></span>
+                    <span id="detailChordConfidence" class="confidence detail-chord-confidence" title="Chord match score" hidden></span>
                     <button id="detailChordEditBtn" type="button" class="detail-chord-edit" title="Edit chord" aria-label="Edit chord" aria-controls="detailChordInput" aria-expanded="false" disabled>
                       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z M13 6l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     </button>
@@ -1150,7 +1150,7 @@ fresh power(f, t) = max(0, current power(f, t)
                 <th>Bar</th>
                 <th>Section</th>
                 <th>Chord</th>
-                <th>Conf</th>
+                <th title="Chord match score, not a probability">Score</th>
                 <th>Repeat</th>
                 <th>Start</th>
                 <th>Lyrics</th>

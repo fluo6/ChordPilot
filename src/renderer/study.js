@@ -323,9 +323,9 @@ function renderStudyResult() {
   if (displayedChord !== displayChordSymbol(run.chord, false, run.key_context?.key || run.settings?.known_key || run.settings?.song_key)) container.append(studyText("p", `Detected: ${run.chord}`, "study-muted"));
   container.append(studyText("p", `${run.range[0].toFixed(3)}–${run.range[1].toFixed(3)}s · ${run.sources.join(" + ")} · ${run.key_context?.key || run.settings?.known_key || "?"} key`));
   renderStudyChordOverlaps(run, container);
-  const confidenceLine = studyText("p", `Chord confidence ${Math.round(run.chord_confidence * 100)}% · Pitch focus ${Math.round(run.pitch_confidence * 100)}%`, "study-muted");
+  const confidenceLine = studyText("p", `Chord match score ${formatChordScore(run.chord_confidence)} · Pitch focus ${Math.round(run.pitch_confidence * 100)}%`, "study-muted");
   confidenceLine.title = "Heuristic ranking scores, not calibrated probabilities of correctness.";
-  container.append(confidenceLine);
+  container.append(confidenceLine, studyText("p", "Scores rank chord matches; they are not probabilities of correctness.", "study-muted"));
   container.append(studyText("p", matches ? "Saved analysis snapshot · Original audio" : "This result uses earlier inputs. Analyze again for the current selection.", matches ? "study-muted" : "study-stale"));
   const exactPitches = Array.isArray(run.evidence?.detected_pitches);
   const bassMidi = measuredBassMidi(run.bass_reference, run.bass_reference?.detected_pitches || run.source_evidence?.bass?.detected_pitches || []);
@@ -343,7 +343,7 @@ function renderStudyResult() {
   container.append(createStudySpectrum(run, { plotHeight: 200 }));
   const alternatives = studyText("div", "", "study-candidates");
   (run.alternatives || []).forEach((item) => {
-    const button = studyText("button", `${displayChordSymbol(item.chord, false, run.key_context?.key || run.settings?.known_key || run.settings?.song_key)} · ${Math.round(item.score * 100)}%`); button.type = "button";
+    const button = studyText("button", `${displayChordSymbol(item.chord, false, run.key_context?.key || run.settings?.known_key || run.settings?.song_key)} · ${formatChordScore(item.score)}`); button.type = "button";
     button.title = (item.reasons || []).join("; ");
     button.addEventListener("click", () => { state.study.draft.corrected_chord = item.chord; state.study.dirty = true; renderStudy(); });
     alternatives.append(button);
@@ -357,7 +357,7 @@ function renderStudyResult() {
     const paired = compareStudyRuns(run, previous);
     container.append(studyText("h3", paired.sameInputs ? "Run comparison · same inputs" : "Run comparison · different inputs"));
     const fingerprints = (item) => Object.entries(item.input_fingerprints || {}).map(([name, value]) => `${name}: ${(value.sample_sha256 || "unknown").slice(0, 10)}`).join(" · ");
-    const fields = [["", "Current run", "Previous run"], ["Chord", run.chord, previous.chord], ["Confidence", run.chord_confidence, previous.chord_confidence], ["Range", run.range.join("–"), previous.range.join("–")], ["Sources", run.sources.join(" + "), previous.sources.join(" + ")], ["Settings", JSON.stringify(run.settings), JSON.stringify(previous.settings)], ["Algorithm", run.algorithm_version, previous.algorithm_version], ["Notes", (run.evidence?.detected_pitches || run.evidence?.detected_notes || []).map((n) => n.note).join(", "), (previous.evidence?.detected_pitches || previous.evidence?.detected_notes || []).map((n) => n.note).join(", ")], ["Audio snapshot", fingerprints(run), fingerprints(previous)]];
+    const fields = [["", "Current run", "Previous run"], ["Chord", run.chord, previous.chord], ["Match score", formatChordScore(run.chord_confidence), formatChordScore(previous.chord_confidence)], ["Range", run.range.join("–"), previous.range.join("–")], ["Sources", run.sources.join(" + "), previous.sources.join(" + ")], ["Settings", JSON.stringify(run.settings), JSON.stringify(previous.settings)], ["Algorithm", run.algorithm_version, previous.algorithm_version], ["Notes", (run.evidence?.detected_pitches || run.evidence?.detected_notes || []).map((n) => n.note).join(", "), (previous.evidence?.detected_pitches || previous.evidence?.detected_notes || []).map((n) => n.note).join(", ")], ["Audio snapshot", fingerprints(run), fingerprints(previous)]];
     fields.forEach((row) => { const tr = document.createElement("tr"); row.forEach((text) => tr.append(studyText("td", String(text ?? "")))); table.append(tr); });
     container.append(table);
   }
