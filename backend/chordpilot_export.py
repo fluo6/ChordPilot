@@ -18,7 +18,7 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
         else:
             end = float(chart.get("duration") or 0)
             if end <= start:
-                beats, _ = parse_time_signature(chart.get("time_signature", "4/4"))
+                _, _, beats = export_bar_meter(chart, bar)
                 end = start + (60.0 / max(1, int(chart.get("tempo", 120) or 120))) * beats
     except (TypeError, ValueError, OverflowError):
         return []
@@ -69,7 +69,7 @@ def has_valid_stored_events(chart: dict[str, Any], index: int) -> bool:
         start = float(bar.get("start", 0) or 0)
         end = float(bars[index + 1].get("start", start) or start) if index + 1 < len(bars) else float(chart.get("duration") or 0)
         if end <= start:
-            beats, _ = parse_time_signature(chart.get("time_signature", "4/4"))
+            _, _, beats = export_bar_meter(chart, bar)
             end = start + (60.0 / max(1, int(chart.get("tempo", 120) or 120))) * beats
         if not math.isfinite(start) or not math.isfinite(end) or end <= start:
             return False
@@ -93,10 +93,11 @@ def chart_bar_end(chart: dict[str, Any], index: int) -> float:
     events = bar_chord_events(chart, index)
     return float(events[-1]["end"]) if events else float(chart.get("duration", 0) or 0)
 
-def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: float) -> float:
-    """Map original seconds to MusicXML quarter-note offsets, following beat_times when available."""
-    _, denominator = parse_time_signature(chart.get("time_signature", "4/4"))
-    beat_scale = 4.0 / max(1, denominator)
+def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: float,
+                          beat_type: int | None = None) -> float:
+    """Map original seconds to quarter-note offsets, following beat_times when available."""
+    denominator = beat_type or parse_time_signature(chart.get("time_signature", "4/4"))[1]
+    beat_scale = 4.0 / denominator
     beats = sorted({float(value) for value in chart.get("beat_times", [])
                     if isinstance(value, (int, float)) and math.isfinite(float(value))})
     if len(beats) >= 2:
@@ -200,27 +201,31 @@ def render_musicxml(chart: dict[str, Any]) -> str:
     part_name.text = "Chord Chart"
 
     part = ET.SubElement(score, "part", id="P1")
-    beats, beat_type = parse_time_signature(chart.get("time_signature", "4/4"))
+    previous_meter = None
 
     for index, bar in enumerate(chart.get("bars", []), start=1):
         measure = ET.SubElement(part, "measure", number=str(bar.get("number", index)))
-        pickup = bar.get('pickup_beats')
-        measure_beats = pickup if isinstance(pickup, int) and 0 < pickup < beats else beats
-        if measure_beats < beats:
-            measure.set('implicit', 'yes')
-        if index == 1:
+        beats, beat_type, measure_beats = export_bar_meter(chart, bar)
+        meter = (beats, beat_type)
+        pickup = measure_beats < beats
+        if pickup:
+            measure.set("implicit", "yes")
+        if meter != previous_meter:
             attributes = ET.SubElement(measure, "attributes")
-            ET.SubElement(attributes, "divisions").text = "96"
-            key = ET.SubElement(attributes, "key")
-            chart_key = str(chart.get("key", "C"))
-            ET.SubElement(key, "fifths").text = str(key_to_fifths(chart_key))
-            ET.SubElement(key, "mode").text = "minor" if chart_key.endswith("m") else "major"
+            if index == 1:
+                ET.SubElement(attributes, "divisions").text = "96"
+                key = ET.SubElement(attributes, "key")
+                chart_key = str(chart.get("key", "C"))
+                ET.SubElement(key, "fifths").text = str(key_to_fifths(chart_key))
+                ET.SubElement(key, "mode").text = "minor" if chart_key.endswith("m") else "major"
             time = ET.SubElement(attributes, "time")
             ET.SubElement(time, "beats").text = str(beats)
             ET.SubElement(time, "beat-type").text = str(beat_type)
-            clef = ET.SubElement(attributes, "clef")
-            ET.SubElement(clef, "sign").text = "G"
-            ET.SubElement(clef, "line").text = "2"
+            if index == 1:
+                clef = ET.SubElement(attributes, "clef")
+                ET.SubElement(clef, "sign").text = "G"
+                ET.SubElement(clef, "line").text = "2"
+        previous_meter = meter
 
         previous = chart['bars'][index-2] if index > 1 else {}
         if bar.get('section') and (bar.get('section_id') or bar['section']) != (previous.get('section_id') or previous.get('section')):
@@ -229,7 +234,8 @@ def render_musicxml(chart: dict[str, Any]) -> str:
         events = bar_chord_events(chart, index - 1)
         for event in events:
             harmony = chord_to_harmony(event["chord"], chart.get("key", ""))
-            offset = round(event_offset_quarters(chart, float(bar.get("start", 0) or 0), float(event["start"])) * 96)
+            offset = round(event_offset_quarters(
+                chart, float(bar.get("start", 0) or 0), float(event["start"]), beat_type) * 96)
             if offset:
                 ET.SubElement(harmony, "offset").text = str(offset)
             measure.append(harmony)
@@ -240,12 +246,18 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             ET.SubElement(direction_type, "words").text = str(bar.get("lyrics", ""))
 
         note = ET.SubElement(measure, "note")
-        ET.SubElement(note, "rest")
-        quarter_notes = measure_beats * 4 / max(1, beat_type)
+        ET.SubElement(note, "rest", {} if pickup else {"measure": "yes"})
+        quarter_notes = measure_beats * 4 / beat_type
         ET.SubElement(note, "duration").text = str(round(quarter_notes * 96))
-        ET.SubElement(note, "type").text = 'half' if measure_beats < beats and quarter_notes == 3 else duration_type(round(quarter_notes))
-        if measure_beats < beats and quarter_notes == 3:
-            ET.SubElement(note, 'dot')
+        if pickup:
+            # A measure rest uses its duration, not a fixed note type. Pickups
+            # use an explicit rest type when one simple or dotted type fits.
+            types = {4: "whole", 2: "half", 1: "quarter", .5: "eighth", .25: "16th"}
+            if quarter_notes in types:
+                ET.SubElement(note, "type").text = types[quarter_notes]
+            elif quarter_notes / 1.5 in types:
+                ET.SubElement(note, "type").text = types[quarter_notes / 1.5]
+                ET.SubElement(note, "dot")
 
         if bar.get("repeat_start") or bar.get("repeat_end"):
             barline = ET.SubElement(measure, "barline", location="right")
@@ -351,12 +363,19 @@ def parse_chord_symbol(symbol: str) -> tuple[str, str]:
         return root, "suspended-fourth"
     return root, "major"
 
-def parse_time_signature(value: str) -> tuple[int, int]:
+def parse_time_signature(value: str, fallback: tuple[int, int] = (4, 4)) -> tuple[int, int]:
     try:
-        beats, beat_type = str(value).split("/", 1)
-        return int(beats), int(beat_type)
-    except Exception:
-        return 4, 4
+        beats, beat_type = map(int, str(value).split("/", 1))
+        return (beats, beat_type) if beats > 0 and beat_type > 0 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+def export_bar_meter(chart: dict[str, Any], bar: dict[str, Any]) -> tuple[int, int, int]:
+    fallback = parse_time_signature(chart.get("time_signature", "4/4"))
+    beats, beat_type = parse_time_signature(bar.get("time_signature"), fallback)
+    pickup = bar.get("pickup_beats")
+    measure_beats = pickup if isinstance(pickup, int) and not isinstance(pickup, bool) and 0 < pickup < beats else beats
+    return beats, beat_type, measure_beats
 
 def duration_type(beats: int) -> str:
     return "whole" if beats >= 4 else "half" if beats == 2 else "quarter"
