@@ -2137,13 +2137,17 @@ body.resizing-detail-pane {
 .chord-event-boundary {
   background: #f6c65b;
   cursor: col-resize;
-  height: 100%;
+  height: 26px;
   position: absolute;
-  right: -4px;
-  top: 0;
+  top: 12px;
   touch-action: none;
+  transform: translateX(-50%);
   width: 8px;
-  z-index: 4;
+  z-index: 5;
+}
+
+.chord-event-boundary:focus {
+  z-index: 6;
 }
 
 .bar-chord-events {
