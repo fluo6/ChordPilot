@@ -327,3 +327,21 @@ test('a pickup in a local meter does not print its shortened beat count as the s
     assert.equal(staff.getModifiers().find(m=>m.getCategory()===Vex.Flow.TimeSignature.CATEGORY).getTimeSpec(),'6/8');
   }
 });
+
+test('bass notation lists an undrawn clipped portion without implying the original attack was deleted',()=>{
+  const createElement=tag=>({tag,children:[],append(...items){this.children.push(...items);}});
+  const {bassRhythm,bassNotationDiagnostics}=loadScript('src/renderer/bass-view.js',
+    ['bassRhythm','bassNotationDiagnostics'],{BassTuning,document:{createElement}});
+  // This A-flat begins before the saved barline but carries into the next bar.
+  const notes=[note(42.38,44.638549,43),{...note(45.017687,45.04,44),attack_start:45.017687,continuesToNext:true}];
+  const frozen=JSON.stringify(notes);
+  const model=bassRhythm(notes,{start:42.38},45.04,{time_signature:'4/4'});
+  assert.equal(model.diagnostics.length,1);
+  assert.equal(bassNotationDiagnostics([]),null);
+  const detail=bassNotationDiagnostics(model.diagnostics.map(item=>({...item,bar:17})));
+  assert.equal(detail.tag,'details');
+  assert.match(detail.children[0].textContent,/1 bass note portion not drawn/i);
+  assert.match(detail.children[1].textContent,/original.*unchanged/i);
+  assert.match(detail.children[2].children[0].textContent,/Bar 17.*A♭2.*45\.018–45\.040 s.*22 ms/);
+  assert.equal(JSON.stringify(notes),frozen);
+});

@@ -476,8 +476,28 @@ function renderBassScore(container, notes, strings, bar, barEnd) {
   svg.setAttribute('viewBox',`0 ${top} ${width} ${height-top}`);
   svg.style.width=`${width*.65}px`;svg.style.height='auto';
   svg.setAttribute('role','img');
-  svg.setAttribute('aria-label',`Bass rhythmic score and ${strings}-string TAB in ${model.beats}/${model.beatValue}; ${measures.length} measures; estimated rhythm; score sounds one octave below written pitch`);
+  const pickup = model.beats < model.fullBeats ? `; ${model.beats}-beat pickup` : '';
+  svg.setAttribute('aria-label',`Bass rhythmic score and ${strings}-string TAB in ${model.fullBeats}/${model.beatValue}${pickup}; ${measures.length} measures; estimated rhythm; score sounds one octave below written pitch`);
   return {...system,height,top,model,layout:measures[0].layout};
+}
+
+function bassNotationDiagnostics(items, extraClass = '') {
+  if (!items?.length) return null;
+  const details = document.createElement('details');
+  details.className = `bass-notation-diagnostic ${extraClass}`.trim();
+  const summary = document.createElement('summary');
+  summary.textContent = `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
+  const description = document.createElement('p');
+  description.textContent = 'These portions are shorter than the display grid or overlap after quantizing. Original note timing and pitch are unchanged.';
+  const list = document.createElement('ul');
+  items.forEach(item => {
+    const row = document.createElement('li');
+    const bar = item.bar == null ? '' : `Bar ${item.bar} · `;
+    row.textContent = `${bar}${BassTuning.pitchName(item.midi)} · ${item.start.toFixed(3)}–${item.end.toFixed(3)} s (${Math.round((item.end - item.start) * 1000)} ms)`;
+    list.append(row);
+  });
+  details.append(summary, description, list);
+  return details;
 }
 
 function renderDetailBass(bar, barEnd, time) {
@@ -519,7 +539,11 @@ function renderDetailBass(bar, barEnd, time) {
     if (notes.length || Array.isArray(bar?.bass_events)) {
       const score = text('div', '', 'bass-score-scroll');
       container.append(score);
-      try { renderBassScore(score, notes, strings, bar, barEnd); }
+      try {
+        const rendered = renderBassScore(score, notes, strings, bar, barEnd);
+        const diagnostic = bassNotationDiagnostics(rendered?.model?.diagnostics);
+        if (diagnostic) container.append(diagnostic);
+      }
       catch (error) { score.textContent = notes.map(note => bassPitchLabel(note.midi)).join(' · '); console.warn('Bass score unavailable:', error.message); }
       const outside = [...new Set(notes.filter(note => !note.position).map(note => bassPitchLabel(note.midi)))];
       container.append(text('p', `${BassTuning.configFor(strings).label} · phrase-based fingering · amber: this bar · teal: current. Scroll for higher frets.`, 'study-muted'));

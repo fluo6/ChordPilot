@@ -102,9 +102,9 @@
     }
     sheet.append(header);
     if(fixture.kind==='bass'){
-      const issues=fixture.measures.flatMap(measure=>(measure.model.diagnostics||[]).map(item=>`Bar ${measure.number}, MIDI ${item.midi}, ${item.start.toFixed(3)}s: ${item.reason}`));
-      if(issues.length){const details=text('details','','alpha-chart-diagnostic');details.append(text('summary',`Bass review notes (${issues.length})`));
-        const list=text('ul','');issues.forEach(issue=>list.append(text('li',issue)));details.append(list);sheet.append(details);}
+      const issues=fixture.measures.flatMap(measure=>(measure.model.diagnostics||[]).map(item=>({...item,bar:measure.number})));
+      const details=bassNotationDiagnostics(issues,'alpha-chart-diagnostic');
+      if(details)sheet.append(details);
     }
     if(fixture.chart.timing_diagnostics?.length){const details=text('details','','alpha-chart-diagnostic');details.open=true;
       details.append(text('summary','Beat / bar alignment needs review'));const list=text('ul','');
