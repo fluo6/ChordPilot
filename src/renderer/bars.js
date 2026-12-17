@@ -3,6 +3,9 @@ function findActiveBarIndex(time) {
     return -1;
   }
 
+  const analysisStart = Number(state.chart.analysis_engine?.options?.analysis_start) || 0;
+  if (analysisStart > 0 && time < Math.max(analysisStart, Number(state.chart.bars[0]?.start) || 0)) return -1;
+
   for (let index = state.chart.bars.length - 1; index >= 0; index -= 1) {
     const start = Number(state.chart.bars[index].start);
     if (Number.isFinite(start) && time >= start - 0.03) {

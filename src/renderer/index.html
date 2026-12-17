@@ -718,6 +718,10 @@ fresh power(f, t) = max(0, current power(f, t)
             BPM Max
             <input id="maxBpmInput" type="number" min="60" max="300" value="190" />
           </label>
+          <label title="For full chord and beat analysis, skip scene audio before the music. Playback and saved timestamps stay on the original recording.">
+            Analysis starts at (seconds)
+            <input id="analysisStartInput" type="number" min="0" max="3600" step="0.01" value="0" />
+          </label>
           <label>
             Beat Offset (seconds)
             <input id="beatOffsetInput" type="number" min="-2" max="2" step="0.01" value="0" />

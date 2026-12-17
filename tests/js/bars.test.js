@@ -162,3 +162,13 @@ test("suggestion items preserve current-first order and deduplicate chords", () 
   const items = b.suggestionItemsForBar({ chord: "C", confidence: 0.4, alternatives: [{ chord: "Am", score: 0.8 }, { chord: "C", score: 0.9 }, { chord: "F", confidence: 0.6 }] });
   assert.deepEqual(plain(items).map((item) => [item.chord, item.score]), [["C", 0.4], ["Am", 0.8], ["F", null]]);
 });
+
+test("manual analysis pre-roll is not presented as the first active bar", () => {
+  const b=load({duration:16,bars:[{start:11.23,chord:"A"},{start:13.16,chord:"E"}],
+    analysis_engine:{options:{analysis_start:11}}});
+  assert.equal(b.findActiveBarIndex(0),-1);
+  assert.equal(b.findActiveBarIndex(10.995),-1);
+  assert.equal(b.findActiveBarIndex(11.2),-1);
+  assert.equal(b.findActiveBarIndex(11.23),0);
+  assert.equal(b.findActiveBarIndex(13.16),1);
+});

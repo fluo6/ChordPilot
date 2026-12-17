@@ -186,6 +186,10 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if options["max_bpm"] <= options["min_bpm"]:
         options["max_bpm"] = min(300, options["min_bpm"] + 40)
     options["beat_offset"] = round(clamp_number(raw.get("beat_offset"), options["beat_offset"], -2.0, 2.0), 3)
+    analysis_start = round(clamp_number(raw.get("analysis_start"), 0, 0, 3600), 3)
+    if analysis_start:
+        # Leave old zero-start cache keys untouched.
+        options["analysis_start"] = analysis_start
     options['bar_phase'] = int(clamp_number(raw.get('bar_phase'), 0, 0, 3))
     options['rhythm_engine'] = raw['rhythm_engine'] if raw.get('rhythm_engine') in {'beat_this', 'beat_this_steady'} else 'onset'
     options["onset_frame"] = int(clamp_number(raw.get("onset_frame"), options["onset_frame"], 512, 8192))

@@ -3,6 +3,7 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.sessionPath = null;
   if (typeof resetStudyState === "function") resetStudyState();
   state.audio = audio;
+  if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
   state.chart = null;
   state.audioPreview = null;
   state.audioPreviewBusy = false;
