@@ -286,5 +286,3 @@ def voicing_frames_for_crop(crop: Any, sr: int, np: Any, options: dict[str, Any]
                 stable = []
         result.append({'start': round(start / sr, 4), 'end': round((start + frame) / sr, 4), 'midis': stable})
     return result
-
-

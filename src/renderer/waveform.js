@@ -57,4 +57,3 @@ function drawWaveform(canvas, peaks, type = "waveform", displayGain = 1) {
     }
   });
 }
-

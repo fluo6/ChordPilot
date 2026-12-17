@@ -272,5 +272,3 @@ class HalfDiminishedTests(unittest.TestCase):
         unblended_penalty = round(chroma_strong_e[4] * 1.85, 4)
         self.assertGreater(unblended_penalty, actual_penalty)
         self.assertAlmostEqual(target_strong['raw_score'] - score_strong_no_hint['raw_score'], actual_penalty + bonus_strong, places=4)
-
-

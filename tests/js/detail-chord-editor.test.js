@@ -24,4 +24,3 @@ test('pencil editing opens and focuses the inline field and closes back to notat
   setDetailChordEditing(true);
   assert.equal(input.hidden, true);
 });
-
