@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadScript, plain} = require('./helpers/load-script');
 
 function layout() {
-  return loadScript('src/renderer/chart-layout.js', ['chordBeatLayout', 'chartBeatAtTime', 'isShortChartCarry']);
+  return loadScript('src/renderer/chart-layout.js', ['chordBeatLayout', 'chartBeatAtTime', 'isShortChartCarry', 'packChordLabelRow']);
 }
 
 test('chord onsets and durations use measured beats, including offbeats and tempo changes', () => {
@@ -95,4 +95,17 @@ test('Grid and iReal keep seek targets while marking only the carry', () => {
   }
   assert.deepEqual(seek,[[1,true,2],[1,true,2]]);
   assert.equal(JSON.stringify(events),snapshot);
+});
+
+test('one row packs close chords in chronological order without losing safe beat space', () => {
+  const {packChordLabelRow} = layout();
+  const labels = [
+    {onset:0,width:16}, {onset:.5,width:35},
+    {onset:58,width:43}, {onset:95,width:35}
+  ];
+  const snapshot=JSON.stringify(labels);
+  assert.deepEqual(plain(packChordLabelRow(labels,147)),[0,22,63,112]);
+  assert.deepEqual(plain(packChordLabelRow([{onset:18,width:26},{onset:180,width:30}],225)),[18,180]);
+  assert.deepEqual(plain(packChordLabelRow([{onset:94,width:23}],100)),[77]);
+  assert.equal(JSON.stringify(labels),snapshot);
 });

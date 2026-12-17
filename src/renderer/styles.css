@@ -3355,8 +3355,8 @@ table {
 .ireal-chart .ireal-measure strong.chord-beat-track { height:40px;margin:2px 4px; }
 .ireal-chart .chord-beat-event { top:4px;bottom:0; }
 .ireal-chart .chord-beat-tick,
-.ireal-chart .chord-beat-event::after,
-.ireal-chart .chord-beat-event.offset-label::before { display:none; }
+.ireal-chart .chord-beat-event::after { display:none; }
+.ireal-chart .chord-beat-event.offset-label::before { top:auto; bottom:2px; height:4px; }
 .ireal-measure:has(.chord-beat-track) > em { opacity:0;pointer-events:none; }
 .ireal-measure:is(:hover,:focus-visible):has(.chord-beat-track) > em { opacity:.6; }
 
