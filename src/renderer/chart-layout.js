@@ -29,6 +29,17 @@ function chordBeatLayout(bar, end, chart = {}, events = []) {
   return model;
 }
 
+// A tiny first fragment can be a repeated label for a chord already sounding.
+// This is visual only: never rewrite chord events or suppress anticipations.
+function isShortChartCarry(event, previous, barStart) {
+  if (!event || !previous || event.chord === 'N.C.' || previous.chord !== event.chord) return false;
+  const span = event.end - event.start;
+  return span > 0 && span < .035
+    && Math.abs(event.start - barStart) < 1e-6
+    && Math.abs(previous.end - event.start) < 1e-6
+    && previous.start < previous.end;
+}
+
 function fitChordBeatTracks(preview) {
   const tracks = [...preview.querySelectorAll('.chord-beat-track')];
   if (!tracks.length) return;

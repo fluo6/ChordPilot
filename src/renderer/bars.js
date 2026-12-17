@@ -635,19 +635,23 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     tick.style.left = `${100*i/model.beats}%`;
     parent.append(tick);
   });
+  const previous = index > 0 ? chordEventsForBar(index - 1).at(-1) : null;
   model.events.forEach(({event, eventIndex, offset, duration}) => {
+    const carry = eventIndex === 0 && isShortChartCarry(event, previous, model.anchors[0]);
     const region = document.createElement('span');
     region.className = 'chord-beat-event';
     region.dataset.start = event.start; region.dataset.end = event.end;
     region.style.left = `${100*offset/model.beats}%`;
     region.style.width = `${100*duration/model.beats}%`;
     const firstBeat = model.labels[0]+offset;
-    const text = `${displayChordSymbol(event.chord)} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
+    const chord = displayChordSymbol(event.chord);
+    const text = `${chord}${carry ? ' (same harmony as the previous bar)' : ''} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
     region.title = text; region.setAttribute('aria-label', text);
     const symbol = document.createElement('span');
     symbol.className = `chord-beat-symbol${ireal ? ' ireal-chord' : ''}`;
-    if (ireal) appendIrealChord(symbol, displayChordSymbol(event.chord));
-    else symbol.textContent = displayChordSymbol(event.chord);
+    if (carry) symbol.textContent = '→';
+    else if (ireal) appendIrealChord(symbol, chord);
+    else symbol.textContent = chord;
     region.append(symbol);
     region.addEventListener('click', event => {event.stopPropagation(); selectBar(index, true, eventIndex);});
     parent.append(region);

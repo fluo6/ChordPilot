@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {loadScript, plain} = require('./helpers/load-script');
 
 function layout() {
-  return loadScript('src/renderer/chart-layout.js', ['chordBeatLayout', 'chartBeatAtTime']);
+  return loadScript('src/renderer/chart-layout.js', ['chordBeatLayout', 'chartBeatAtTime', 'isShortChartCarry']);
 }
 
 test('chord onsets and durations use measured beats, including offbeats and tempo changes', () => {
@@ -35,4 +35,64 @@ test('events are clipped to the measure without filling rests or changing the sa
   const {chordBeatLayout} = layout();
   const model = chordBeatLayout({start:0},2,{time_signature:'4/4'},[{start:-1,end:.5,chord:'C'},{start:1,end:3,chord:'G'}]);
   assert.deepEqual(plain(model.events).map(e=>[e.offset,e.duration,e.eventIndex]),[[0,1,0],[2,2,1]]);
+});
+
+test('only an actual same-symbol carry is eligible for a compact marker', () => {
+  const {isShortChartCarry} = layout();
+  const previous = {start:1.254,end:3.06,chord:'C9'};
+  const carry = {start:3.06,end:3.065,chord:'C9'};
+  const snapshot = JSON.stringify([previous,carry]);
+  assert.equal(isShortChartCarry(carry, previous, 3.06),true);
+  assert.equal(isShortChartCarry({...carry,chord:'C9/E'}, previous, 3.06),false);
+  assert.equal(isShortChartCarry({...carry,start:3.061}, previous, 3.06),false);
+  assert.equal(isShortChartCarry(carry, {...previous,end:3.05}, 3.06),false);
+  assert.equal(isShortChartCarry({...carry,end:5.94}, previous, 3.06),false);
+  assert.equal(isShortChartCarry({start:4.29,end:4.51,chord:'Cm11'}, previous, 3.06),false);
+  assert.equal(isShortChartCarry({start:5.956,end:5.961,chord:'C#13'}, previous, 5.94),false);
+  assert.equal(isShortChartCarry(carry, null, 3.06),false);
+  assert.equal(JSON.stringify([previous,carry]),snapshot);
+});
+
+test('Grid and iReal keep seek targets while marking only the carry', () => {
+  const {chordBeatLayout,isShortChartCarry} = layout();
+  const node = () => ({
+    children: [], dataset: {}, style: {}, attributes: {}, listeners: {},
+    append(child) { this.children.push(child); },
+    appendChild(child) { this.append(child); },
+    setAttribute(key,value) { this.attributes[key]=value; },
+    addEventListener(key,value) { this.listeners[key]=value; }
+  });
+  const bars=[{start:0},{start:3.06}];
+  const events=[
+    [{start:0,end:3.06,chord:'C9'}],
+    [{start:3.06,end:3.065,chord:'C9'},{start:3.065,end:4.29,chord:'Bmaj7'},
+     {start:4.29,end:4.51,chord:'Cm11'},{start:4.51,end:5.94,chord:'C13'}]
+  ];
+  const seek=[];
+  const snapshot=JSON.stringify(events);
+  const {appendChordBeatTrack,context}=loadScript('src/renderer/bars.js',['appendChordBeatTrack'],{
+    state:{chart:{bars}}, elements:{simplifyChordsInput:{checked:false}},
+    document:{createElement:node}, chordBeatLayout, isShortChartCarry,
+    barEndTime:index=>index===0?3.06:5.94, chordEventsForBar:index=>events[index],
+    selectBar:(...args)=>seek.push(args)
+  });
+  context.barEndTime=index=>index===0?3.06:5.94;
+  context.chordEventsForBar=index=>events[index];
+  context.selectBar=(...args)=>seek.push(args);
+  for (const ireal of [false,true]) {
+    const track=node();
+    appendChordBeatTrack(track,1,ireal);
+    const regions=track.children.filter(child=>child.className==='chord-beat-event');
+    assert.equal(regions.length,4);
+    assert.equal(regions[0].children[0].textContent,'→');
+    assert.match(regions[0].attributes['aria-label'],/C9.*previous bar/);
+    assert.equal(regions[0].dataset.start,3.06);
+    assert.equal(regions[0].dataset.end,3.065);
+    const label=regions[2].children[0];
+    assert.match(regions[2].attributes['aria-label'],/^Cm11 ·/);
+    assert.notEqual(label.textContent,'→');
+    regions[2].listeners.click({stopPropagation(){}});
+  }
+  assert.deepEqual(seek,[[1,true,2],[1,true,2]]);
+  assert.equal(JSON.stringify(events),snapshot);
 });
