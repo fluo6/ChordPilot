@@ -51,3 +51,37 @@ test('MIDI can include current drum edits while the original-export option is un
   assert.throws(()=>midiExportData(chart,'drums-reviewed'),/stale drum edit/i);
   assert.deepEqual(plain(midiExportData(chart,'drums')).drums,before.drums);
 });
+
+test('edited bass MIDI keeps the source attack across a shortened continuation', () => {
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const chart={title:'Overjoyed',tempo:90,time_signature:'4/4',duration:57.96,bars:[
+    {start:52.2,bass_events:[{start:55.07483,end:55.08,midi:34,attack_start:55.07483}]},
+    {start:55.08,bass_events:[{start:55.08,end:56.391837,midi:34,attack_start:55.07483},
+                            {start:56.571429,end:57.868481,midi:34,attack_start:56.571429}]}
+  ]};
+  const bar=chart.bars[1];
+  review.setTranscriptionCorrection(chart,bar,57.96,'bass',bar.bass_events.map((note,i)=>i===0?{...note,end:56.241837}:note));
+  const snapshot=JSON.stringify(chart),raw=plain(midiExportData(chart,'bass')),edited=plain(midiExportData(chart,'bass-reviewed'));
+  assert.equal(edited.midi_track,'bass');
+  assert.equal(edited.title,'Overjoyed - bass edits');
+  assert.equal(raw.bars[1].bass_events[0].end,56.391837);
+  assert.equal(edited.bars[1].bass_events[0].end,56.241837);
+  assert.equal(edited.bars[1].bass_events[0].attack_start,edited.bars[0].bass_events[0].attack_start);
+  assert.deepEqual(edited.bars[1].bass_events[1],raw.bars[1].bass_events[1]);
+  assert.equal(JSON.stringify(chart),snapshot);
+  chart.duration=57.85;
+  assert.throws(()=>midiExportData(chart,'bass-reviewed'),/stale bass edit/i);
+});
+
+test('edited bass MIDI can preserve a deliberate mute without falling back to the raw note',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const bar={start:0,bass_events:[{start:.1,end:.5,midi:31}]};
+  const chart={tempo:90,bars:[bar,{start:2,bass_events:[{start:2.25,end:2.5,midi:36}]}],duration:4};
+  review.setTranscriptionCorrection(chart,bar,2,'bass',[]);
+  const edited=plain(midiExportData(chart,'bass-reviewed'));
+  assert.deepEqual(edited.bars[0].bass_events,[]);
+  assert.equal(edited.bars[1].bass_events[0].midi,36);
+  assert.equal(midiExportData(chart,'bass').bars[0].bass_events[0].midi,31);
+});

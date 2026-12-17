@@ -677,27 +677,32 @@ function midiExportData(chart, track = 'all') {
   const events = (source, fields) => (Array.isArray(source) ? source : [])
     .filter(event => event && typeof event === 'object')
     .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
-  const editedDrums = track === 'drums-reviewed';
-  let drumEvents = chart.drums?.events;
-  if (editedDrums) {
-    if (!chart.drums?.ok || chart.drums.stale) throw Error('Reanalyse Drums before exporting with edits.');
-    const hasStaleEdit = chart.bars.some((bar, index) => {
-      const edit = bar.transcription_review?.drums;
-      const end = chart.bars[index + 1]?.start ?? chart.duration;
-      return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, end, 'drums');
-    });
-    if (hasStaleEdit) throw Error('Review or reset stale drum edits before exporting. Drums (detected) is still available.');
-    drumEvents = reviewedDrumTrack(chart);
+  const editedPart = track === 'drums-reviewed' ? 'drums' : track === 'bass-reviewed' ? 'bass' : null;
+  const partLabel = editedPart === 'drums' ? 'drum' : 'bass';
+  const barEnd = index => chart.bars[index + 1]?.start ?? chart.duration;
+  if (editedPart === 'drums' && (!chart.drums?.ok || chart.drums.stale)) {
+    throw Error('Reanalyse Drums before exporting with edits.');
   }
-  const selection = editedDrums ? 'drums' : track;
+  if (editedPart && chart.bars.some((bar, index) => {
+    const edit = bar.transcription_review?.[editedPart];
+    return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), editedPart);
+  })) {
+    throw Error(`Review or reset stale ${partLabel} edits before exporting. The detected track is still available.`);
+  }
+  const drumEvents = editedPart === 'drums' ? reviewedDrumTrack(chart) : chart.drums?.events;
+  const selection = editedPart || track;
   const wants = name => selection === 'all' || selection === name;
   return {
-    title: editedDrums ? `${chart.title || 'Chord chart'} - drum edits` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    title: editedPart ? `${chart.title || 'Chord chart'} - ${partLabel} edits` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
-    bars: chart.bars.map(bar => ({
-      start: bar.start, time_signature: bar.time_signature,
-      bass_events: wants('bass') ? events(bar.bass_events,['start','end','midi','attack_start']) : []
-    })),
+    bars: chart.bars.map((bar, index) => {
+      const bass = editedPart === 'bass' && Array.isArray(bar.transcription_review?.bass?.events)
+        ? effectiveTranscriptionEvents(chart, bar, barEnd(index), 'bass') : bar.bass_events;
+      return {
+        start: bar.start, time_signature: bar.time_signature,
+        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']) : []
+      };
+    }),
     drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
     melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(chart.melody?.events,['start','end','midi']) : []}
   };
