@@ -882,6 +882,12 @@ fresh power(f, t) = max(0, current power(f, t)
             <button data-export="csv" type="button" disabled>CSV</button>
             <button data-export="json" type="button" disabled>JSON</button>
             <button data-export="musicxml" type="button" disabled>MusicXML</button>
+            <select id="midiExportTrack" aria-label="MIDI tracks">
+              <option value="all">All MIDI tracks</option>
+              <option value="bass">Bass only</option>
+              <option value="drums">Drums only</option>
+              <option value="melody">Lead melody only</option>
+            </select>
             <button data-export="midi" type="button" title="Export detected bass, drums, and lead melody as MIDI tracks" disabled>MIDI</button>
           </div>
         </div>

@@ -133,7 +133,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str) -> dict[st
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
     elif format_key == "midi":
-        destination.write_bytes(render_midi(chart, parse_time_signature(chart.get("time_signature") or "4/4")))
+        destination.write_bytes(render_midi(chart))
     else:
         raise ValueError(f"Unsupported export format: {format_name}")
 

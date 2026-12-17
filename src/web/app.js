@@ -502,7 +502,10 @@ function createWebApp({
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
-    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format);
+    const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
+      ? ` - ${req.body.chart.midi_track}` : "";
+    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format)
+      .replace(/\.mid$/, `${track}.mid`);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("chart-export", async () => {
       try {

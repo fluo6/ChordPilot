@@ -88,3 +88,32 @@ class MidiExportTests(unittest.TestCase):
     def test_no_valid_detected_notes_returns_an_explicit_error(self):
         with self.assertRaisesRegex(ValueError, "No detected"):
             self.export({"tempo": 120, "bars":[{"bass_events":[{"start":0,"end":1,"midi":200}]}]})
+
+    def test_single_track_keeps_performance_clock_and_declared_meter_changes(self):
+        resolution, (clock, bass) = self.export({
+            "tempo": 120, "time_signature": "4/4", "midi_track": "bass",
+            "beat_times": [.2, .7, 1.4, 1.8],
+            "bars": [{"start":.2,"bass_events":[{"start":.7,"end":1.6,"midi":40}]},
+                     {"start":1.4,"time_signature":"3/4"}],
+            "drums": {"ok": True,"events":[{"time": .7,"instrument":"snare"}]},
+        })
+        self.assertEqual(resolution, 960)
+        self.assertEqual(bass[0],(0,255,3,b"Bass"))
+        self.assertEqual([(t,int.from_bytes(x,'big')) for t,_,kind,x in clock if kind==81],
+                         [(0,500000),(1344,700000),(2304,400000)])
+        self.assertIn((2304,255,88,bytes([3,2,24,8])),clock)
+        self.assertEqual([(t,status) for t,status,*_ in bass if status in (128,144)],[(1344,144),(2784,128)])
+
+    def test_meter_with_ambiguous_detected_pulse_uses_constant_clock_without_moving_notes(self):
+        _, (clock, drums) = self.export({
+            "tempo": 100, "time_signature": "6/8", "midi_track":"drums",
+            "beat_times": [.1,.6,1.3], "bars": [],
+            "drums": {"ok": True,"events":[{"time": .6,"instrument":"snare"}]},
+        })
+        self.assertEqual([(t,int.from_bytes(x,'big')) for t,_,kind,x in clock if kind==81],[(0,600000)])
+        self.assertIn((960,153,38,80),drums)
+        self.assertIn((0,255,88,bytes([6,3,24,8])),clock)
+
+    def test_empty_requested_track_does_not_export_a_different_track(self):
+        with self.assertRaisesRegex(ValueError,"No detected bass"):
+            self.export({"midi_track":"bass","drums":{"ok":True,"events":[{"time":0,"instrument":"kick"}]}})

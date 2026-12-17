@@ -1015,6 +1015,13 @@ test("chart export permits supported formats, queues generation, and returns an 
   assert.equal(calls.every((call) => call.outputPath.startsWith(path.join(runtime.root, "data", "generated"))), true);
   assert.equal(calls.every((call) => call.outputPath.includes(".part.") && call.outputPath.endsWith(`.${call.format}`)), true);
 
+  const drums = await postJson(runtime, "/api/exports/chart", {
+    chart: { title: "Export Song", bars: [], midi_track: "drums" }, format: "midi"
+  });
+  assert.equal(drums.status, 200);
+  assert.equal(drums.body.filename, "Export Song - drums.mid");
+  assert.equal(calls.at(-1).chart.midi_track, "drums");
+
   const unsupported = await postJson(runtime, "/api/exports/chart", { chart: { bars: [] }, format: "pdf" });
   assert.equal(unsupported.status, 400);
   assert.deepEqual(unsupported.body, {

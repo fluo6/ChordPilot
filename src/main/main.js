@@ -216,9 +216,11 @@ ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload;
   const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid" };
   const extension = extensions[format] || format;
+  const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
+    ? ` - ${chart.midi_track}` : "";
   const result = await dialog.showSaveDialog(mainWindow, {
     title: `Export ${format.toUpperCase()}`,
-    defaultPath: path.join(os.homedir(), "Desktop", `${chart.title || "chord-chart"}.${extension}`),
+    defaultPath: path.join(os.homedir(), "Desktop", `${chart.title || "chord-chart"}${track}.${extension}`),
     filters: [{ name: format.toUpperCase(), extensions: [extension] }]
   });
   if (result.canceled || !result.filePath) return null;

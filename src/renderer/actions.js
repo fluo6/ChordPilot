@@ -670,19 +670,22 @@ function deleteBar() {
   renderBars();
 }
 
-function midiExportData(chart) {
-  // Large saved charts can include waveform/model arrays and local media paths.
-  // Send only the detected notes and chart clock needed by the MIDI exporter.
+function midiExportData(chart, track = 'all') {
+  // Large saved charts can contain model arrays and local paths. Send only
+  // the chart clock and note tracks needed for this export.
   const events = (source, fields) => (Array.isArray(source) ? source : [])
     .filter(event => event && typeof event === 'object')
     .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
+  const wants = name => track === 'all' || track === name;
   return {
     title: chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    midi_track: track, beat_times: chart.beat_times || [],
     bars: chart.bars.map(bar => ({
-      bass_events: events(bar.bass_events,['start','end','midi','attack_start'])
+      start: bar.start, time_signature: bar.time_signature,
+      bass_events: wants('bass') ? events(bar.bass_events,['start','end','midi','attack_start']) : []
     })),
-    drums: {ok: chart.drums?.ok === true, events: events(chart.drums?.events,['time','instrument'])},
-    melody: {ok: chart.melody?.ok === true, events: events(chart.melody?.events,['start','end','midi'])}
+    drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(chart.drums?.events,['time','instrument']) : []},
+    melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(chart.melody?.events,['start','end','midi']) : []}
   };
 }
 
@@ -698,7 +701,7 @@ async function exportChart(format) {
       await prepareChartPrint();
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
-    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart) : state.chart, format);
+    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, document.getElementById('midiExportTrack')?.value) : state.chart, format);
     setStatus(result ? `Exported ${format.toUpperCase()}` : "Export cancelled");
   } catch (error) {
     setStatus(error.message);
