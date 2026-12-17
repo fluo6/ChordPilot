@@ -889,14 +889,15 @@ fresh power(f, t) = max(0, current power(f, t)
             <button data-export="musicxml" type="button" disabled>MusicXML</button>
             <select id="midiExportTrack" aria-label="MIDI tracks">
               <option value="all">All tracks (detected)</option>
-              <option value="all-reviewed">All (bass/drum edits)</option>
+              <option value="all-reviewed">All tracks (with edits)</option>
               <option value="bass">Bass (detected)</option>
               <option value="bass-reviewed">Bass (with edits)</option>
               <option value="drums">Drums (detected)</option>
               <option value="drums-reviewed">Drums (with edits)</option>
-              <option value="melody">Lead melody only</option>
+              <option value="melody">Lead melody (detected)</option>
+              <option value="melody-reviewed">Lead melody (with edits)</option>
             </select>
-            <button data-export="midi" type="button" title="Export detected MIDI tracks, or choose Bass/Drums (with edits) to include current corrections" disabled>MIDI</button>
+            <button data-export="midi" type="button" title="Export detected MIDI tracks, or choose a with-edits option to include current corrections" disabled>MIDI</button>
           </div>
         </div>
       </section>

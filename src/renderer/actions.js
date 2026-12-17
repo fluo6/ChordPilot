@@ -680,22 +680,27 @@ function midiExportData(chart, track = 'all') {
   const allEdits = track === 'all-reviewed';
   const bassEdits = allEdits || track === 'bass-reviewed';
   const drumEdits = allEdits || track === 'drums-reviewed';
+  const melodyEdits = allEdits || track === 'melody-reviewed';
   const barEnd = index => chart.bars[index + 1]?.start ?? chart.duration;
   if ((track === 'drums-reviewed' && !chart.drums?.ok) || (drumEdits && chart.drums?.stale)) {
     throw Error('Reanalyse Drums before exporting with edits.');
   }
-  for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits]]) {
+  if ((track === 'melody-reviewed' && !chart.melody?.ok) || (melodyEdits && chart.melody?.stale)) {
+    throw Error('Reanalyse Vocal Melody before exporting with edits.');
+  }
+  for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits], ['melody', melodyEdits]]) {
     if (!enabled) continue;
     const stale = chart.bars.some((bar, index) => {
       const edit = bar.transcription_review?.[kind];
       return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), kind);
     });
-    if (stale) throw Error(`Review or reset stale ${kind === 'drums' ? 'drum' : 'bass'} edits before exporting. The detected track is still available.`);
+    if (stale) throw Error(`Review or reset stale ${kind === 'drums' ? 'drum' : kind} edits before exporting. The detected track is still available.`);
   }
   const drumEvents = drumEdits && chart.drums?.ok ? reviewedDrumTrack(chart) : chart.drums?.events;
-  const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : track;
+  const melodyEvents = melodyEdits && chart.melody?.ok ? reviewedMelodyTrack(chart) : chart.melody?.events;
+  const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : melodyEdits ? 'melody' : track;
   const wants = name => selection === 'all' || selection === name;
-  const suffix = allEdits ? 'bass and drum edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : '';
+  const suffix = allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '';
   return {
     title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
@@ -708,7 +713,7 @@ function midiExportData(chart, track = 'all') {
       };
     }),
     drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
-    melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(chart.melody?.events,['start','end','midi']) : []}
+    melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(melodyEvents,['start','end','midi']) : []}
   };
 }
 

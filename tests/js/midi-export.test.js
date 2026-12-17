@@ -86,8 +86,8 @@ test('edited bass MIDI can preserve a deliberate mute without falling back to th
   assert.equal(midiExportData(chart,'bass').bars[0].bass_events[0].midi,31);
 });
 
-test('edited multitrack MIDI combines bass and drum edits while leaving melody detected',()=>{
-  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedDrumTrack']);
+test('edited multitrack MIDI combines bass, drum and melody edits',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedDrumTrack','reviewedMelodyTrack']);
   const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
   const bar={start:0,bass_events:[{start:.1,end:1,midi:31}]};
   const chart={title:'Song',tempo:90,bars:[bar],duration:2,drums:{ok:true,events:[{time:.2,instrument:'kick'}]},
@@ -99,7 +99,44 @@ test('edited multitrack MIDI combines bass and drum edits while leaving melody d
   assert.equal(edited.midi_track,'all');
   assert.equal(edited.bars[0].bass_events[0].end,.75);
   assert.equal(edited.drums.events[0].instrument,'snare');
-  assert.deepEqual(edited.melody,raw.melody);
+  assert.equal(edited.melody.events[0].midi,64);
+  assert.equal(raw.melody.events[0].midi,62);
   delete chart.drums; delete bar.transcription_review.drums;
   assert.equal(plain(midiExportData(chart,'all-reviewed')).bars[0].bass_events[0].end,.75);
+});
+
+test('edited melody shortens a sustained continuation without splitting its attack or losing pre-grid audio',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const chart={title:'Song',key_offset:2,duration:7,bars:[{start:1},{start:3},{start:5}],melody:{ok:true,events:[
+    {start:.25,end:.55,midi:63},{start:.9,end:4.55,midi:64},{start:4.7,end:5.5,midi:65},
+    {start:5.5,end:5.7,midi:65}
+  ]}};
+  review.setTranscriptionCorrection(chart,chart.bars[1],5,'melody',[
+    {start:3,end:4.25,midi:64},{start:4.7,end:5,midi:65}
+  ]);
+  const snapshot=JSON.stringify(chart);
+  const raw=plain(midiExportData(chart,'melody')),edited=plain(midiExportData(chart,'melody-reviewed'));
+  assert.equal(edited.midi_track,'melody');
+  assert.deepEqual(raw.melody.events,chart.melody.events);
+  assert.deepEqual(edited.melody.events,[{start:.25,end:.55,midi:63},{start:.9,end:4.25,midi:64},
+    {start:4.7,end:5.5,midi:65},{start:5.5,end:5.7,midi:65}]);
+  assert.equal(JSON.stringify(chart),snapshot);
+  chart.melody.stale=true;
+  assert.throws(()=>midiExportData(chart,'melody-reviewed'),/reanalyse.*melody/i);
+  chart.melody.stale=false;
+  chart.bars[1].start=2.8;
+  assert.throws(()=>midiExportData(chart,'melody-reviewed'),/stale melody edit/i);
+  assert.deepEqual(plain(midiExportData(chart,'melody')).melody,raw.melody);
+});
+
+test('muting a middle vocal tie removes only that span and changing its pitch creates a new attack',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const chart={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:5,midi:64}]}};
+  const bar=chart.bars[1],edited=()=>plain(midiExportData(chart,'melody-reviewed')).melody.events;
+  review.setTranscriptionCorrection(chart,bar,4,'melody',[]);
+  assert.deepEqual(edited(),[{start:1,end:2,midi:64},{start:4,end:5,midi:64}]);
+  review.setTranscriptionCorrection(chart,bar,4,'melody',[{start:2,end:4,midi:66}]);
+  assert.deepEqual(edited(),[{start:1,end:2,midi:64},{start:2,end:4,midi:66},{start:4,end:5,midi:64}]);
 });
