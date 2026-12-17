@@ -214,7 +214,7 @@ ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {
 
 ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload;
-  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml" };
+  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid" };
   const extension = extensions[format] || format;
   const result = await dialog.showSaveDialog(mainWindow, {
     title: `Export ${format.toUpperCase()}`,

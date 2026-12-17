@@ -3,6 +3,7 @@ from __future__ import annotations
 from chordpilot_common import *
 from chordpilot_structure import project_sections
 from chordpilot_chords import parse_candidate_symbol
+from chordpilot_midi import render_midi
 
 def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
     """Return valid complete timed events, or a non-mutating legacy bar view."""
@@ -131,6 +132,8 @@ def export_chart(chart_path: str, format_name: str, output_path: str) -> dict[st
         destination.write_text(json.dumps(chart, indent=2), encoding="utf8")
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
+    elif format_key == "midi":
+        destination.write_bytes(render_midi(chart, parse_time_signature(chart.get("time_signature") or "4/4")))
     else:
         raise ValueError(f"Unsupported export format: {format_name}")
 

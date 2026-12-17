@@ -670,6 +670,22 @@ function deleteBar() {
   renderBars();
 }
 
+function midiExportData(chart) {
+  // Large saved charts can include waveform/model arrays and local media paths.
+  // Send only the detected notes and chart clock needed by the MIDI exporter.
+  const events = (source, fields) => (Array.isArray(source) ? source : [])
+    .filter(event => event && typeof event === 'object')
+    .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
+  return {
+    title: chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    bars: chart.bars.map(bar => ({
+      bass_events: events(bar.bass_events,['start','end','midi','attack_start'])
+    })),
+    drums: {ok: chart.drums?.ok === true, events: events(chart.drums?.events,['time','instrument'])},
+    melody: {ok: chart.melody?.ok === true, events: events(chart.melody?.events,['start','end','midi'])}
+  };
+}
+
 async function exportChart(format) {
   if (!hasChart()) {
     return;
@@ -682,7 +698,7 @@ async function exportChart(format) {
       await prepareChartPrint();
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
-    const result = await window.chordPilot.exportChart(state.chart, format);
+    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart) : state.chart, format);
     setStatus(result ? `Exported ${format.toUpperCase()}` : "Export cancelled");
   } catch (error) {
     setStatus(error.message);
