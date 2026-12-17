@@ -138,7 +138,19 @@ function reviewedMelodyTrack(chart) {
   if (!edits.length) return raw;
   // Replace only the reviewed interval. In particular, retain any raw attack
   // before the first charted bar and any tail outside the edited measure.
-  const pieces = edits.flatMap(edit => edit.events.map(note => ({...note})));
+  const pieces = edits.flatMap(edit => edit.events.map(note => {
+    // A retimed onset can still own the original outgoing tie. Match only a
+    // unique overlapping attack with the same pitch and untouched boundary.
+    if (note.start <= edit.start || note.end !== edit.end ||
+        (note.attack_start ?? note.start) !== note.start) return {...note};
+    const matches = raw.filter(source => source?.midi === note.midi &&
+      source.start >= edit.start && source.start < note.end && source.end > edit.end);
+    if (matches.length !== 1) return {...note};
+    const [source] = matches;
+    if (edit.events.some(other => other !== note && other.midi === note.midi &&
+        other.start < edit.end && other.end > source.start)) return {...note};
+    return {...note, attack_start: source.start};
+  }));
   for (const note of raw) {
     if (!note || !Number.isFinite(note.start) || !Number.isFinite(note.end)) continue;
     let start = note.start;

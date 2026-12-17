@@ -685,7 +685,8 @@ function midiExportData(chart, track = 'all') {
   if ((track === 'drums-reviewed' && !chart.drums?.ok) || (drumEdits && chart.drums?.stale)) {
     throw Error('Reanalyse Drums before exporting with edits.');
   }
-  if ((track === 'melody-reviewed' && !chart.melody?.ok) || (melodyEdits && chart.melody?.stale)) {
+  if ((melodyEdits && chart.melody?.stale) || (!chart.melody?.ok && (track === 'melody-reviewed' ||
+      (allEdits && chart.bars.some(bar => Array.isArray(bar.transcription_review?.melody?.events)))))) {
     throw Error('Reanalyse Vocal Melody before exporting with edits.');
   }
   for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits], ['melody', melodyEdits]]) {

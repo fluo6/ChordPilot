@@ -140,3 +140,19 @@ test('muting a middle vocal tie removes only that span and changing its pitch cr
   review.setTranscriptionCorrection(chart,bar,4,'melody',[{start:2,end:4,midi:66}]);
   assert.deepEqual(edited(),[{start:1,end:2,midi:64},{start:2,end:4,midi:66},{start:4,end:5,midi:64}]);
 });
+
+test('moving onset within its first bar keeps the untouched continuation',()=>{
+ const r=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+ const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],r);
+ const chart={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:5,midi:64},{start:5,end:5.5,midi:64}]}};
+ r.setTranscriptionCorrection(chart,chart.bars[0],2,'melody',[{start:1.1,end:2,midi:64}]);
+ assert.deepEqual(plain(midiExportData(chart,'melody-reviewed')).melody.events,[{start:1.1,end:5,midi:64},{start:5,end:5.5,midi:64}]);
+});
+test('combined export refuses to drop unavailable edited melody',()=>{
+ const r=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+ const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],r);
+ const chart={duration:2,bars:[{start:0}],melody:{ok:true,events:[{start:1,end:1.5,midi:64}]}};
+ r.setTranscriptionCorrection(chart,chart.bars[0],2,'melody',[{start:1,end:1.4,midi:64}]);
+ chart.melody.ok=false;
+ assert.throws(()=>midiExportData(chart,'all-reviewed'),/Reanalyse Vocal Melody/);
+});
