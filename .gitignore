@@ -15,3 +15,4 @@ Tools/
 .worktrees/
 *.lnk
 ChordPilot - macOS.app
+/tmp/
