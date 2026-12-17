@@ -183,3 +183,23 @@ test('retimed bass onset preserves outgoing tie while combined export refuses un
  chart.drums.ok=false;
  assert.throws(()=>midiExportData(chart,'all-reviewed'),/Reanalyse Drums/);
 });
+
+test('reviewed bass exports start and end provenance independently',()=>{
+  const r=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedDrumTrack','reviewedMelodyTrack']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],r);
+  const chart={duration:4,tempo:120,bars:[{start:0,bass_events:[{start:1,end:1.9995,midi:40,attack_start:1}]},
+    {start:2,bass_events:[{start:2,end:3,midi:40,attack_start:1}]}]};
+  const raw=JSON.stringify(midiExportData(chart,'bass'));
+  r.setTranscriptionCorrection(chart,chart.bars[1],4,'bass',[{start:2,end:2.8,midi:40}]);
+  for(const mode of ['bass-reviewed','all-reviewed']){
+    const corrected=plain(midiExportData(chart,mode)).bars;
+    assert.equal(corrected[0].bass_events[0].reviewed_end,undefined);
+    assert.equal(corrected[1].bass_events[0].reviewed_start,undefined);
+    assert.equal(corrected[1].bass_events[0].reviewed_end,true);
+  }
+  r.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:1,end:1.999,midi:40}]);
+  const gap=plain(midiExportData(chart,'bass-reviewed')).bars[0].bass_events[0];
+  assert.equal(gap.reviewed_start,undefined);
+  assert.equal(gap.reviewed_end,true);
+  assert.equal(JSON.stringify(midiExportData(chart,'bass')),raw);
+});

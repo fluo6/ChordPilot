@@ -687,3 +687,43 @@ test("isolated accompaniment lanes start muted and replace the combined lane on 
   assert.equal(api.isStemAudible(remaining), true);
   assert.equal(api.isStemAudible(other), false);
 });
+
+test("audio preview renders optional lanes and retains ready lanes if one render fails", async () => {
+  const calls = [];
+  const api = loadScript("src/renderer/actions.js", ["audioPreviewStemSources", "processAudioPreviewBundle"], {
+    state: { chart: { stems: { ok: true, stems: [{ name: "vocals", path: "source-v.wav" }],
+      extra_stems: [{ name: "piano", path: "source-p.wav" }, { name: "guitar", path: "source-g.wav" }] } } },
+    window: { chordPilot: { async processAudio({ audioPath, semitones, tempoRate }) {
+      calls.push({ audioPath, semitones, tempoRate });
+      if (audioPath === "source-g.wav") throw new Error("unavailable");
+      return { path: `preview-${audioPath}`, url: `file:///preview-${audioPath}`, semitones, tempoRate };
+    } } }
+  });
+  const preview = await api.processAudioPreviewBundle("mix.wav", api.audioPreviewStemSources(), 2, 0.8);
+  assert.deepEqual(calls.map(c => c.audioPath), ["mix.wav", "source-v.wav", "source-p.wav", "source-g.wav"]);
+  assert.ok(calls.every(c => c.semitones === 2 && c.tempoRate === 0.8));
+  assert.deepEqual(plain(preview.stems.stems.map(s => [s.name, s.path])), [
+    ["vocals", "preview-source-v.wav"], ["piano", "preview-source-p.wav"]
+  ]);
+});
+
+test("optional lanes never play unshifted originals under a transformed mix, and solo follows seeking", () => {
+  const state = { soloStem: null, stemPlayers: [], useStemMixPlayback: false,
+    audioPreview: { stems: { ok: true, stems: [
+      { name: "vocals", path: "shifted-v.wav", url: "shifted-v.wav" },
+      { name: "piano", path: "shifted-p.wav", url: "shifted-p.wav" },
+    ] } } };
+  const api = loadScript("src/renderer/stems.js", ["createStemPlayers", "syncStemTimes"], {
+    state,
+    elements: { audioPlayer: { currentTime: 9, paused: true }, tableStemMixer: null },
+    Audio: class FakeAudio { constructor(url) { this.src = url; this.currentTime = 0; } pause() {} }
+  });
+  assert.equal(api.createStemPlayers({ ok: true, stems: [{ name: "vocals", url: "original-v.wav" }],
+    extra_stems: [{ name: "piano", url: "original-p.wav" }, { name: "guitar", url: "original-g.wav" }] }), true);
+  assert.deepEqual(plain(state.stemPlayers.map(item => item.audio.src)), ["shifted-v.wav", "shifted-p.wav"]);
+  const piano = state.stemPlayers[1];
+  assert.equal(piano.muted, true);
+  state.soloStem = "piano";
+  api.syncStemTimes({ isSeek: true });
+  assert.equal(piano.audio.currentTime, 9);
+});

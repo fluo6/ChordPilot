@@ -3,6 +3,34 @@
 (function(root){
   const bassTuning=typeof module!=='undefined'?require('./bass-tuning.js'):root.BassTuning;
   const drumMap={kick:36,snare:38,hihat:42,tom:47,cymbal:49};
+  // Split an already quantized bar, never the detector stream. Both lanes keep
+  // exactly the same written onset for a simultaneous attack or triplet.
+  function drumLanes(model,split){
+    const events=model.events;
+    if(!split)return [events];
+    return [false,true].map(foot=>{
+      const result=[];
+      for(const event of events){
+        const keep=instrument=>(instrument==='kick')===foot;
+        const item={...event,instruments:event.instruments.filter(keep),hits:(event.hits||[]).filter(hit=>keep(hit.instrument))};
+        const previous=result.at(-1);
+        // A subdivision needed only by the other voice need not produce a
+        // printed rest. Extend a straight figure within its pulse only when
+        // its new length has an exact simple or dotted spelling.
+        if(previous&&!item.instruments.length&&!item.triplet&&!previous.triplet&&previous.beat===item.beat){
+          const beats=previous.beats+item.beats;
+          const plain=model.beatValue/beats;
+          const dots=Number.isInteger(Math.log2(plain))?0:1;
+          const duration=plain*(dots?1.5:1);
+          if(duration>=1&&duration<=128&&Number.isInteger(Math.log2(duration))){
+            Object.assign(previous,{beats,duration:String(duration),dots});continue;
+          }
+        }
+        result.push(item);
+      }
+      return result;
+    });
+  }
   function createScore(alpha,fixture,{barsPerLine=4}={}){
     const m=alpha.model,score=new m.Score(),track=new m.Track(),staff=new m.Staff();
     const unsupported=fixture.kind==='bass'?fixture.measures.flatMap((measure,bar)=>measure.model.events
@@ -15,6 +43,10 @@
     // pitches, durations, ties, or the existing ChordPilot renderer's TAB view.
     const effectiveMode=fixture.kind==='bass'&&fixture.mode!=='notation'&&unsupported.length?'notation':fixture.mode;
     const pitched=fixture.kind!=='drums';
+    // alphaTab links adjacent voices by index while finishing the score.
+    // Never drop a voice mid-song, even when that instrument rests for a bar.
+    const drumClasses=pitched?[]:fixture.measures.flatMap(s=>s.model.events.flatMap(e=>e.instruments));
+    const splitDrums=drumClasses.includes('kick')&&drumClasses.some(key=>key!=='kick');
     score.title='';track.name=fixture.kind==='bass'?'Bass':fixture.kind==='melody'?'Lead vocal':'Drums';track.shortName='';
     score.addTrack(track);track.addStaff(staff);
     track.playbackInfo.program=fixture.kind==='bass'?33:0;
@@ -31,7 +63,7 @@
     const keyFifths={C:0,G:1,D:2,A:3,E:4,B:5,'F#':6,'C#':7,F:-1,Bb:-2,Eb:-3,Ab:-4,Db:-5,Gb:-6,Cb:-7,
       Am:0,Em:1,Bm:2,'F#m':3,'C#m':4,'G#m':5,'D#m':6,'A#m':7,Dm:-1,Gm:-2,Cm:-3,Fm:-4,Bbm:-5,Ebm:-6,Abm:-7};
     fixture.measures.forEach((source,index)=>{
-      const master=new m.MasterBar(),bar=new m.Bar(),voice=new m.Voice();
+      const master=new m.MasterBar(),bar=new m.Bar();
       const model=source.model;
       master.timeSignatureNumerator=model.beats;master.timeSignatureDenominator=model.beatValue;
       if(source.bar?.pickup_beats){
@@ -48,13 +80,19 @@
         // alphaTab does not place marker text inside the music staff.
         if(index)track.addLineBreaks(index);previousSection=sectionKey;
       }
-      score.addMasterBar(master);staff.addBar(bar);bar.addVoice(voice);
+      score.addMasterBar(master);staff.addBar(bar);
       bar.clef=staff.isPercussion?m.Clef.Neutral:fixture.kind==='melody'?m.Clef.G2:m.Clef.F4;
       bar.keySignature=staff.isPercussion?0:keyFifths[fixture.key] ?? 0;
-      model.events.forEach((event,eventIndex)=>{
+      const lanes=pitched?[model.events]:drumLanes(model,splitDrums);
+      const voices=lanes.map(()=>{const voice=new m.Voice();bar.addVoice(voice);return voice;});
+      // Keep overlay anchors time-ordered even for bars with independent rhythms.
+      const ordered=lanes.flatMap((lane,v)=>lane.map((event,i)=>({event,i,v})))
+        .sort((a,b)=>a.event.offset-b.event.offset||a.v-b.v);
+      ordered.forEach(({event,i:eventIndex,v})=>{
+        const voice=voices[v];
         const beat=new m.Beat();voice.addBeat(beat);beat.duration=Number(event.duration);beat.dots=event.dots;
         if(event.triplet){beat.tupletNumerator=3;beat.tupletDenominator=2;}
-        const next=model.events[eventIndex+1];
+        const next=lanes[v][eventIndex+1];
         const pulse=pitched?model.unitDenominator/model.beatValue:1;
         const silent=e=>pitched?e.sourceIndex===null:!e.instruments.length;
         if(!next || silent(event) || silent(next) || Math.floor(event.offset/pulse)!==Math.floor(next.offset/pulse))beat.beamingMode=m.BeatBeamingMode.ForceSplitToNext;
@@ -154,6 +192,14 @@
     }
     return fixture.measures.at(-1)?.end || 0;
   }
-  const api={createScore,buildFixture,timeToTick,tickToTime,drumMap};
+  function activeEntryAtTick(audit,tick){
+    // A long kick and a subdivided hands part can both span this tick. Use
+    // the latest written onset rather than jumping back to the longer note.
+    let lo=0,hi=audit.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(audit[mid].beat.absolutePlaybackStart<=tick)lo=mid+1;else hi=mid;}
+    const entry=audit[lo-1];
+    return entry&&tick<entry.beat.absolutePlaybackStart+entry.beat.playbackDuration?entry:null;
+  }
+  const api={createScore,buildFixture,timeToTick,tickToTime,drumMap,activeEntryAtTick};
   if(typeof module!=='undefined')module.exports=api;else root.AlphaTabScore=api;
 })(globalThis);

@@ -43,7 +43,7 @@ def _meta(kind, data):
     return bytes([255, kind]) + _vlq(len(data)) + data
 
 
-def _notes(events, drum=False):
+def _notes(events, drum=False, reviewed_bass=False):
     """Return note spans by pitch. Ignore missing or malformed detections."""
     groups = {}
     for item in events:
@@ -57,7 +57,9 @@ def _notes(events, drum=False):
         if not _number(end) or end <= start:
             continue
         attack = item.get("attack_start")
-        groups.setdefault(midi, []).append((start, end, attack if _number(attack) else None))
+        groups.setdefault(midi, []).append((start, end, attack if _number(attack) else None,
+                                            reviewed_bass and item.get("reviewed_start") is True,
+                                            reviewed_bass and item.get("reviewed_end") is True))
     return groups
 
 
@@ -67,18 +69,24 @@ def _performance(groups, channel, name, program, to_tick):
         events.append((0, 0, bytes([192 | channel, program])))
     for note, raw in groups.items():
         spans = []
-        for start, end, attack in sorted(raw, key=lambda item: (item[0], item[1])):
+        for start, end, attack, reviewed_start, reviewed_end in sorted(raw, key=lambda item: (item[0], item[1])):
             left, right = to_tick(start), max(to_tick(start) + 1, to_tick(end))
             if spans:
                 prior = spans[-1]
-                if prior[0] == left or (attack is not None and prior[2] == attack and left <= prior[1] + 1):
+                # Keep the raw one-tick rounding allowance unless an edit
+                # moved either edge at this particular join.
+                tolerance = 0 if prior[3] or reviewed_start else 1
+                if prior[0] == left or (attack is not None and prior[2] == attack and left <= prior[1] + tolerance):
                     # Two bar-local pieces can share the original detected attack.
-                    prior[1] = max(prior[1], right)
+                    if right > prior[1]:
+                        prior[1], prior[3] = right, reviewed_end
+                    elif right == prior[1]:
+                        prior[3] |= reviewed_end
                     continue
                 if left < prior[1]:
                     prior[1] = left
-            spans.append([left, right, attack])
-        for left, right, _ in spans:
+            spans.append([left, right, attack, reviewed_end])
+        for left, right, _, _ in spans:
             # End same-pitch notes before any new attack at the same tick.
             # Rhythm confidence is not loudness, so velocity is intentionally neutral.
             events.extend([(left, 2, bytes([144 | channel, note, 80])),
@@ -147,7 +155,7 @@ def render_midi(chart):
     bars = [bar for bar in _list(chart.get("bars")) if isinstance(bar, dict)]
     bass = [event for bar in bars for event in _list(bar.get("bass_events"))]
     sources = {
-        "bass": (_notes(bass), 0, "Bass", 33),
+        "bass": (_notes(bass, reviewed_bass=True), 0, "Bass", 33),
         "drums": (_notes(_events(chart.get("drums")), drum=True), 9, "Drums", None),
         "melody": (_notes(_events(chart.get("melody"))), 1, "Lead melody", 53),
     }

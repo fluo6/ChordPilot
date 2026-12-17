@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import tempfile
 import sys
 import time
 import tracemalloc
+from contextlib import nullcontext
 from collections import defaultdict
 from pathlib import Path
 
@@ -122,12 +125,40 @@ def evaluate(reference,prediction):
             'legacy_template_boundaries':legacy if legacy is not None else 'Unavailable: no bar grid supplied.'}
 
 
+def process_resources():
+    """Capture this benchmark process, not optional child decoders or GPU allocations."""
+    rss = None
+    if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform.startswith('linux'):
+            rss *= 1024  # Linux returns KiB; macOS returns bytes.
+    elif sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
+                (name, ctypes.c_size_t) for name in ('PeakWorkingSetSize', 'WorkingSetSize',
+                    'QuotaPeakPagedPoolUsage', 'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage',
+                    'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage')]
+        get_handle = ctypes.windll.kernel32.GetCurrentProcess
+        get_handle.restype = wintypes.HANDLE
+        get_memory = ctypes.windll.psapi.GetProcessMemoryInfo
+        get_memory.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+        data = ProcessMemoryCounters()
+        data.cb = ctypes.sizeof(data)
+        if get_memory(get_handle(), ctypes.byref(data), data.cb):
+            rss = data.PeakWorkingSetSize
+    return {'process_cpu_seconds': time.process_time(), 'peak_process_rss_bytes': rss}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference',type=Path)
     parser.add_argument('--prediction',type=Path)
     parser.add_argument('--audio',type=Path)
     parser.add_argument('--grid',type=Path,help='Existing chart or {duration,bars}; labels are ignored by inference.')
+    parser.add_argument('--cold-cache', action='store_true', help='Run with an isolated empty cache.')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
     if bool(args.audio)==bool(args.prediction):parser.error('Supply exactly one of --audio or --prediction.')
@@ -135,11 +166,23 @@ def main():
     if args.audio:
         grid=json.loads(args.grid.read_text(encoding='utf-8-sig')) if args.grid else {}
         grid=grid.get('chart',grid)
-        tracemalloc.start();started=time.perf_counter()
-        prediction=analyze_structure(args.audio,grid)
-        report['elapsed_seconds']=time.perf_counter()-started
-        report['peak_traced_bytes']=tracemalloc.get_traced_memory()[1];tracemalloc.stop()
-        report['memory_measurement']='Python traced allocations, not total process RSS or GPU memory.'
+        with tempfile.TemporaryDirectory(prefix='chordpilot-structure-') if args.cold_cache else nullcontext() as cache:
+            saved_cache = os.environ.get('CHORDPILOT_CACHE_DIR')
+            if cache is not None:
+                os.environ['CHORDPILOT_CACHE_DIR'] = cache
+            try:
+                tracemalloc.start();started=time.perf_counter()
+                prediction=analyze_structure(args.audio,grid)
+                report['elapsed_seconds']=time.perf_counter()-started
+                report['peak_traced_bytes']=tracemalloc.get_traced_memory()[1]
+                report.update(process_resources())
+            finally:
+                tracemalloc.stop()
+                if cache is not None:
+                    if saved_cache is None: os.environ.pop('CHORDPILOT_CACHE_DIR', None)
+                    else: os.environ['CHORDPILOT_CACHE_DIR'] = saved_cache
+        report['cold_cache'] = args.cold_cache
+        report['memory_measurement']='Peak own-process RSS includes imports and tracing overhead; traced bytes cover Python allocations only. Neither includes child processes or GPU allocations.'
         report['prediction']=prediction
     else:
         prediction=json.loads(args.prediction.read_text(encoding='utf-8-sig'))

@@ -85,12 +85,14 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   });
   const extraStems = Array.isArray(stemsResult.extra_stems) ? stemsResult.extra_stems : [];
   extraStems.forEach((sourceStem) => {
-    if (!sourceStem?.url) return;
-    const previous = previousMix.players.get(sourceStem.name);
-    const audio = new Audio(sourceStem.url);
+    if (!sourceStem?.url || !hasCompletePreviewStems([sourceStem], previewStems)) return;
+    const previewStem = previewStems.get(sourceStem.name);
+    const stem = previewStem ? { ...sourceStem, ...previewStem } : sourceStem;
+    const previous = previousMix.players.get(stem.name);
+    const audio = new Audio(stem.url);
     audio.preload = "auto";
     state.stemPlayers.push({
-      stem: sourceStem,
+      stem,
       audio,
       isExtra: true,
       soloBtn: null,
@@ -318,9 +320,8 @@ function syncStemTimes({ isSeek = false } = {}) {
   if (!state.stemPlayers.length) {
     return;
   }
-  const solo = state.soloStem;
   state.stemPlayers.forEach((player) => {
-    if ((!solo || player.stem.name === solo) && !player.muted) {
+    if (isStemAudible(player)) {
       syncStemTime(player, { isSeek });
     }
   });
