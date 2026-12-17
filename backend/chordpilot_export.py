@@ -228,7 +228,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             ET.SubElement(ET.SubElement(direction, 'direction-type'), 'rehearsal').text = bar['section']
         events = bar_chord_events(chart, index - 1)
         for event in events:
-            harmony = chord_to_harmony(event["chord"])
+            harmony = chord_to_harmony(event["chord"], chart.get("key", ""))
             offset = round(event_offset_quarters(chart, float(bar.get("start", 0) or 0), float(event["start"])) * 96)
             if offset:
                 ET.SubElement(harmony, "offset").text = str(offset)
@@ -257,14 +257,18 @@ def render_musicxml(chart: dict[str, Any]) -> str:
     ET.indent(score, space="  ")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")
 
-def chord_to_harmony(symbol: str) -> ET.Element:
+def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     if (symbol or "").strip().lower() in {"n.c.", "nc", "no chord", "no-chord"}:
         harmony = ET.Element("harmony")
         kind = ET.SubElement(harmony, "kind")
         kind.text = "none"
         kind.set("text", symbol or "N.C.")
         return harmony
+    flats = {"F#": "Gb", "C#": "Db"} if key == "Gb" else {}
+    if flats:
+        symbol = re.sub(r"^(F#|C#)|(?<=/)(F#|C#)$", lambda match: flats[match[0]], symbol or "")
     root_name, kind_text = parse_chord_symbol(symbol)
+    root_name = flats.get(root_name, root_name)
     harmony = ET.Element("harmony")
     root = ET.SubElement(harmony, "root")
     ET.SubElement(root, "root-step").text = root_name[0] if root_name else "C"
@@ -276,6 +280,7 @@ def chord_to_harmony(symbol: str) -> ET.Element:
     candidate = parse_candidate_symbol(symbol)
     if candidate and candidate["bass"] is not None:
         bass_name = PITCH_NAMES[candidate["bass"]]
+        bass_name = flats.get(bass_name, bass_name)
         bass = ET.SubElement(harmony, "bass")
         ET.SubElement(bass, "bass-step").text = bass_name[0]
         if len(bass_name) > 1:

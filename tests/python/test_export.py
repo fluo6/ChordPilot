@@ -139,6 +139,20 @@ class ExportTests(unittest.TestCase):
                     self.assertEqual(measure.findtext("attributes/key/mode"), mode)
                     self.assertEqual(measure.findtext("harmony/kind"), "major-seventh")
 
+
+    def test_g_flat_musicxml_spells_chord_root_and_inversion_without_changing_quality(self):
+        chart = {"key": "Gb", "bars": [{"number": 1, "start": 0, "chord": "F#6/9/C#"}]}
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        self.assertEqual(measure.findtext("attributes/key/fifths"), "-6")
+        harmony = measure.find("harmony")
+        self.assertEqual(harmony.findtext("root/root-step"), "G")
+        self.assertEqual(harmony.findtext("root/root-alter"), "-1")
+        self.assertEqual(harmony.findtext("bass/bass-step"), "D")
+        self.assertEqual(harmony.findtext("bass/bass-alter"), "-1")
+        self.assertEqual(harmony.findtext("degree/degree-value"), "9")
+        self.assertEqual(harmony.findtext("kind"), "major-sixth")
+        self.assertEqual(chart["bars"][0]["chord"], "F#6/9/C#")
+
     def test_chord_symbol_quality_parsing(self):
         cases = {
             "C": ("C", "major"), "Db": ("Db", "major"), "Am": ("A", "minor"),

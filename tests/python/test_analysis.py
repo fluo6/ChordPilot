@@ -111,5 +111,23 @@ class AnalysisUtilityTests(unittest.TestCase):
         self.assertEqual(result["analysis_engine"]["key"], "known preset")
 
 
+    def test_g_flat_override_preserves_chart_spelling_not_detector_inputs(self):
+        builtin = {"duration": 4, "tempo": 120, "key": "F#", "bars": [{"number": 1, "start": 0, "chord": "F#6/9/C#"}]}
+        with patch.object(analysis, "estimate_with_librosa", return_value={}), \
+             patch.object(analysis, "estimate_builtin", return_value=builtin) as detect, \
+             patch.object(analysis, "waveform_peaks", return_value=[]), \
+             patch.object(analysis, "append_history"):
+            sharp = analysis.analyze("missing.wav", "fast", {"known_key": "F#", "use_cache": False})
+            sharp_call = detect.call_args
+            for requested in ("Gb", "G♭ major"):
+                with self.subTest(requested=requested):
+                    flat = analysis.analyze("missing.wav", "fast", {"known_key": requested, "use_cache": False})
+                    self.assertEqual(detect.call_args, sharp_call)
+                    self.assertEqual(flat["key"], "Gb")
+                    self.assertEqual(flat["analysis_engine"]["options"]["known_key"], "Gb")
+                    self.assertEqual(flat["bars"], sharp["bars"])
+            self.assertEqual(sharp["key"], "F#")
+
+
 if __name__ == "__main__":
     unittest.main()

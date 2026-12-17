@@ -765,10 +765,14 @@ def has_complete_stems(payload: dict[str, Any]) -> bool:
 
 def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | None = None) -> dict[str, Any]:
     path = Path(path_text)
-    options = normalize_analysis_options(raw_options)
+    requested_key = str((raw_options or {}).get("known_key") or "").strip()
+    spell_g_flat = bool(re.fullmatch(r"g[b♭](?:\s*major)?", requested_key, flags=re.IGNORECASE))
+    options = normalize_analysis_options({**raw_options, "known_key": "Gb"} if spell_g_flat else raw_options)
+    # Separate the displayed spelling from the canonical pitch used by the detector.
+    display_options = {**options, "known_key": "Gb"} if spell_g_flat else options
     known_key = str(options.get("known_key") or "").strip()
     normalized_mode = "high-quality" if mode in {"high-quality", "hq", "stems"} else "fast"
-    cache_mode = f"{normalized_mode}-{options_cache_suffix(options)}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1-low-reference-v2-bass-f0-v2-rhythm-v2"
+    cache_mode = f"{normalized_mode}-{options_cache_suffix(display_options)}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1-low-reference-v2-bass-f0-v2-rhythm-v2"
     cache_mode += f'-structure-{STRUCTURE_VERSION}'
     if options['rhythm_engine'] == 'beat_this_steady':
         cache_mode += '-steady-v2'
@@ -836,7 +840,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     tempo = int(builtin_result.get("tempo") or librosa_result.get("tempo") or 120)
     essentia_key = estimate_key_with_essentia(path) if not known_key and not options.get("analysis_start") else None
     builtin_key = str(builtin_result.get("key") or "").strip()
-    key = known_key or essentia_key or builtin_key or "C"
+    key = "Gb" if spell_g_flat else known_key or essentia_key or builtin_key or "C"
     key_source = "known preset" if known_key else "essentia" if essentia_key else "estimated" if builtin_key else "fallback"
 
     if builtin_result.get("bars"):
@@ -871,7 +875,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         "timing_diagnostics": builtin_result.get('timing_diagnostics', []),
         "analysis_engine": {
             "mode": normalized_mode,
-            "options": options,
+            "options": display_options,
             "duration": "decoded audio" if builtin_result.get("duration") else "fallback",
             "tempo_beats": builtin_result.get('tempo_beats') or ("librosa" if librosa_result else "fallback"),
             "rhythm_source": builtin_result.get('rhythm_source', 'full mix'),

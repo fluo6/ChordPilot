@@ -33,6 +33,10 @@ function formatChordDisplayParts(symbol, key = state.chart?.key || state.chart?.
   if (settings.roots !== 'letters') {
     parts.root = number(parts.root);
     if (parts.bass) parts.bass = number(parts.bass);
+  } else if (keyMatch?.[1]?.toLowerCase() === 'gb' && !['m','minor'].includes(keyMatch[2])) {
+    const flat = { 'F#': 'Gb', 'C#': 'Db' };
+    parts.root = flat[parts.root] || parts.root;
+    parts.bass = flat[parts.bass] || parts.bass;
   }
   if (settings.style === 'jazz') {
     parts.quality = parts.quality.replace(/^m(?:\(maj([79])\)|maj([79])|M([79]))/, (_match, a, b, c) => `−Δ${a || b || c}`)

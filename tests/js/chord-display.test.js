@@ -65,3 +65,12 @@ test('chart labels use the preference while stored chord names remain canonical'
   state.chordDisplayPreferences={style:'text',roots:'letters'};
   assert.equal(bars.barChordText(bar),'Dm11');
 });
+
+test('G-flat spelling keeps roots and slash basses flat without changing qualities or numbers', () => {
+  const letters = display({}, {key:'Gb'});
+  assert.equal(letters.formatChordDisplay('F#6/9/C#'), 'Gb6/9/Db');
+  assert.equal(letters.formatChordDisplay('C#7b9#11', 'G♭'), 'Db7b9#11');
+  assert.equal(letters.formatChordDisplay('Gdim7'), 'Gdim7');
+  assert.equal(letters.formatChordDisplay('F#6/9/C#','F#'), 'F#6/9/C#');
+  assert.equal(display({roots:'tonic'},{key:'Gb'}).formatChordDisplay('F#6/9/C#'), '1 6/9/5');
+});
