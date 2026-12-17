@@ -129,6 +129,19 @@ test("analyze translates renderer audio references into media IDs", async () => 
   }]);
 });
 
+test("range analysis sends only semantic sources and opaque original media ID", async () => {
+  let body;
+  const runtime = bridgeEnvironment({ fetch: async (url, init) => {
+    assert.equal(url, "/api/analyze-range"); body = JSON.parse(init.body);
+    return response({ result: { chord: "C/E" } });
+  } });
+  const result = await runtime.bridge.analyzeRange({ audioPath: "source-id", sources: ["bass", "other"], start: .2, end: .8, options: { song_key: "C" }, sourcePaths: { bass: "/untrusted.wav" } });
+  assert.equal(result.chord, "C/E");
+  assert.equal(body.mediaId, "source-id");
+  assert.deepEqual(body.sources, ["bass", "other"]);
+  assert.equal(body.sourcePaths, undefined);
+});
+
 test("onBackendLog closes EventSource when unsubscribed", () => {
   const { bridge, eventSource } = bridgeEnvironment();
   const unsubscribe = bridge.onBackendLog(() => {});
@@ -147,6 +160,10 @@ test("web bridge exposes the complete preload method surface", () => {
   const { bridge } = bridgeEnvironment();
   assert.deepEqual(Object.keys(bridge).sort(), [
     "analyze",
+    "analyzeDrums",
+    "analyzeMelody",
+    "analyzeRange",
+    "analyzeStructure",
     "chooseAudio",
     "clearCache",
     "deleteSession",
@@ -158,11 +175,19 @@ test("web bridge exposes the complete preload method surface", () => {
     "onBackendLog",
     "openSession",
     "openSessionPath",
+    "prepareStems",
     "processAudio",
     "saveSession",
     "showMessage",
     "storageSummary"
   ]);
+});
+
+test('melody bridge sends opaque media ID and explicit force only',async()=>{
+  const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return response({result:{ok:true,events:[]}});}});
+  await runtime.bridge.analyzeMelody({audioPath:'media-id',force:true,sourcePaths:{vocals:'private.wav'}});
+  assert.equal(runtime.calls[0][0],'/api/analyze-melody');
+  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:'media-id',force:true});
 });
 
 test("web storage bridge uses same-origin management APIs and returns their public shape", async () => {

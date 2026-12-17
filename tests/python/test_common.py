@@ -30,7 +30,7 @@ class CommonTests(unittest.TestCase):
         first = normalize_analysis_options()
         second = normalize_analysis_options()
         self.assertEqual(first["known_key"], "")
-        self.assertEqual(first["demucs_model"], "htdemucs")
+        self.assertEqual(first["demucs_model"], "htdemucs_6s")
         self.assertFalse(first["require_stems"])
         first["min_bpm"] = 1
         self.assertEqual(second["min_bpm"], 60)
@@ -56,6 +56,7 @@ class CommonTests(unittest.TestCase):
             "known_key": "Bb minor", "chord_source": "full-mix",
             "lyrics_source": "full-mix", "lyrics_model": "SMALL",
             "lyrics_language": "en-au", "demucs_model": " mdx ",
+            "vocal_separator": "roformer", "dereverb": True,
             "require_stems": True, "use_cache": False,
         })
         self.assertEqual(valid["known_key"], "Bbm")
@@ -64,11 +65,15 @@ class CommonTests(unittest.TestCase):
         self.assertEqual(valid["lyrics_model"], "small")
         self.assertEqual(valid["lyrics_language"], "en-au")
         self.assertEqual(valid["demucs_model"], "mdx")
+        self.assertEqual(valid["vocal_separator"], "roformer")
+        self.assertTrue(valid["dereverb"])
         self.assertTrue(valid["require_stems"])
         self.assertFalse(valid["use_cache"])
 
-        invalid = normalize_analysis_options({"chord_source": "piano", "lyrics_source": "bad", "lyrics_model": "large", "lyrics_language": "english"})
+        invalid = normalize_analysis_options({"chord_source": "piano", "vocal_separator": "other", "lyrics_source": "bad", "lyrics_model": "large", "lyrics_language": "english"})
         self.assertEqual(invalid["chord_source"], "auto")
+        self.assertEqual(invalid["vocal_separator"], "auto")
+        self.assertFalse(invalid["dereverb"])
         self.assertEqual(invalid["lyrics_source"], "auto")
         self.assertEqual(invalid["lyrics_model"], "tiny")
         self.assertEqual(invalid["lyrics_language"], "")

@@ -1,11 +1,18 @@
+initializeChordDisplay();
+initializeStudy();
 elements.chooseBtn.addEventListener("click", chooseAudio);
-elements.analyzeBtn.addEventListener("click", analyzeAudio);
+elements.simplifyChordsInput.addEventListener("change", () => {
+  renderBars();
+  renderTimeline();
+});
+elements.analyzeBtn.addEventListener("click", event => openAnalysisSetup(event));
 elements.openSessionBtn.addEventListener("click", openSession);
 elements.saveSessionBtn.addEventListener("click", saveSession);
+elements.saveSessionAsBtn.addEventListener("click", () => saveSession({ saveAs: true }));
 elements.homeNewProjectBtn.addEventListener("click", chooseAudio);
 elements.youtubeStartForm.addEventListener("submit", startFromYoutubeLink);
 elements.homeOpenSessionBtn.addEventListener("click", openSession);
-elements.homeGoSongBtn.addEventListener("click", () => openEditorPanel("arrange"));
+elements.homeGoSongBtn.addEventListener("click", () => openEditorPanel("analysis"));
 elements.clearRecentBtn.addEventListener("click", () => {
   state.recentSessions = [];
   saveRecentSessions();
@@ -25,33 +32,39 @@ elements.clearLogBtn.addEventListener("click", clearLog);
 elements.masterVolumeInput.addEventListener("input", () => {
   state.masterVolume = Number(elements.masterVolumeInput.value);
   applyMasterVolume();
+  applyStudyPlaybackSettings();
 });
 elements.arrangementMasterVolumeInput.addEventListener("input", () => {
   state.masterVolume = Number(elements.arrangementMasterVolumeInput.value);
   applyMasterVolume();
+  applyStudyPlaybackSettings();
 });
 elements.playbackRateInput.addEventListener("change", () => {
   state.playbackRate = Number(elements.playbackRateInput.value) || 1;
   applyPlaybackRate();
+  applyStudyPlaybackSettings();
 });
 elements.arrangementPlaybackRateInput.addEventListener("change", () => {
   state.playbackRate = Number(elements.arrangementPlaybackRateInput.value) || 1;
   applyPlaybackRate();
+  applyStudyPlaybackSettings();
 });
 elements.metronomeEnabledInput.addEventListener("change", () => setMetronomeEnabled(elements.metronomeEnabledInput.checked));
+elements.metronomeRateInput.addEventListener("change", () => setMetronomeRate(elements.metronomeRateInput.value));
 elements.metronomeVolumeInput.addEventListener("input", () => setMetronomeVolume(elements.metronomeVolumeInput.value));
 elements.audioPlayer.addEventListener("timeupdate", () => {
   updateActiveBarFromPlayback();
-  syncStemTimes();
+  syncStemTimes({ isSeek: false });
   updatePlayhead();
 });
 elements.audioPlayer.addEventListener("seeked", () => {
   updateActiveBarFromPlayback();
-  syncStemTimes();
+  syncStemTimes({ isSeek: true });
   updatePlayhead();
   resetMetronomeSchedule();
 });
 elements.audioPlayer.addEventListener("play", () => {
+  if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
   updateActiveBarFromPlayback();
   updatePlayhead();
   startMetronome();
@@ -63,6 +76,7 @@ elements.audioPlayer.addEventListener("play", () => {
   }
 });
 elements.audioPlayer.addEventListener("loadedmetadata", () => {
+  renderStudy();
   updatePlayhead();
   resetMetronomeSchedule();
 });
@@ -88,10 +102,14 @@ elements.addBarBtn.addEventListener("click", addBar);
 elements.duplicateBarBtn.addEventListener("click", duplicateBar);
 elements.splitBarBtn.addEventListener("click", splitBar);
 elements.mergeBarBtn.addEventListener("click", mergeBar);
+elements.splitChordEventBtn.addEventListener("click", splitSelectedChordEvent);
+elements.mergeChordEventsBtn.addEventListener("click", mergeSelectedChordEvents);
 elements.deleteBarBtn.addEventListener("click", deleteBar);
 elements.reanalyzeChordsBtn.addEventListener("click", () => reanalyzeSection("chords"));
 elements.reanalyzeLyricsBtn.addEventListener("click", () => reanalyzeSection("lyrics"));
 elements.reanalyzeAllBtn.addEventListener("click", () => reanalyzeSection("all"));
+elements.analyzeDrumsBtn.addEventListener('click', () => hasDrumStem() ? analyzeDrums() : prepareDrumStems());
+elements.analyzeMelodyBtn.addEventListener('click',()=>hasVocalStem()?analyzeMelody():prepareMelodyStems());
 elements.keyNativeBtn.addEventListener("click", () => changeKeyWithAudioPreview(resetChartKeyToDetected));
 elements.arrangementKeyNativeBtn.addEventListener("click", () => changeKeyWithAudioPreview(resetChartKeyToDetected));
 elements.applyAudioPreviewBtn.addEventListener("click", applyAudioPreview);
@@ -116,27 +134,65 @@ elements.arrangementKeyInput.addEventListener("change", () => {
 });
 elements.tuningReferenceInput.addEventListener("input", () => setTuningReferenceHz(elements.tuningReferenceInput.value));
 elements.tuningResetBtn.addEventListener("click", () => setTuningReferenceHz(440));
+elements.analysisPresetInput.addEventListener("change", () => applyAnalysisPreset(elements.analysisPresetInput.value));
+elements.rhythmEngineInput.addEventListener('change', updateChordTimingControlState);
+elements.chordTimingInput.addEventListener("change", () => {
+  updateChordTimingControlState();
+  updateAnalysisPresetState();
+});
+[elements.chordGridInput, elements.chordStabilityInput, elements.tailReductionInput,
+  elements.tailHalfLifeInput, elements.overtoneWeightingInput].forEach((input) => {
+  input.addEventListener("input", updateAnalysisPresetState);
+});
+updateAnalysisPresetState();
 elements.chartRendererInput.addEventListener("change", () => {
-  state.chartRenderer = elements.chartRendererInput.value || "table";
+  state.chartRenderer = elements.chartRendererInput.value || "ireal";
+  state.reviewKind=null;
   renderChartPreview();
 });
+elements.barsPerLineInput.addEventListener('change', () => {
+  if (state.chartRenderer === 'spreadsheet') {
+    state.spreadsheetChart = spreadsheetChartSettings({...state.spreadsheetChart,barsPerLine:elements.barsPerLineInput.value});
+    elements.spreadsheetCopyStatus.textContent = '';
+  } else state.barsPerLine = Number(elements.barsPerLineInput.value) === 2 ? 2 : 4;
+  renderChartPreview();
+});
+initializeSpreadsheetChart();
+elements.chartAutoFollowInput.addEventListener('change', () => {
+  state.chartAutoFollow = elements.chartAutoFollowInput.checked;
+  resumeChartFollow();
+});
+elements.chartResumeFollowBtn.addEventListener('click', resumeChartFollow);
 
 elements.detailSectionInput.addEventListener("input", () => updateSelectedBarFromDetail("section", elements.detailSectionInput.value));
 elements.detailChordInput.addEventListener("input", () => updateSelectedBarFromDetail("chord", elements.detailChordInput.value));
+elements.detailChordEditBtn.addEventListener("click", () => setDetailChordEditing(true));
+elements.detailKeySignatureInput.addEventListener("change", () => {
+  state.notationUseKeySignature = elements.detailKeySignatureInput.checked;
+  updateDetailPane();
+  if (state.chartRenderer === "bass") renderChartPreview();
+});
+elements.detailChordInput.addEventListener("blur", () => setDetailChordEditing(false));
+elements.detailChordInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); elements.detailChordInput.blur(); }
+});
 elements.detailStartInput.addEventListener("input", () => updateSelectedBarFromDetail("start", elements.detailStartInput.value));
 elements.detailRepeatStartInput.addEventListener("change", () => updateSelectedBarFromDetail("repeat_start", elements.detailRepeatStartInput.checked));
 elements.detailRepeatEndInput.addEventListener("input", () => updateSelectedBarFromDetail("repeat_end", elements.detailRepeatEndInput.value));
 elements.detailLyricsInput.addEventListener("input", () => updateSelectedBarFromDetail("lyrics", elements.detailLyricsInput.value));
 elements.detailNotesInput.addEventListener("input", () => updateSelectedBarFromDetail("notes", elements.detailNotesInput.value));
 elements.timelineZoomInput.addEventListener("input", () => setTimelineZoom(elements.timelineZoomInput.value));
+elements.waveformGainInput.addEventListener('change', () => setWaveformView('gain', elements.waveformGainInput.value));
+elements.trackHeightZoomInput.addEventListener('change', () => setWaveformView('heightZoom', elements.trackHeightZoomInput.value));
 elements.timelineFollowInput.addEventListener("change", () => setTimelineFollow(elements.timelineFollowInput.checked));
 elements.zoomOutBtn.addEventListener("click", () => setTimelineZoom(state.timelineZoom - 0.5));
 elements.zoomInBtn.addEventListener("click", () => setTimelineZoom(state.timelineZoom + 0.5));
-elements.zoomFitBtn.addEventListener("click", () => setTimelineZoom(1));
+elements.zoomFitBtn.addEventListener("click", () => {state.timelineFit=true;applyTimelineZoom({render:true});});
 elements.collapseToggles.forEach((button) => {
   button.addEventListener("click", () => toggleSection(button));
 });
 
+setupDetailSections();
 loadRecentSessions();
 setupTooltips();
 applyMasterVolume();

@@ -2,8 +2,20 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
+const { StringDecoder } = require("node:string_decoder");
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
+
+function validateStudyInputs(sources, start, end) {
+  if (!Array.isArray(sources) || !sources.length || sources.some((name) => !["full_mix", "bass", "other", "vocals", "drums"].includes(name))) {
+    throw new Error("Select at least one available audio source.");
+  }
+  if (sources.includes("full_mix") && sources.length > 1) throw new Error("Full Mix cannot be combined with individual stems.");
+  if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < .05 - 1e-9) {
+    throw new Error("Select at least 0.05 seconds with valid start and end times.");
+  }
+  return [...new Set(sources)];
+}
 
 function clampNumber(value, fallback, min, max) {
   const number = Number(value);
@@ -174,14 +186,17 @@ function createChordPilotServices({
   spawnImpl,
   httpsGet,
   ytDlpFfmpegLocation,
+  ensureYoutubeTools,
 }) {
   const spawn = spawnImpl || require("node:child_process").spawn;
-  const configuredEnv = env || process.env;
+  const configuredEnv = { ...(env || process.env) };
+  let youtubeToolsReady = false;
   const makeUrl =
     toUrl || ((filePath) => `file://${filePath.replace(/\\/g, "/")}`);
   const log = emitLog || (() => {});
   const get = httpsGet || https.get;
   const previews = new Set();
+  const studySourcePaths = new Map();
   const directories = [tempDir, coverDir, importDir, previewDir].filter(
     Boolean,
   );
@@ -419,8 +434,19 @@ function createChordPilotServices({
 
   async function downloadYoutubeAudio(rawUrl) {
     const url = normalizeYoutubeUrl(rawUrl);
+    if (!url) throw new Error("Paste a YouTube link first.");
+    let jsRuntime;
+    if (ensureYoutubeTools) {
+      const tools = await ensureYoutubeTools();
+      if (!tools) return null;
+      ({ ytDlpPath, ffmpegPath, ytDlpFfmpegLocation, jsRuntime } = tools);
+      configuredEnv.CHORDPILOT_FFMPEG = ffmpegPath;
+      youtubeToolsReady = true;
+    }
     const outputDir = importDir;
     const args = [
+      "--encoding",
+      "utf-8",
       "--no-playlist",
       "-x",
       "--audio-format",
@@ -437,8 +463,9 @@ function createChordPilotServices({
     ];
 
     if (ytDlpFfmpegLocation) {
-      args.splice(8, 0, "--ffmpeg-location", ytDlpFfmpegLocation);
+      args.splice(0, 0, "--ffmpeg-location", ytDlpFfmpegLocation);
     }
+    if (jsRuntime) args.splice(0, 0, "--js-runtimes", jsRuntime);
 
     log(`youtube: starting download with ${ytDlpPath}`);
     return new Promise((resolve, reject) => {
@@ -454,8 +481,9 @@ function createChordPilotServices({
 
       let stdout = "";
       let stderr = "";
+      const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
       const handleChunk = (chunk, stream) => {
-        const text = chunk.toString("utf8");
+        const text = decoders[stream].write(chunk);
         if (stream === "stdout") {
           stdout += text;
         } else {
@@ -479,6 +507,8 @@ function createChordPilotServices({
         reject(new Error(`Could not start yt-dlp: ${error.message}`)),
       );
       child.on("close", async (code) => {
+        stdout += decoders.stdout.end();
+        stderr += decoders.stderr.end();
         if (code !== 0) {
           reject(
             new Error(
@@ -642,17 +672,30 @@ function createChordPilotServices({
   }
 
   function enrichChartPayload(payload) {
-    if (payload && payload.stems && Array.isArray(payload.stems.stems)) {
-      payload.stems.stems = payload.stems.stems.map((stem) => ({
-        ...stem,
-        url: stem.path ? makeUrl(stem.path) : "",
-      }));
+    if (payload && payload.stems) {
+      if (Array.isArray(payload.stems.stems)) {
+        payload.stems.stems = payload.stems.stems.map((stem) => ({
+          ...stem,
+          url: stem.path ? makeUrl(stem.path) : "",
+        }));
+      }
+      if (Array.isArray(payload.stems.extra_stems)) {
+        payload.stems.extra_stems = payload.stems.extra_stems.map((stem) => ({
+          ...stem,
+          url: stem.path ? makeUrl(stem.path) : "",
+        }));
+      }
     }
     return payload;
   }
 
   function runBackend(args, input) {
-    const candidates = Array.isArray(pythonCandidates) ? pythonCandidates : [];
+    const melodyVenv=path.join(appRoot,'.tool-cache','melody','venv',process.platform==='win32'?'Scripts':'bin',process.platform==='win32'?'python.exe':'python');
+    const optionalPython=args[0]==='analyze-melody'?(configuredEnv.CHORDPILOT_MELODY_PYTHON||(fs.existsSync(melodyVenv)?melodyVenv:null)):
+      args[0]==='analyze-drums'?configuredEnv.CHORDPILOT_DRUM_PYTHON:null;
+    const candidates = optionalPython
+      ? [{command:optionalPython, prefix:[backendScript], env:{PYTHONHOME:'',PYTHONPATH:''}}]
+      : Array.isArray(pythonCandidates) ? pythonCandidates : [];
     const errors = [];
 
     function attempt(index) {
@@ -670,7 +713,7 @@ function createChordPilotServices({
           [...(candidate.prefix || [backendScript]), ...args],
           {
             cwd: appRoot,
-            env: { ...configuredEnv, ...(candidate.env || {}) },
+            env: { ...configuredEnv, ...(candidate.env || {}), ...(youtubeToolsReady ? { CHORDPILOT_FFMPEG: ffmpegPath } : {}) },
             windowsHide: true,
           },
         );
@@ -714,6 +757,12 @@ function createChordPilotServices({
           if (settled) return;
           settled = true;
           if (code !== 0) {
+            // Structured backend errors are actionable (e.g. optional model missing).
+            // Retrying another interpreter would hide the error and repeat expensive work.
+            try {
+              const failure = JSON.parse(stdout);
+              if (['analyze-drums','analyze-melody','analyze-structure','prepare-stems'].includes(args[0]) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
+            } catch (_) { /* Interpreter startup failures still try the next candidate. */ }
             const message = `${candidate.command}: ${stderr || `exited with code ${code}`}`;
             errors.push(message);
             log(`backend: ${candidate.command} failed, trying next option`);
@@ -743,7 +792,7 @@ function createChordPilotServices({
   }
 
   async function analyze({ audioPath, mode = "fast", options = {} } = {}) {
-    return enrichChartPayload(
+    const chart = enrichChartPayload(
       await runBackend([
         "analyze",
         audioPath,
@@ -753,6 +802,72 @@ function createChordPilotServices({
         JSON.stringify(options),
       ]),
     );
+    rememberStudySources(audioPath, chart);
+    return chart;
+  }
+
+  async function analyzeStructure({audioPath,grid} = {}) {
+    if(typeof audioPath!=='string'||!fs.existsSync(audioPath))throw Error('Original audio is unavailable.');
+    if(!grid || !Number.isFinite(grid.duration) || grid.duration<0 || !Array.isArray(grid.bars) || grid.bars.length>32768
+      || grid.bars.some(bar=>!bar || !Number.isFinite(bar.start)))throw Error('Structure grid needs finite duration and bar times.');
+    const input=JSON.stringify({duration:grid.duration,bars:grid.bars.map(bar=>({start:bar.start})),
+      ...(typeof grid.bar_alignment==='string'?{bar_alignment:grid.bar_alignment.slice(0,160)}:{})});
+    if(Buffer.byteLength(input)>2*1024*1024)throw Error('Structure grid is too large.');
+    return runBackend(['analyze-structure',audioPath,'--grid','-'],input);
+  }
+
+  function rememberStudySources(audioPath, chart) {
+    if (!audioPath) return;
+    const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
+    studySourcePaths.set(path.resolve(audioPath), Object.fromEntries(stems.filter((stem) => stem?.path).map((stem) => [stem.name, stem.path])));
+  }
+
+  function resolveStudySourcePaths(audioPath, sources) {
+    if (!audioPath || typeof audioPath !== "string") throw new Error("Original audio is unavailable.");
+    validateStudyInputs(sources, 0, 1);
+    const available = { ...(studySourcePaths.get(path.resolve(audioPath)) || {}), full_mix: audioPath };
+    return Object.fromEntries(sources.map((name) => {
+      if (!available[name] || !fs.existsSync(available[name])) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      return [name, available[name]];
+    }));
+  }
+
+  async function analyzeRange({ audioPath, sourcePaths, start, end, options = {} } = {}) {
+    validateStudyInputs(Object.keys(sourcePaths || {}), start, end);
+    return runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
+  }
+
+  async function prepareStems({audioPath, options = {}} = {}) {
+    if (typeof audioPath !== 'string' || !fs.existsSync(audioPath)) throw new Error('Original audio is unavailable.');
+    const cliArgs = ['prepare-stems', audioPath];
+    if (options && typeof options === 'object') {
+      if (options.demucs_model) cliArgs.push('--model', String(options.demucs_model));
+      if (['auto', 'demucs', 'roformer'].includes(options.vocal_separator)) {
+        cliArgs.push('--vocal-separator', options.vocal_separator);
+      }
+      if (options.dereverb === true) cliArgs.push('--dereverb');
+    }
+    const stems = enrichChartPayload({stems:await runBackend(cliArgs)}).stems;
+    if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
+    rememberStudySources(audioPath,{stems});
+    return stems;
+  }
+
+  async function analyzeDrums({audioPath,sourcePaths,force=false} = {}) {
+    const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums']);
+    if (!sources.drums || !fs.existsSync(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
+    const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
+    if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
+    return result;
+  }
+
+  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto'} = {}) {
+    const sources=sourcePaths || resolveStudySourcePaths(audioPath,['vocals']);
+    if(!sources.vocals || !fs.existsSync(sources.vocals))throw new Error('Vocal stem is unavailable. Prepare stems first.');
+    const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
+    const result=await runBackend(['analyze-melody',sources.vocals,'--language',selectedLanguage,...(force?['--force']:[])]);
+    if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
+    return result;
   }
 
   async function exportChart({ chart, format, outputPath } = {}) {
@@ -769,7 +884,13 @@ function createChordPilotServices({
   }
 
   async function writeSessionFile(sessionPath, session) {
-    fs.writeFileSync(sessionPath, JSON.stringify(session, null, 2), "utf8");
+    const temporaryPath = `${sessionPath}.${crypto.randomUUID()}.part`;
+    try {
+      fs.writeFileSync(temporaryPath, JSON.stringify(session, null, 2), { encoding: "utf8", flag: "wx" });
+      fs.renameSync(temporaryPath, sessionPath);
+    } finally {
+      if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+    }
     return { path: sessionPath };
   }
 
@@ -790,6 +911,7 @@ function createChordPilotServices({
     if (session?.chart) {
       session.chart = enrichChartPayload(session.chart);
     }
+    rememberStudySources(session?.audio?.path, session?.chart);
     return { path: sessionPath, session };
   }
 
@@ -805,6 +927,12 @@ function createChordPilotServices({
     processAudioPreview,
     exportAudioTrack,
     analyze,
+    analyzeStructure,
+    analyzeRange,
+    analyzeDrums,
+    analyzeMelody,
+    prepareStems,
+    resolveStudySourcePaths,
     exportChart,
     readSessionFile,
     writeSessionFile,
@@ -814,6 +942,7 @@ function createChordPilotServices({
 }
 
 module.exports = {
+  validateStudyInputs,
   createChordPilotServices,
   buildAudioPreviewFilter,
   normalizeYoutubeUrl,

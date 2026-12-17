@@ -4,12 +4,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { HttpError, asyncRoute } = require("./http-errors");
+const { validateStudyInputs } = require("../runtime/chordpilot-services");
+const { sanitizePublicLogText } = require("./work-queue");
 const { redactLocationMetadata } = require("./storage");
 const { getBuildInfo } = require("../runtime/build-info");
 
 const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "aif", "aiff", "flac", "m4a"]);
 const AUDIO_FORMAT_MESSAGE = "Upload an MP3, WAV, AIF, AIFF, FLAC, or M4A audio file.";
-const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml"]);
+const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi"]);
 const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
 const SESSION_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024;
 
@@ -20,8 +22,18 @@ function inlineFilename(name) {
     .replace(/"/g, "-") || "media";
 }
 
+function fixOriginalName(name) {
+  if (!name) return name;
+  try {
+    const fixed = Buffer.from(name, "latin1").toString("utf8");
+    if (!fixed.includes("\uFFFD")) return fixed;
+  } catch (_error) {}
+  return name;
+}
+
 function apiError(error) {
   if (error instanceof HttpError) return error;
+  if (error.code === "INVALID_STUDY") return new HttpError(400, "INVALID_STUDY", error.message);
   if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
     return new HttpError(413, "FILE_TOO_LARGE", "Uploaded file is too large.");
   }
@@ -249,9 +261,13 @@ function createWebApp({
 
   app.get("/api/media/:id", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.params.id);
+    if (media.extension && media.extension !== "bin") {
+      res.type(media.extension);
+    }
     await new Promise((resolve, reject) => {
       res.sendFile(media.path, {
         acceptRanges: true,
+        dotfiles: "allow",
         headers: { "Content-Disposition": `inline; filename="${inlineFilename(media.name)}"` }
       }, (error) => (error ? reject(error) : resolve()));
     });
@@ -274,7 +290,7 @@ function createWebApp({
     try {
       media = await storage.commitMedia({
         tempPath: req.file.path,
-        originalName: req.file.originalname,
+        originalName: fixOriginalName(req.file.originalname),
         kind: "source"
       });
     } finally {
@@ -316,6 +332,72 @@ function createWebApp({
     res.json({ preview });
   }));
 
+  app.post("/api/analyze-range", asyncRoute(async (req, res) => {
+    const { mediaId, sources, start, end, options = {} } = req.body || {};
+    try { validateStudyInputs(sources, start, end); } catch (error) { throw new HttpError(400, "INVALID_STUDY", error.message); }
+    if (!options || typeof options !== "object" || Array.isArray(options)) throw new HttpError(400, "INVALID_STUDY", "Study settings must be an object.");
+    await resolveMedia(mediaId);
+    storage.resolveStudySources(mediaId, sources);
+    logBroker.publish("study: queued");
+    const result = await queue.enqueue("Local Study", async () => {
+      const media = await resolveMedia(mediaId);
+      const sourcePaths = storage.resolveStudySources(mediaId, sources);
+      logBroker.publish("study: started");
+      try {
+        return await services.analyzeRange({ audioPath: media.path, sourcePaths, start, end, options });
+      } catch (error) {
+        throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
+      }
+    });
+    res.json({ result: redactLocationMetadata(result) });
+    logBroker.publish("study: complete");
+  }));
+
+  app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
+    const media = await resolveMedia(req.body?.mediaId);
+    const stems = await queue.enqueue('Prepare stems', async () => {
+      const result = await services.prepareStems({audioPath:media.path, options:req.body?.options || {}});
+      const chart = await storage.normalizeChart({stems:result},{copy:true});
+      storage.associateStudyStems(media.id,chart.stems.stems);
+      return chart.stems;
+    });
+    res.json({stems});
+  }));
+
+  app.post('/api/analyze-structure',asyncRoute(async(req,res)=>{
+    const media=await resolveMedia(req.body?.mediaId);
+    const result=await queue.enqueue('Song structure',async()=>{
+      try{return await services.analyzeStructure({audioPath:media.path,grid:req.body?.grid});}
+      catch(error){throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
+    });
+    res.json({result:redactLocationMetadata(result)});
+  }));
+
+  app.post('/api/analyze-drums', asyncRoute(async (req,res) => {
+    const media = await resolveMedia(req.body?.mediaId);
+    storage.resolveStudySources(media.id,['drums']);
+    const result = await queue.enqueue('Drum transcription', async () => {
+      const sourcePaths = storage.resolveStudySources(media.id,['drums']);
+      try {
+        return await services.analyzeDrums({audioPath:media.path,sourcePaths,force:req.body?.force === true});
+      } catch (error) {
+        throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
+      }
+    });
+    res.json({result:redactLocationMetadata(result)});
+  }));
+
+  app.post('/api/analyze-melody',asyncRoute(async(req,res)=>{
+    const media=await resolveMedia(req.body?.mediaId);
+    storage.resolveStudySources(media.id,['vocals']);
+    const result=await queue.enqueue('Vocal melody transcription',async()=>{
+      const sourcePaths=storage.resolveStudySources(media.id,['vocals']);
+      try{return await services.analyzeMelody({audioPath:media.path,sourcePaths,force:req.body?.force===true,language:req.body?.language});}
+      catch(error){throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
+    });
+    res.json({result:redactLocationMetadata(result)});
+  }));
+
   app.post("/api/analyze", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.body?.mediaId);
     const queuedAt = Date.now();
@@ -336,7 +418,9 @@ function createWebApp({
             mode: req.body?.mode || "fast",
             options: req.body?.options || {}
           });
-          return storage.normalizeChart(result, { copy: false });
+          const normalizedChart = await storage.normalizeChart(result, { copy: true });
+          if (normalizedChart?.stems?.ok) storage.associateStudyStems(media.id, normalizedChart.stems.stems);
+          return normalizedChart;
         } finally {
           clearInterval(progressTimer);
         }
@@ -418,7 +502,10 @@ function createWebApp({
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
-    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format);
+    const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
+      ? ` - ${req.body.chart.midi_track}` : "";
+    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format)
+      .replace(/\.mid$/, `${track}.mid`);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("chart-export", async () => {
       try {
@@ -466,6 +553,9 @@ function createWebApp({
   app.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);
     const stable = apiError(error);
+    if (stable.status >= 500) {
+      console.error("Server error:", error);
+    }
     res.status(stable.status).json({ error: { code: stable.code, message: stable.message } });
   });
 

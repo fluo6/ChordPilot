@@ -10,6 +10,73 @@ const { createWebApp } = require("../../src/web/app");
 const { createWebRuntime, parseWebEnvironment } = require("../../src/web/server");
 const { createStorage } = require("../../src/web/storage");
 const { createLogBroker, createSerialQueue } = require("../../src/web/work-queue");
+const { createChordPilotServices } = require("../../src/runtime/chordpilot-services");
+
+test('structure route resolves the registered full mix and never trusts a supplied source path',async t=>{
+  const calls=[];const runtime=await startTestServer(t,{services:{async analyzeStructure(payload){calls.push(payload);return {version:1,analysis:{status:'estimated',segments:[{id:'a',start:0,end:2,group:'A',role:null}],source_path:payload.audioPath},manual_segments:null};}}});
+  const song=await uploadFixture(runtime,'structure.wav',studyWav([220]));
+  const response=await postJson(runtime,'/api/analyze-structure',{mediaId:song.id,audioPath:'attacker.wav',grid:{duration:2,bars:[{start:0}]}});
+  assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(calls.length,1);
+  assert.notEqual(calls[0].audioPath,'attacker.wav');assert.ok(fs.existsSync(calls[0].audioPath));
+  assert.equal(response.body.result.analysis.source_path,undefined);
+  const invalid=await postJson(runtime,'/api/analyze-structure',{mediaId:'missing',audioPath:calls[0].audioPath,grid:{}});
+  assert.notEqual(invalid.status,200);assert.equal(calls.length,1);
+});
+
+function studyWav(frequencies, seconds = 2) {
+  const sr = 22050; const count = sr * seconds; const bytes = Buffer.alloc(44 + count * 2);
+  bytes.write("RIFF", 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(sr, 24); bytes.writeUInt32LE(sr * 2, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36); bytes.writeUInt32LE(count * 2, 40);
+  for (let i = 0; i < count; i++) bytes.writeInt16LE(Math.round(frequencies.reduce((sum, hz) => sum + .15 * Math.sin(2 * Math.PI * hz * i / sr), 0) * 32767), 44 + i * 2);
+  return bytes;
+}
+
+for(const kind of ['drums','melody'])test(`optional ${kind} routes use registered stem paths and persist results in sessions`, async t => {
+  const source=kind==='melody'?'vocals':'drums';
+  let runtime;const calls=[];
+  runtime=await startTestServer(t,{services:{
+    async prepareStems({audioPath}) {
+      calls.push('stems');
+      const stem=path.join(runtime.root,source+'.wav');fs.writeFileSync(stem,studyWav([80]));
+      return {ok:true,stems:[{name:source,path:stem,status:'ready'}]};
+    },
+    async [kind==='melody'?'analyzeMelody':'analyzeDrums']({sourcePaths}) {
+      calls.push(kind);assert.ok(fs.existsSync(sourcePaths[source]));assert.notEqual(sourcePaths[source],'attacker.wav');
+      return {ok:true,events:kind==='melody'?[{start:.25,end:.75,midi:72}]:[{time:.25,instrument:'kick',score:.8}]};
+    }
+  }});
+  const song=await uploadFixture(runtime,'drum-song.wav',studyWav([80]));
+  const missing=await postJson(runtime,'/api/analyze-'+kind,{mediaId:song.id,sourcePaths:{[source]:'attacker.wav'}});
+  assert.notEqual(missing.status,200);assert.deepEqual(calls,[]);
+  const prepared=await postJson(runtime,'/api/prepare-stems',{mediaId:song.id});assert.equal(prepared.status,200);
+  const analyzed=await postJson(runtime,'/api/analyze-'+kind,{mediaId:song.id,sourcePaths:{[source]:'attacker.wav'}});
+  assert.equal(analyzed.status,200,JSON.stringify(analyzed.body));assert.deepEqual(calls,['stems',kind]);
+  const stored=await runtime.storage.saveSession({app:'ChordPilot',version:1,audio:song,chart:{bars:[{start:0,chord:'C/E'}],[kind]:analyzed.body.result,stems:prepared.body.stems}});
+  const reopened=await runtime.storage.openSession(stored.id);
+  assert.deepEqual(reopened.session.chart[kind].events,analyzed.body.result.events);assert.equal(reopened.session.chart.bars[0].chord,'C/E');
+});
+
+test("real Python range API detects triad and session history survives storage restart and cache clearing", async (t) => {
+  const backendScript = path.resolve(__dirname, "../../backend/chordpilot.py");
+  const services = createChordPilotServices({ appRoot: path.resolve(__dirname, "../.."), backendScript, env: process.env,
+    pythonCandidates: [{ command: process.env.CHORDPILOT_PYTHON || (process.platform === "win32" ? "py" : "python3"), prefix: process.platform === "win32" && !process.env.CHORDPILOT_PYTHON ? ["-3", backendScript] : [backendScript] }] });
+  const runtime = await startTestServer(t, { services });
+  const song = await uploadFixture(runtime, "triad.wav", studyWav([261.63, 329.63, 392]));
+  const analyzed = await postJson(runtime, "/api/analyze-range", { mediaId: song.id, sources: ["full_mix"], start: .25, end: 1.25, options: { song_key: "C" } });
+  assert.equal(analyzed.status, 200, JSON.stringify(analyzed.body));
+  const result = analyzed.body.result;
+  assert.ok(result.chord.startsWith("C"), result.chord);
+  assert.deepEqual(result.range, [.25, 1.25]);
+  assert.deepEqual(result.evidence.detected_notes.slice(0, 3).map((note) => note.note).sort(), ["C", "E", "G"]);
+  const saved = await runtime.storage.saveSession({ app: "ChordPilot", version: 1, audio: song, studies: [{ id: "s1", start: .25, end: 1.25, sources: ["full_mix"], runs: [{ ...result, id: "r1" }] }] });
+  runtime.storage.clearCache("analysis");
+  const restarted = createStorage({ root: path.join(runtime.root, "data") }); restarted.initialize();
+  const opened = await restarted.openSession(saved.id);
+  assert.equal(opened.session.studies[0].runs[0].input_fingerprints.full_mix.sample_sha256, result.input_fingerprints.full_mix.sample_sha256);
+  assert.equal(opened.session.studies[0].runs[0].chord, result.chord);
+});
 
 async function startTestServer(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "chordpilot-web-app-"));
@@ -124,6 +191,19 @@ test("health reports queue and storage readiness", async (t) => {
   const response = await fetch(`${runtime.url}/api/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, queue: { active: 0, queued: 0, closing: false } });
+});
+
+test("range endpoint resolves registered song sources and redacts private result fields", async (t) => {
+  let call;
+  const runtime = await startTestServer(t, { services: { async analyzeRange(payload) { call = payload; return { chord: "C", privatePath: "/hidden.wav" }; } } });
+  const song = await uploadFixture(runtime);
+  const result = await postJson(runtime, "/api/analyze-range", { mediaId: song.id, sources: ["full_mix"], start: .2, end: .8, options: {} });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result.chord, "C");
+  assert.equal(result.body.result.privatePath, undefined);
+  assert.equal(call.sourcePaths.full_mix, runtime.storage.resolveMedia(song.id).path);
+  const invalid = await postJson(runtime, "/api/analyze-range", { mediaId: song.id, sources: ["bass"], start: .2, end: .8 });
+  assert.equal(invalid.status, 400);
 });
 
 test("version reports application identity, version, and builtAt timestamp", async (t) => {
@@ -921,19 +1001,26 @@ test("chart export permits supported formats, queues generation, and returns an 
     }
   });
 
-  for (const format of ["txt", "csv", "json", "musicxml"]) {
+  for (const format of ["txt", "csv", "json", "musicxml", "midi"]) {
     const response = await postJson(runtime, "/api/exports/chart", {
       chart: { title: "Export Song", bars: [], path: "/private/chart.json" }, format
     });
     assert.equal(response.status, 200);
     assert.equal(response.body.format, format);
     assert.match(response.body.downloadUrl, /^\/api\/media\/[a-f0-9-]{36}$/);
-    assert.match(response.body.filename, new RegExp(`\\.${format}$`));
+    assert.match(response.body.filename, new RegExp(`\\.${format === "midi" ? "mid" : format}$`));
     assert.equal(JSON.stringify(response.body).includes("/private/chart.json"), false);
   }
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.equal(calls.every((call) => call.outputPath.startsWith(path.join(runtime.root, "data", "generated"))), true);
   assert.equal(calls.every((call) => call.outputPath.includes(".part.") && call.outputPath.endsWith(`.${call.format}`)), true);
+
+  const drums = await postJson(runtime, "/api/exports/chart", {
+    chart: { title: "Export Song", bars: [], midi_track: "drums" }, format: "midi"
+  });
+  assert.equal(drums.status, 200);
+  assert.equal(drums.body.filename, "Export Song - drums.mid");
+  assert.equal(calls.at(-1).chart.midi_track, "drums");
 
   const unsupported = await postJson(runtime, "/api/exports/chart", { chart: { bars: [] }, format: "pdf" });
   assert.equal(unsupported.status, 400);
@@ -997,6 +1084,8 @@ test("audio export removes a failed generated part file and redacts its service 
 
 test("environment defaults parse without starting the HTTP server", () => {
   const config = parseWebEnvironment({});
+  let bundledFfmpeg;
+  try { bundledFfmpeg = require("ffmpeg-static"); } catch (_error) {}
 
   assert.deepEqual(config, {
     host: "0.0.0.0",
@@ -1004,8 +1093,8 @@ test("environment defaults parse without starting the HTTP server", () => {
     dataRoot: path.resolve(".chordpilot-data"),
     cacheDir: path.resolve(".chordpilot-data", "cache"),
     uploadLimitBytes: 512 * 1024 * 1024,
-    pythonPath: "python3",
-    ffmpegPath: "ffmpeg",
+    pythonPath: process.platform === "win32" ? "python" : "python3",
+    ffmpegPath: bundledFfmpeg && fs.existsSync(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg",
     ytDlpPath: "yt-dlp"
   });
 });

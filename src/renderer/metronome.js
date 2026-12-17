@@ -1,4 +1,5 @@
 let metronomeContext = null;
+let pianoOutput = null;
 let metronomeTimer = null;
 const metronomeScheduledTicks = new Map();
 
@@ -15,11 +16,11 @@ function metronomeSecondsPerBeat() {
   return 60 / tempo;
 }
 
-function ensureMetronomeContext() {
+function ensureMetronomeContext(feature = "Metronome") {
   if (!metronomeContext) {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) {
-      setStatus("Metronome is not available in this browser");
+      setStatus(`${feature} is not available in this browser`);
       return null;
     }
     metronomeContext = new AudioContextClass();
@@ -30,10 +31,78 @@ function ensureMetronomeContext() {
   return metronomeContext;
 }
 
+async function playPianoNote(midi, levelDb = 0) {
+  return playPianoNotes([midi], { [midi]: levelDb });
+}
+
+async function playPianoNotes(notes, levelsDb = {}) {
+  const midis = [...new Set((Array.isArray(notes) ? notes : []).filter((midi) => Number.isInteger(midi) && midi >= 21 && midi <= 108))];
+  if (!midis.length) return;
+  const amplitudes = new Map(midis.map(midi => [midi,
+    10 ** (Math.max(-80, Math.min(0, Number.isFinite(levelsDb[midi]) ? levelsDb[midi] : 0)) / 20)]));
+  const normalization = Math.sqrt(Math.max(1, [...amplitudes.values()].reduce((sum, amplitude) => sum + amplitude ** 2, 0)));
+  const volume = Math.max(0, Math.min(1, Number(state.masterVolume ?? 1) || 0));
+  if (!volume) return;
+  const context = ensureMetronomeContext("Note playback");
+  if (!context) return;
+  if (!pianoOutput) {
+    pianoOutput = context.createDynamicsCompressor();
+    pianoOutput.threshold.value = -4;
+    pianoOutput.knee.value = 6;
+    pianoOutput.ratio.value = 12;
+    pianoOutput.attack.value = .003;
+    pianoOutput.release.value = .18;
+    pianoOutput.connect(context.destination);
+  }
+  const voices = midis.map((midi) => {
+    // Recordings every minor third keep pitch shifts within one semitone.
+    const sampleMidi = 21 + Math.round((midi - 21) / 3) * 3;
+    const sampleNote = { 0: "C", 3: "Ds", 6: "Fs", 9: "A" }[sampleMidi % 12];
+    const sampleOctave = Math.floor(sampleMidi / 12) - 1;
+    const audio = new Audio(`./piano-samples/${sampleNote}${sampleOctave}.mp3`);
+    audio.preservesPitch = false;
+    audio.playbackRate = 2 ** ((midi - sampleMidi) / 12);
+    audio.defaultPlaybackRate = audio.playbackRate;
+    const source = context.createMediaElementSource(audio);
+    const gain = context.createGain();
+    const bassPresence = Math.max(0, Math.min(1, (65 - midi) / 24));
+    const peak = volume * 0.85 * (1 + bassPresence * 0.5) * amplitudes.get(midi) / normalization;
+    gain.gain.setValueAtTime(peak, context.currentTime);
+    source.connect(gain); gain.connect(pianoOutput);
+    let timer = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      audio.onended = null; audio.oncanplay = null; audio.onerror = null;
+      audio.pause(); source.disconnect(); gain.disconnect();
+    };
+    audio.onended = cleanup;
+    const ready = audio.readyState >= 3 ? Promise.resolve() : new Promise((resolve, reject) => {
+      audio.oncanplay = resolve;
+      audio.onerror = () => reject(new Error("Piano recording could not be loaded"));
+      audio.load();
+    });
+    return { audio, gain, peak, ready, cleanup, setTimer(value) { timer = value; } };
+  });
+  try {
+    await Promise.all(voices.map((voice) => voice.ready));
+    await Promise.all(voices.map((voice) => voice.audio.play()));
+    const start = context.currentTime;
+    voices.forEach((voice) => {
+      voice.gain.gain.setValueAtTime(voice.peak, start + 2);
+      voice.gain.gain.exponentialRampToValueAtTime(0.0001, start + 2.5);
+      voice.setTimer(setTimeout(voice.cleanup, 2600));
+    });
+  } catch (error) {
+    voices.forEach((voice) => voice.cleanup());
+    setStatus(`Piano note could not be played: ${error.message}`);
+  }
+}
+
 function applyMetronomeSettings() {
   state.metronomeEnabled = Boolean(state.metronomeEnabled);
   state.metronomeVolume = Math.max(0, Math.min(1, Number(state.metronomeVolume) || 0));
   elements.metronomeEnabledInput.checked = state.metronomeEnabled;
+  elements.metronomeRateInput.value = state.metronomeRate;
   elements.metronomeVolumeInput.value = String(state.metronomeVolume);
   elements.metronomeVolumeText.textContent = `${Math.round(state.metronomeVolume * 100)}%`;
   elements.metronomeVolumeInput.disabled = !state.metronomeEnabled;
@@ -56,7 +125,22 @@ function setMetronomeVolume(value) {
   applyMetronomeSettings();
 }
 
+function setMetronomeRate(value) {
+  state.metronomeRate = value === "bar" ? "bar" : "beat";
+  // Keep already sounded clicks marked when switching inside the look-behind window.
+  for (const [key, tick] of metronomeScheduledTicks) {
+    if (tick.startTime > metronomeContext.currentTime) {
+      tick.oscillator?.stop();
+      metronomeScheduledTicks.delete(key);
+    }
+  }
+  applyMetronomeSettings();
+}
+
 function resetMetronomeSchedule() {
+  for (const tick of metronomeScheduledTicks.values()) {
+    if (tick.startTime > metronomeContext.currentTime) tick.oscillator?.stop();
+  }
   metronomeScheduledTicks.clear();
 }
 
@@ -100,21 +184,22 @@ function scheduleMetronomeTicks() {
   const ticks = collectMetronomeTicks(mediaTime - 0.02, mediaTime + mediaLookahead);
 
   ticks.forEach((tick) => {
-    if (metronomeScheduledTicks.has(tick.key)) {
+    if (metronomeScheduledTicks.has(tick.time)) {
       return;
     }
     const secondsUntilTick = (tick.time - mediaTime) / playbackRate;
     if (secondsUntilTick < -0.04) {
       return;
     }
-    metronomeScheduledTicks.set(tick.key, tick.time);
-    playMetronomeClick(context, context.currentTime + Math.max(0, secondsUntilTick), tick.accented);
+    const startTime = context.currentTime + Math.max(0, secondsUntilTick);
+    const oscillator = playMetronomeClick(context, startTime, tick.accented);
+    metronomeScheduledTicks.set(tick.time, { startTime, oscillator });
   });
 
   const pruneBefore = mediaTime - metronomeSecondsPerBeat() * metronomeBeatsPerBar();
-  metronomeScheduledTicks.forEach((time, key) => {
+  metronomeScheduledTicks.forEach((tick, time) => {
     if (time < pruneBefore) {
-      metronomeScheduledTicks.delete(key);
+      metronomeScheduledTicks.delete(time);
     }
   });
 }
@@ -123,8 +208,25 @@ function collectMetronomeTicks(startTime, endTime) {
   const secondsPerBeat = metronomeSecondsPerBeat();
   const beatsPerBar = metronomeBeatsPerBar();
   const bars = Array.isArray(state.chart?.bars) ? state.chart.bars : [];
+  const barOnly = state.metronomeRate === "bar";
+  const duration = Number(state.chart?.duration) || Infinity;
+  if (barOnly && bars.length) {
+    return bars.filter(bar => !bar.pickup_beats && bar.start != null).map(bar => Number(bar.start))
+      .filter(time => Number.isFinite(time) && time >= 0 && time >= startTime && time <= endTime && time < duration)
+      .map(time => ({ time, accented: true, key: `bar-start:${time}` }));
+  }
+  const measured = [...new Set((state.chart?.beat_times || []).filter(Number.isFinite))].sort((a,b)=>a-b);
+  if (measured.length) {
+    return measured.filter((time, index) => (!barOnly || index % beatsPerBar === 0)
+      && time>=0 && time>=startTime && time<=endTime && time<duration).map(time=>({
+      time,
+      accented: barOnly || bars.some(bar=>!bar.pickup_beats && Math.abs(Number(bar.start)-time)<.001),
+      key: `beat:${time.toFixed(3)}`
+    }));
+  }
   if (!bars.length) {
-    return collectGridMetronomeTicks(startTime, endTime, secondsPerBeat, beatsPerBar);
+    const ticks = collectGridMetronomeTicks(startTime, endTime, secondsPerBeat, beatsPerBar);
+    return barOnly ? ticks.filter(tick => tick.accented && tick.time < duration) : ticks;
   }
 
   const ticks = [];
@@ -195,4 +297,5 @@ function playMetronomeClick(context, startTime, accented) {
   gain.connect(context.destination);
   oscillator.start(startTime);
   oscillator.stop(startTime + duration + 0.02);
+  return oscillator;
 }

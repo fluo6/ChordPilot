@@ -165,6 +165,7 @@ function setAnalysisActive(active, message = "Analyzing...") {
   if (active) {
     setStatus(message);
   }
+  if (typeof syncPrototypeWorkspace === 'function') syncPrototypeWorkspace();
 }
 
 function updateAnalysisProgressMessage(message) {
@@ -173,11 +174,17 @@ function updateAnalysisProgressMessage(message) {
   let label = null;
   if (clean.startsWith("analysis: queued")) label = "Queued for analysis...";
   else if (clean.startsWith("analysis: started")) label = "Analysis started...";
-  else if (clean.startsWith("hq: preparing source separation") || clean.startsWith("hq:") || clean.includes("demucs")) label = "Separating stems (Demucs)...";
-  else if (clean.startsWith("tempo:") || clean.includes("autocorrelation")) label = "Estimating tempo & beats...";
+  else if (clean.startsWith("stems: removing reverb")) label = "Removing reverb from accompaniment...";
+  else if (clean.startsWith("stems: separating vocals/instrumental with RoFormer")) label = "Separating vocals (BS-RoFormer)...";
+  else if (clean.startsWith("hq: preparing source separation") || clean.startsWith("demucs: separating stems") || clean.startsWith("demucs: loading")) label = "Separating stems (Demucs)...";
+  else if (clean.startsWith("hq: estimating chord tones")) label = "Estimating chord tones...";
+  else if (clean.startsWith("hq: checking rhythm") || clean.startsWith("hq: estimating beat grid") ||
+      clean.startsWith("tempo:") || clean.includes("autocorrelation")) label = "Estimating tempo & beats...";
   else if (clean.startsWith("pitch:") || clean.startsWith("key:") || clean.includes("chroma")) label = "Detecting pitch & key...";
-  else if (clean.startsWith("chords:") || clean.includes("candidates")) label = "Ranking chord candidates...";
+  else if (clean.startsWith("chords: ")) label = `${clean.slice("chords: ".length)}...`;
+  else if (clean.includes("candidates")) label = "Ranking chord candidates...";
   else if (clean.startsWith("lyrics:")) label = "Transcribing lyrics...";
+  else if (clean.startsWith("drums:")) label = `Drums: ${clean.slice(6).trim()}`;
   else if (clean.startsWith("analysis: still running")) {
     const match = clean.match(/still running \(([^)]+)\)/);
     label = match ? `Analyzing (${match[1]})...` : "Still analyzing...";
@@ -201,6 +208,14 @@ function appendLog(message) {
     return;
   }
   updateAnalysisProgressMessage(message);
+  if (state.loadingCount > 0 && String(message).startsWith("youtube")) {
+    const label = String(message).replace(/^youtube(?: setup)?:\s*/, "");
+    elements.loadingText.textContent = label;
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = label;
+  }
+  if (String(message).trim().startsWith("analysis: still running")) {
+    return;
+  }
   const row = document.createElement("div");
   row.className = "log-line";
   const time = new Date().toLocaleTimeString([], {
@@ -211,7 +226,8 @@ function appendLog(message) {
   });
   row.textContent = `${time}  ${message}`;
   elements.analysisLog.appendChild(row);
-  elements.analysisLog.scrollTop = elements.analysisLog.scrollHeight;
+  if(typeof syncPrototypeConsole==='function')syncPrototypeConsole();
+  else elements.analysisLog.scrollTop = elements.analysisLog.scrollHeight;
 }
 
 function beginLoading(message = "Working...") {
@@ -271,48 +287,72 @@ function rememberSession(path, session) {
 }
 
 function addJob(message, status = "done") {
-  state.jobs = [{
+  const job = {
     message,
     status,
     time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
-  }, ...state.jobs].slice(0, 8);
+  };
+  state.jobs = [job, ...state.jobs].slice(0, 8);
+  renderJobs();
+  return job;
+}
+
+function finishJob(job, message, status = "done") {
+  job.message = message;
+  job.status = status;
   renderJobs();
 }
 
 function setView(view) {
+  document.body.dataset.view = view;
+  if (view !== state.currentView && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (view !== "song" && typeof stopStudyPlayback === "function") stopStudyPlayback();
   updateProjectNavigation();
   if (view === "song" && !hasProject()) {
     view = "home";
   }
   state.currentView = view;
+  if(view!=="song"&&typeof setAnalysisSetupOpen==='function')setAnalysisSetupOpen(false,false);
   elements.homeView.classList.toggle("hidden", view !== "home");
   elements.helpView.classList.toggle("hidden", view !== "help");
   elements.editorView.classList.toggle("hidden", view !== "song");
   elements.navItems.forEach((item) => {
     item.classList.toggle("active", item.dataset.view === view || (view === "song" && item.dataset.editorView === state.editorPanel));
   });
+  if (view !== "song" && typeof syncCompactWorkspace === "function") syncCompactWorkspace();
   if (view === "song") {
-    setEditorPanel(state.editorPanel || "arrange");
+    setEditorPanel(state.editorPanel || "analysis");
     requestAnimationFrame(() => applyTimelineZoom({ render: true }));
   } else if (view === "home") {
     renderHome();
   }
+  if (typeof syncPrototypeWorkspace === 'function') syncPrototypeWorkspace();
 }
 
 function setEditorPanel(name) {
-  state.editorPanel = name || "arrange";
+  // Keep saved Song routes and existing callers compatible with the consolidated Timeline.
+  name = !name || name === "arrange" ? "analysis" : name;
+  if (name !== state.editorPanel && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (name !== "study" && typeof stopStudyPlayback === "function") stopStudyPlayback();
+  state.editorPanel = name;
+  if(state.editorPanel!=="analysis"&&typeof setAnalysisSetupOpen==='function')setAnalysisSetupOpen(false,false);
   elements.editorView.dataset.panel = state.editorPanel;
+  if (name === "study" && typeof renderStudy === "function") renderStudy();
   elements.navItems.forEach((item) => {
     item.classList.toggle("active", item.dataset.editorView === state.editorPanel || (state.currentView === "home" && item.dataset.view === "home"));
   });
+  if (typeof syncCompactWorkspace === "function") syncCompactWorkspace();
+  if (typeof syncAnalysisWorkspace === "function") syncAnalysisWorkspace();
   if (typeof applyStemMix === "function") {
     applyStemMix();
   }
   requestAnimationFrame(() => {
+    if (state.editorPanel === 'table' && typeof refreshChartFollow === 'function') refreshChartFollow();
     if (state.editorPanel === "arrange" || state.editorPanel === "analysis") {
       applyTimelineZoom({ render: true });
     }
   });
+  if (typeof syncPrototypeWorkspace === 'function') syncPrototypeWorkspace();
 }
 
 function openEditorPanel(name) {
@@ -330,6 +370,9 @@ function toggleLeftPane() {
   document.querySelector(".app-frame")?.classList.toggle("rail-collapsed", collapsed);
   elements.leftPaneToggle.textContent = collapsed ? ">" : "<";
   elements.leftPaneToggle.title = collapsed ? "Expand navigation" : "Collapse navigation";
+  elements.leftPaneToggle.setAttribute("aria-label", elements.leftPaneToggle.title);
+  elements.leftPaneToggle.setAttribute("aria-expanded", String(!collapsed));
+  if(typeof refreshPrototypeControlIcons==='function')refreshPrototypeControlIcons();
   requestAnimationFrame(() => applyTimelineZoom({ render: true }));
 }
 
@@ -337,8 +380,11 @@ function applyDetailPaneWidth() {
   const workspace = elements.arrangementResizeHandle?.closest(".workspace");
   const workspaceWidth = workspace?.clientWidth || 0;
   const maxWidth = workspaceWidth ? Math.max(190, Math.min(520, workspaceWidth - 360)) : 520;
-  state.detailPaneWidth = Math.max(190, Math.min(maxWidth, Number(state.detailPaneWidth) || 236));
-  elements.editorView.style.setProperty("--detail-pane-width", `${state.detailPaneWidth}px`);
+  // Keep the preferred width when the window temporarily limits the visible pane.
+  state.detailPaneWidth = Math.max(190, Math.min(520, Number(state.detailPaneWidth) || 320));
+  const width = window.innerWidth <= 860 ? state.detailPaneWidth : Math.min(maxWidth, state.detailPaneWidth);
+  elements.editorView.style.setProperty("--detail-pane-width", `${width}px`);
+  elements.arrangementResizeHandle?.setAttribute("aria-valuenow", String(Math.round(width)));
 }
 
 function startArrangementResize(event) {
@@ -347,7 +393,7 @@ function startArrangementResize(event) {
   }
   event.preventDefault();
   const startX = event.clientX;
-  const startWidth = state.detailPaneWidth;
+  const startWidth = Number.parseFloat(elements.editorView.style.getPropertyValue("--detail-pane-width")) || state.detailPaneWidth;
   elements.arrangementResizeHandle.classList.add("active");
   document.body.classList.add("resizing-detail-pane");
 
@@ -369,6 +415,7 @@ function startArrangementResize(event) {
 }
 
 function renderHome() {
+  if (typeof syncPrototypeWorkspace === 'function') syncPrototypeWorkspace();
   const projectOpen = hasProject();
   updateProjectNavigation();
   elements.homeGoSongBtn.disabled = !projectOpen;
@@ -432,6 +479,7 @@ function renderHome() {
       elements.recentSessionsList.appendChild(button);
     });
   }
+  if(typeof decoratePrototypeRecentSessions==='function')decoratePrototypeRecentSessions();
   renderJobs();
 }
 
@@ -557,10 +605,11 @@ function renderSourceInfo() {
   fileCard.append(fileTitle, grid);
   details.appendChild(fileCard);
   elements.sourceInfoPanel.appendChild(details);
+  if (typeof arrangePrototypeSource === 'function') arrangePrototypeSource();
 }
 
 function updateProjectIdentity(fallbackLabel) {
-  const title = state.audio?.title || state.audio?.name || "ChordPilot";
+  const title = state.chart?.title || state.audio?.title || state.audio?.name || "ChordPilot";
   const meta = fallbackLabel || [
     state.audio?.artist || "",
     state.audio?.album || "",
@@ -585,9 +634,11 @@ function updateProjectIdentity(fallbackLabel) {
     `;
   }
   renderSourceInfo();
+  if(typeof syncSongDetails==='function')syncSongDetails();
 }
 
 function renderJobs() {
+  if (typeof renderPrototypeJobs === 'function') renderPrototypeJobs();
   elements.jobList.innerHTML = "";
   if (!state.jobs.length) {
     elements.jobList.innerHTML = "<span>No analysis jobs yet</span>";
@@ -613,6 +664,8 @@ function toggleSection(button) {
   const collapsed = section.classList.toggle("collapsed");
   button.textContent = collapsed ? ">" : "v";
   button.title = collapsed ? "Expand section" : "Collapse section";
+  button.setAttribute("aria-expanded", String(!collapsed));
+  if(typeof syncAnalysisWorkspace==='function')syncAnalysisWorkspace();
   requestAnimationFrame(() => {
     applyTimelineZoom({ render: true });
   });
@@ -652,20 +705,74 @@ function syncMetaToState() {
   updateAudioPreviewState();
 }
 
+const ANALYSIS_PRESETS = {
+  general: {
+    description: "Mixed instruments or an unfamiliar recording: keeps brief changes with no sustain-tail subtraction. Choose a more specific texture when useful.",
+    options: { chord_timing: "auto", chord_grid: "beat", chord_stability: "detailed", tail_reduction: 0, tail_half_life: .5, overtone_weighting: .5 }
+  },
+  clean_guitar: {
+    description: "Clean plucked guitar with ringing arpeggios: consolidates notes across a voicing with gentle tail reduction. Useful in acoustic pop, folk and R&B when the guitar has this texture.",
+    options: { chord_timing: "auto", chord_grid: "beat", chord_stability: "sustained", tail_reduction: .2, tail_half_life: .5, overtone_weighting: 0 }
+  },
+  piano: {
+    description: "Piano or electric keys with held chords, pedal or arpeggios, such as ballad accompaniment. Gentle tail reduction; reduce it when the ringing notes belong to the harmony.",
+    options: { chord_timing: "auto", chord_grid: "half_beat", chord_stability: "sustained", tail_reduction: .2, tail_half_life: .5, overtone_weighting: 0 }
+  },
+  rhythmic_keys: {
+    description: "Piano or electric keys with rhythmic chord attacks and melodic fills, common in neo-soul, R&B and jazz. One-beat evidence with balanced consolidation; very short passing chords can be missed.",
+    options: { chord_timing: "auto", chord_grid: "beat", chord_stability: "balanced", tail_reduction: .2, tail_half_life: .5, overtone_weighting: .5 }
+  },
+  reverb_fx: {
+    description: "Layered instruments, strings or pads with long reverb or delay, such as a dense pop/R&B ballad. Longer estimated tails and moderate consolidation; filtering remains experimental.",
+    options: { chord_timing: "auto", chord_grid: "half_beat", chord_stability: "balanced", tail_reduction: .2, tail_half_life: .8, overtone_weighting: .5 }
+  },
+  fast_changes: {
+    description: "Short, articulated chords with little ringing and frequent changes, such as tight funk comping. A finer grid retains brief events and may also label passing melody notes.",
+    options: { chord_timing: "auto", chord_grid: "half_beat", chord_stability: "detailed", tail_reduction: 0, tail_half_life: .5, overtone_weighting: .5 }
+  }
+};
+
+function applyAnalysisPreset(name) {
+  const preset = ANALYSIS_PRESETS[name];
+  if (preset) applyAnalysisOptions({ ...collectAnalysisOptions(), ...preset.options });
+}
+
+function updateAnalysisPresetState() {
+  if (!elements.analysisPresetInput) return;
+  const options = collectAnalysisOptions();
+  const match = Object.entries(ANALYSIS_PRESETS).find(([, preset]) =>
+    Object.entries(preset.options).every(([key, value]) => options[key] === value));
+  elements.analysisPresetInput.value = match?.[0] || "custom";
+  if (elements.analysisPresetHint) elements.analysisPresetHint.textContent = match?.[1].description ||
+    "Custom settings. Choose a preset to fill the timing, sustain and overtone controls.";
+}
+
 function collectAnalysisOptions() {
   return {
+    rhythm_engine: elements.rhythmEngineInput?.value || 'onset',
+    chord_timing: elements.chordTimingInput.value || "auto",
+    chord_grid: elements.chordGridInput.value || "beat",
+    chord_stability: elements.chordStabilityInput?.value || "detailed",
+    tail_reduction: Math.max(0, Math.min(100, Number(elements.tailReductionInput?.value) || 0)) / 100,
+    tail_half_life: Number(elements.tailHalfLifeInput?.value) || .5,
+    overtone_weighting: Math.max(0, Math.min(100, Number(elements.overtoneWeightingInput?.value ?? 50) || 0)) / 100,
     known_key: elements.analysisKeyInput.value || "",
     min_bpm: Number(elements.minBpmInput.value) || 60,
     max_bpm: Number(elements.maxBpmInput.value) || 190,
+    analysis_start: Math.max(0, Number(elements.analysisStartInput?.value) || 0),
     beat_offset: Number(elements.beatOffsetInput.value) || 0,
+    bar_phase: elements.rhythmEngineInput?.value?.startsWith('beat_this') ? 0 : Number(elements.barPhaseInput?.value) || 0,
     onset_frame: Number(elements.onsetFrameInput.value) || 2048,
     onset_hop: Number(elements.onsetHopInput.value) || 512,
     chroma_low_hz: Number(elements.chromaLowInput.value) || 65,
     chroma_high_hz: Number(elements.chromaHighInput.value) || 1800,
     chord_alternatives: Number(elements.alternativesInput.value) || 6,
     chord_source: elements.chordSourceInput.value || "auto",
-    demucs_model: elements.demucsModelInput.value || "htdemucs",
+    demucs_model: elements.demucsModelInput.value || "htdemucs_6s",
+    vocal_separator: elements.vocalSeparatorInput?.value || "auto",
+    dereverb: Boolean(elements.dereverbInput?.checked),
     use_cache: elements.useCacheInput.checked,
+    structure_enabled: Boolean(elements.structureEnabledInput?.checked),
     simplify_chords: elements.simplifyChordsInput.checked,
     lyrics_enabled: elements.lyricsEnabledInput.checked,
     lyrics_source: elements.lyricsSourceInput.value || "auto",
@@ -674,24 +781,55 @@ function collectAnalysisOptions() {
   };
 }
 
-function applyAnalysisOptions(options = {}) {
+function applyAnalysisOptions(options = {}, { legacyDefaults = false } = {}) {
+  if (elements.rhythmEngineInput) elements.rhythmEngineInput.value = ['beat_this','beat_this_steady'].includes(options.rhythm_engine) ? options.rhythm_engine : 'onset';
+  elements.chordTimingInput.value = options.chord_timing || (legacyDefaults ? "legacy" : "auto");
+  elements.chordGridInput.value = options.chord_grid || "beat";
+  if (elements.chordStabilityInput) elements.chordStabilityInput.value = options.chord_stability || "detailed";
+  if (elements.tailReductionInput) elements.tailReductionInput.value = (options.tail_reduction ?? 0) * 100;
+  if (elements.tailHalfLifeInput) elements.tailHalfLifeInput.value = options.tail_half_life ?? .5;
+  if (elements.overtoneWeightingInput) elements.overtoneWeightingInput.value = (options.overtone_weighting ?? (legacyDefaults ? 0 : .5)) * 100;
+  updateChordTimingControlState();
   elements.analysisKeyInput.value = options.known_key || "";
   elements.minBpmInput.value = options.min_bpm ?? 60;
   elements.maxBpmInput.value = options.max_bpm ?? 190;
+  if (elements.analysisStartInput) elements.analysisStartInput.value = options.analysis_start ?? 0;
   elements.beatOffsetInput.value = options.beat_offset ?? 0;
+  if (elements.barPhaseInput) elements.barPhaseInput.value = String(options.bar_phase ?? 0);
   elements.onsetFrameInput.value = String(options.onset_frame ?? 2048);
   elements.onsetHopInput.value = String(options.onset_hop ?? 512);
   elements.chromaLowInput.value = options.chroma_low_hz ?? 65;
   elements.chromaHighInput.value = options.chroma_high_hz ?? 1800;
   elements.alternativesInput.value = options.chord_alternatives ?? 6;
   elements.chordSourceInput.value = options.chord_source || "auto";
-  elements.demucsModelInput.value = options.demucs_model || "htdemucs";
+  elements.demucsModelInput.value = options.demucs_model || (legacyDefaults ? "htdemucs" : "htdemucs_6s");
+  if (elements.vocalSeparatorInput) {
+    elements.vocalSeparatorInput.value = ["auto", "roformer", "demucs"].includes(options.vocal_separator)
+      ? options.vocal_separator
+      : "auto";
+  }
+  if (elements.dereverbInput) elements.dereverbInput.checked = options.dereverb === true;
   elements.useCacheInput.checked = options.use_cache !== false;
+  if(elements.structureEnabledInput)elements.structureEnabledInput.checked=options.structure_enabled===true;
   elements.simplifyChordsInput.checked = options.simplify_chords !== false;
   elements.lyricsEnabledInput.checked = Boolean(options.lyrics_enabled);
   elements.lyricsSourceInput.value = options.lyrics_source || "auto";
   elements.lyricsModelInput.value = options.lyrics_model || "tiny";
   elements.lyricsLanguageInput.value = options.lyrics_language || "";
+  updateAnalysisPresetState();
+}
+
+function updateChordTimingControlState() {
+  const modelRhythm = elements.rhythmEngineInput?.value?.startsWith('beat_this');
+  [elements.barPhaseInput, elements.onsetFrameInput, elements.onsetHopInput].forEach(input => {
+    if (input) input.disabled = modelRhythm;
+  });
+  [elements.minBpmInput,elements.maxBpmInput].forEach(input=>{if(input)input.disabled=elements.rhythmEngineInput?.value==='beat_this';});
+  if (elements.chordGridInput) elements.chordGridInput.disabled = elements.chordTimingInput?.value === "legacy";
+  if (elements.chordStabilityInput) elements.chordStabilityInput.disabled = elements.chordTimingInput?.value !== "auto";
+  if (elements.tailReductionInput) elements.tailReductionInput.disabled = elements.chordTimingInput?.value === "legacy";
+  if (elements.tailHalfLifeInput) elements.tailHalfLifeInput.disabled = elements.chordTimingInput?.value === "legacy";
+  if (elements.overtoneWeightingInput) elements.overtoneWeightingInput.disabled = elements.chordTimingInput?.value === "legacy";
 }
 
 function applyMasterVolume() {
@@ -746,17 +884,32 @@ function updateButtons() {
   elements.duplicateBarBtn.disabled = !chartReady || state.selectedIndex < 0;
   elements.splitBarBtn.disabled = !chartReady || state.selectedIndex < 0;
   elements.mergeBarBtn.disabled = !chartReady || state.selectedIndex < 0 || state.selectedIndex >= state.chart.bars.length - 1;
+  if (elements.splitChordEventBtn && elements.mergeChordEventsBtn) {
+    const selectedEvents = chartReady && state.selectedIndex >= 0 ? barChordEvents(state.chart.bars[state.selectedIndex], barEndTime(state.selectedIndex)) : [];
+    const selectedEventIndex = Math.max(0, Number(state.selectedChordEventIndex) || 0);
+    elements.splitChordEventBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length || (selectedEvents[selectedEventIndex]?.end - selectedEvents[selectedEventIndex]?.start) < 0.1;
+    elements.mergeChordEventsBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length - 1;
+  }
   elements.deleteBarBtn.disabled = !chartReady || state.selectedIndex < 0;
-  const canReanalyze = Boolean(state.audio?.path);
+  const canReanalyze = Boolean(state.audio?.path) && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy;
   elements.reanalyzeChordsBtn.disabled = !canReanalyze;
   elements.reanalyzeLyricsBtn.disabled = !canReanalyze || !chartReady;
   elements.reanalyzeAllBtn.disabled = !canReanalyze;
+  if(elements.analyzeMelodyBtn){
+    elements.analyzeMelodyBtn.disabled=!canReanalyze||!chartReady||Boolean(state.study?.busy);
+    elements.analyzeMelodyBtn.textContent=state.melodyBusy?'Analysing Melody…':hasVocalStem()?'Analyse Melody':'Prepare Vocal Stem';
+  }
+  if (elements.analyzeDrumsBtn) {
+    elements.analyzeDrumsBtn.disabled = !canReanalyze || !chartReady || Boolean(state.study?.busy);
+    elements.analyzeDrumsBtn.textContent = state.drumBusy ? 'Analysing Drums…' : typeof hasDrumStem === 'function' && hasDrumStem() ? 'Analyse Drums' : 'Prepare Drum Stem';
+  }
   updateKeyControlState();
   updateAudioPreviewState();
   elements.exportButtons.forEach((button) => {
     button.disabled = !chartReady;
   });
   elements.saveSessionBtn.disabled = !state.audio && !chartReady;
+  elements.saveSessionAsBtn.disabled = !state.audio && !chartReady;
 }
 
 function renumberBars() {
@@ -766,6 +919,7 @@ function renumberBars() {
   state.chart.bars.forEach((bar, index) => {
     bar.number = index + 1;
   });
+  if(typeof SongStructure!=='undefined') {SongStructure.ensure(state.chart);SongStructure.project(state.chart,true);}
 }
 
 function getBarLabel(index) {
@@ -782,7 +936,7 @@ function updateRowState(options = {}) {
     row.classList.toggle("selected", index === state.selectedIndex);
     row.classList.toggle("active", index === state.activeIndex);
   });
-  renderChartPreview();
+  if (!options.playback) renderChartPreview();
 
   elements.activeBarText.textContent = getBarLabel(state.activeIndex);
   updateDetailPane();
@@ -790,7 +944,7 @@ function updateRowState(options = {}) {
   updateTimelineTransportInfo();
   updateButtons();
 
-  if (options.scroll && state.activeIndex >= 0) {
+  if (options.scroll && state.chartRenderer === 'table' && state.activeIndex >= 0) {
     const row = state.barRows[state.activeIndex];
     if (row) {
       row.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -817,7 +971,9 @@ function percentAt(seconds) {
 
 function timelineBodyWidth() {
   const duration = getChartDuration();
-  const viewportWidth = Math.max(720, elements.timelineViewport.clientWidth - 134);
+  const availableWidth=Math.max(160,elements.timelineViewport.clientWidth-126);
+  if(state.timelineFit)return availableWidth;
+  const viewportWidth = Math.max(720,availableWidth);
   const pixelsPerSecond = 8 * state.timelineZoom;
   return Math.max(viewportWidth, Math.round(duration * pixelsPerSecond));
 }
@@ -825,6 +981,7 @@ function timelineBodyWidth() {
 function applyTimelineZoom(options = {}) {
   state.timelineZoom = Math.max(1, Math.min(8, Number(state.timelineZoom) || 1));
   elements.timelineZoomInput.value = String(state.timelineZoom);
+  elements.zoomFitBtn?.setAttribute('aria-pressed',String(Boolean(state.timelineFit)));
   syncTimelineFollowControl();
   elements.timelineViewport.style.setProperty("--timeline-body-width", `${timelineBodyWidth()}px`);
   if (options.render) {
@@ -857,7 +1014,7 @@ function formatTimelineTransportTime(value) {
 }
 
 function timelineBeatLabel(bar, index, time) {
-  const beats = beatsPerBar();
+  const beats = beatsPerBar(bar);
   const start = Number(bar?.start) || 0;
   const tempo = Number(state.chart?.tempo) || 120;
   const fallbackLength = (60 / tempo) * beats;
@@ -891,9 +1048,10 @@ function updateTimelineTransportInfo() {
 }
 
 function setTimelineZoom(value, anchorTime = elements.audioPlayer.currentTime || 0, anchorClientX = null) {
+  const wasFit=Boolean(state.timelineFit);state.timelineFit=false;
   const previous = state.timelineZoom;
   state.timelineZoom = Math.max(1, Math.min(8, Number(value) || 1));
-  if (state.timelineZoom === previous) {
+  if (state.timelineZoom === previous && !wasFit) {
     return;
   }
   renderTimeline();
@@ -933,6 +1091,7 @@ function renderMeta() {
     elements.timeInput.value = "";
     updateKeyInputHint();
     updateAudioPreviewState();
+    if(typeof syncPrototypeWorkspace==='function')syncPrototypeWorkspace();
     return;
   }
 
@@ -946,6 +1105,7 @@ function renderMeta() {
   elements.timeInput.value = state.chart.time_signature || "4/4";
   updateKeyInputHint();
   updateAudioPreviewState();
+  if(typeof syncPrototypeWorkspace==='function')syncPrototypeWorkspace();
 }
 
 function createInput(value, onChange, className) {

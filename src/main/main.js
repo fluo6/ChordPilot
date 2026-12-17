@@ -1,8 +1,10 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createChordPilotServices, safeFileName, shouldShowBackendLog } = require("../runtime/chordpilot-services");
+const { createYoutubeSetup } = require("./youtube-setup");
+const { createSessionFiles } = require("./session-files");
 
 const isDev = !app.isPackaged;
 const appRoot = app.isPackaged ? path.join(process.resourcesPath, "app") : path.join(__dirname, "..", "..");
@@ -187,49 +189,72 @@ ipcMain.handle("chart:analyze", async (_event, payload) => {
   return services.analyze({ audioPath, mode, options });
 });
 
+ipcMain.handle("study:analyzeRange", async (_event, payload) => {
+  const { audioPath, sources, start, end, options } = payload || {};
+  const sourcePaths = services.resolveStudySourcePaths(audioPath, sources);
+  return services.analyzeRange({ audioPath, sourcePaths, start, end, options });
+});
+
+ipcMain.handle('drums:analyze', async (_event, payload) => services.analyzeDrums({audioPath:payload?.audioPath,force:payload?.force === true}));
+ipcMain.handle('melody:analyze', async (_event,payload)=>services.analyzeMelody({audioPath:payload?.audioPath,force:payload?.force===true,language:payload?.language}));
+ipcMain.handle('structure:analyze',async(_event,payload)=>services.analyzeStructure({audioPath:payload?.audioPath,grid:payload?.grid}));
+ipcMain.handle('audio:prepareStems', async (_event, payload) => {
+  if (typeof payload === 'string') return services.prepareStems({audioPath: payload});
+  return services.prepareStems({audioPath: payload?.audioPath, options: payload?.options || {}});
+});
+
+ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {
+  if (typeof payload?.text !== 'string' || typeof payload?.html !== 'string' ||
+      Buffer.byteLength(payload.text, 'utf8') + Buffer.byteLength(payload.html, 'utf8') > 20 * 1024 * 1024)
+    throw Error('The spreadsheet clipboard payload is invalid or too large.');
+  if (payload.html) clipboard.write({text:payload.text,html:payload.html});
+  else clipboard.writeText(payload.text);
+  return true;
+});
+
 ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload;
-  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml" };
+  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid" };
   const extension = extensions[format] || format;
+  const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
+    ? ` - ${chart.midi_track}` : "";
   const result = await dialog.showSaveDialog(mainWindow, {
     title: `Export ${format.toUpperCase()}`,
-    defaultPath: path.join(os.homedir(), "Desktop", `${chart.title || "chord-chart"}.${extension}`),
+    defaultPath: path.join(os.homedir(), "Desktop", `${chart.title || "chord-chart"}${track}.${extension}`),
     filters: [{ name: format.toUpperCase(), extensions: [extension] }]
   });
   if (result.canceled || !result.filePath) return null;
+  if (format === 'pdf') {
+    const pdf = await mainWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    await fs.promises.writeFile(result.filePath, pdf);
+    return { ok: true, path: result.filePath, format };
+  }
   return services.exportChart({ chart, format, outputPath: result.filePath });
 });
 
-ipcMain.handle("session:save", async (_event, session) => {
-  const title = session?.chart?.title || session?.audio?.name || "chordpilot-session";
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: "Save ChordPilot Session",
-    defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(title, "chordpilot-session")}.chordpilot-session.json`),
-    filters: [
-      { name: "ChordPilot Session", extensions: ["chordpilot-session.json", "json"] },
-      { name: "JSON", extensions: ["json"] }
-    ]
-  });
-  return result.canceled || !result.filePath ? null : services.writeSessionFile(result.filePath, session);
+const sessionFiles = createSessionFiles({
+  dialog,
+  getWindow: () => mainWindow,
+  getServices: () => services,
+  preferencesPath: path.join(app.getPath("userData"), "session-preferences.json"),
+  fallbackFolder: path.join(os.homedir(), "Desktop")
 });
-
-ipcMain.handle("session:open", async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: "Open ChordPilot Session",
-    properties: ["openFile"],
-    filters: [
-      { name: "ChordPilot Session", extensions: ["chordpilot-session.json", "json"] },
-      { name: "JSON", extensions: ["json"] },
-      { name: "All Files", extensions: ["*"] }
-    ]
-  });
-  return result.canceled || result.filePaths.length === 0 ? null : services.readSessionFile(result.filePaths[0]);
-});
-
-ipcMain.handle("session:openPath", async (_event, sessionPath) => services.readSessionFile(sessionPath));
+ipcMain.handle("session:save", (_event, session, options) => sessionFiles.save(session, options));
+ipcMain.handle("session:open", () => sessionFiles.open());
+ipcMain.handle("session:openPath", (_event, sessionPath) => sessionFiles.openPath(sessionPath));
 
 app.whenReady().then(() => {
   const userData = app.getPath("userData");
+  const youtubeSetup = createYoutubeSetup({
+    toolsDir: path.join(userData, "Tools"),
+    candidates: {
+      ytDlp: [process.env.CHORDPILOT_YTDLP, getYtDlpPath()].filter(Boolean),
+      ffmpeg: [process.env.CHORDPILOT_FFMPEG, path.join(appRoot, "Tools", "ffmpeg.exe"), path.join(process.resourcesPath || appRoot, "Tools", "ffmpeg.exe"), getBundledFfmpegPath(), "ffmpeg"].filter(Boolean),
+      deno: process.platform === "darwin" ? ["/opt/homebrew/bin/deno", "/usr/local/bin/deno"] : [],
+      node: process.platform === "darwin" ? ["/opt/homebrew/bin/node", "/usr/local/bin/node"] : []
+    },
+    emitLog: emitBackendLog
+  });
   services = createChordPilotServices({
     appRoot,
     backendScript,
@@ -241,6 +266,19 @@ app.whenReady().then(() => {
     ffmpegPath: getBundledFfmpegPath() || "ffmpeg",
     ytDlpPath: getYtDlpPath(),
     ytDlpFfmpegLocation: getYtDlpFfmpegLocation(),
+    ensureYoutubeTools: () => youtubeSetup.ensureReady(async (missing) => {
+      const result = await dialog.showMessageBox(mainWindow, {
+        type: "question",
+        title: "Set up YouTube downloads",
+        message: "Download and install the required YouTube tools?",
+        detail: `${missing.map((name) => `• ${name}`).join("\n")}\n\nChordPilot will download these tools from their official GitHub releases into your ChordPilot user folder. No administrator access is needed. Once setup finishes, your YouTube link will continue automatically.`,
+        buttons: ["Download & Install", "Cancel"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true
+      });
+      return result.response === 0;
+    }),
     env: backendEnv(process.env),
     toUrl: pathToFileUrl,
     emitLog: emitBackendLog

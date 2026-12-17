@@ -130,6 +130,9 @@ function assertSessionSchema(session) {
       throw new StorageError("INVALID_SESSION", "Session data is invalid.");
     }
   }
+  if (session.studies !== undefined && !Array.isArray(session.studies)) {
+    throw new StorageError("INVALID_SESSION", "Session study data is invalid.");
+  }
   return session;
 }
 
@@ -282,11 +285,19 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   }
 
   function fsyncFile(filePath) {
-    const descriptor = fs.openSync(filePath, "r");
+    let descriptor;
     try {
+      descriptor = fs.openSync(filePath, "r+");
       fs.fsyncSync(descriptor);
+    } catch (error) {
+      if (error.code === "EPERM" || error.code === "EINVAL" || error.code === "EBADF" || error.code === "EROFS") {
+        return;
+      }
+      throw error;
     } finally {
-      fs.closeSync(descriptor);
+      if (descriptor !== undefined) {
+        try { fs.closeSync(descriptor); } catch (_error) {}
+      }
     }
   }
 
@@ -299,7 +310,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     try {
       descriptor = fs.openSync(partPath, "w", 0o600);
       fs.writeFileSync(descriptor, content);
-      fs.fsyncSync(descriptor);
+      try {
+        fs.fsyncSync(descriptor);
+      } catch (error) {
+        if (error.code !== "EPERM" && error.code !== "EINVAL" && error.code !== "EBADF") throw error;
+      }
     } finally {
       if (descriptor !== undefined) fs.closeSync(descriptor);
     }
@@ -390,6 +405,38 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return publicRecord(readMedia(id));
   }
 
+  function associateStudyStems(mediaId, stems) {
+    const source = readMedia(mediaId);
+    if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
+    const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
+    const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+    const associations = { ...(record.study_stems || {}) };
+    for (const stem of stems || []) {
+      const media = readMedia(stem.id);
+      if (!media || media.kind !== "stem" || !["bass", "other", "vocals", "drums"].includes(stem.name)) {
+        throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
+      }
+      associations[stem.name] = media.id;
+    }
+    writeMetadata("media", { ...record, study_stems: associations });
+  }
+
+  function resolveStudySources(mediaId, names) {
+    const { validateStudyInputs } = require("../runtime/chordpilot-services");
+    try { validateStudyInputs(names, 0, 1); } catch (error) { throw new StorageError("INVALID_STUDY", error.message); }
+    const source = readMedia(mediaId);
+    if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
+    const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
+    const associations = JSON.parse(fs.readFileSync(metadataPath, "utf8")).study_stems || {};
+    return Object.fromEntries(names.map((name) => {
+      const media = name === "full_mix" ? source : associations[name] ? readMedia(associations[name]) : null;
+      if (!media || (name !== "full_mix" && media.kind !== "stem")) {
+        throw new StorageError("INVALID_STUDY", `Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      }
+      return [name, media.path];
+    }));
+  }
+
   async function commitMedia({ tempPath, originalName, kind = "generated" } = {}) {
     if (!tempPath) {
       throw new StorageError("TEMP_FILE_REQUIRED", "A temporary media file is required.");
@@ -426,6 +473,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       removeOwnedFile("tmp", sourcePath);
       return privatePath({ ...publicRecord(record) }, destination);
     } catch (error) {
+      console.error("commitMedia error:", error);
       try {
         removeOwnedFile(directoryKey, destinationPart);
         removeOwnedFile(directoryKey, destination);
@@ -441,8 +489,14 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!sourcePath || !fs.existsSync(sourcePath) || !fs.lstatSync(sourcePath).isFile()) {
       throw new StorageError("SOURCE_FILE_MISSING", "The source media file is unavailable.");
     }
-    const name = sanitizeName(originalName || path.basename(sourcePath), "media");
-    const tempPath = createTempPath(`.${extensionFor(name)}.part`);
+    const sourceExtension = extensionFor(sourcePath);
+    let resolvedOriginalName = originalName || path.basename(sourcePath);
+    if (!path.extname(resolvedOriginalName) && sourceExtension && sourceExtension !== "bin") {
+      resolvedOriginalName = `${resolvedOriginalName}.${sourceExtension}`;
+    }
+    const name = sanitizeName(resolvedOriginalName, "media");
+    const extension = extensionFor(name, sourceExtension);
+    const tempPath = createTempPath(`.${extension}.part`);
     try {
       if (copy) {
         ensureDirectory("tmp");
@@ -480,9 +534,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       return known || referenceFrom(value);
     }
     if (value.path) {
+      const sourceExt = path.extname(value.path);
+      const originalName = value.name
+        ? (path.extname(value.name) ? value.name : `${value.name}${sourceExt}`)
+        : path.basename(value.path);
       return publicRecord(await registerExisting({
         sourcePath: value.path,
-        originalName: value.name || path.basename(value.path),
+        originalName,
         kind: value.kind || kind,
         copy
       }));
@@ -493,9 +551,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   async function normalizeStems(stems, options) {
     if (!Array.isArray(stems)) return stems;
     return Promise.all(stems.map(async (stem) => {
+      const safeStem = redactPaths(stem);
       const media = await normalizeMedia(stem, "stem", options);
-      if (!media) return redactPaths(stem);
-      return { ...media, ...(stem?.name ? { name: stem.name } : {}) };
+      if (!media) return safeStem;
+      const result = { ...safeStem, ...media, ...(stem?.name ? { name: stem.name } : {}) };
+      return Object.hasOwn(media, "path") ? privatePath(result, media.path) : result;
     }));
   }
 
@@ -503,7 +563,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!chart || typeof chart !== "object") return chart;
     const normalized = redactPaths(chart);
     if (chart.stems && typeof chart.stems === "object") {
-      normalized.stems = { ...redactPaths(chart.stems), stems: await normalizeStems(chart.stems.stems, options) };
+      normalized.stems = {
+        ...redactPaths(chart.stems),
+        stems: await normalizeStems(chart.stems.stems, options),
+        ...(Array.isArray(chart.stems.extra_stems)
+          ? { extra_stems: await normalizeStems(chart.stems.extra_stems, options) }
+          : {})
+      };
     }
     return normalized;
   }
@@ -517,7 +583,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!Array.isArray(stems)) return stems;
     return Promise.all(stems.map(async (stem) => {
       const media = await normalizeSessionMedia(stem, "stem");
-      return media ? referenceFrom(media) : referenceFrom(stem) || redactPaths(stem);
+      const safeStem = redactPaths(stem);
+      const ref = media ? referenceFrom(media) : referenceFrom(stem);
+      return ref ? { ...safeStem, ...ref, ...(stem?.name ? { name: stem.name } : {}) } : safeStem;
     }));
   }
 
@@ -546,7 +614,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (session?.chart) {
       normalized.chart = redactPaths(session.chart);
       if (normalized.chart?.stems && Array.isArray(normalized.chart.stems.stems)) {
-        normalized.chart.stems.stems = await normalizeSessionStems(session.chart.stems.stems);
+        normalized.chart.stems.stems = await normalizeSessionStems(normalized.chart.stems.stems);
+      }
+      if (normalized.chart?.stems && Array.isArray(normalized.chart.stems.extra_stems)) {
+        normalized.chart.stems.extra_stems = await normalizeSessionStems(normalized.chart.stems.extra_stems);
       }
     }
     return normalized;
@@ -564,7 +635,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return stems.map((stem) => {
       const media = hydrateMedia(stem);
       if (!media) return media;
-      const hydrated = { ...media, ...(stem?.name ? { name: stem.name } : {}) };
+      const hydrated = { ...redactPaths(stem), ...media, ...(stem?.name ? { name: stem.name } : {}) };
       return Object.hasOwn(media, "path") ? privatePath(hydrated, media.path) : hydrated;
     });
   }
@@ -597,7 +668,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       if (session.chart.stems && typeof session.chart.stems === "object") {
         hydrated.chart.stems = {
           ...redactPaths(session.chart.stems),
-          stems: hydrateStemList(session.chart.stems.stems)
+          stems: hydrateStemList(session.chart.stems.stems),
+          ...(Array.isArray(session.chart.stems.extra_stems)
+            ? { extra_stems: hydrateStemList(session.chart.stems.extra_stems) }
+            : {})
         };
       }
     }
@@ -706,6 +780,8 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     registerExisting,
     resolveMedia,
     publicMedia,
+    associateStudyStems,
+    resolveStudySources,
     normalizeMedia,
     normalizeChart,
     normalizeSessionForStorage,

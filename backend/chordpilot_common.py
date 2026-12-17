@@ -69,35 +69,59 @@ CHORD_QUALITIES = {
     "m6": {"intervals": [0, 3, 7, 9], "third": 3, "fifth": 7, "complexity": 0.22},
     "m7b5": {"intervals": [0, 3, 6, 10], "third": 3, "fifth": 6, "complexity": 0.34},
 }
+# PyChord owns the formulas; limit audio candidates to common extensions.
+from pychord.quality import QualityManager
+
+for quality_name in list(CHORD_QUALITIES) + ["add9", "madd9", "9", "m9", "maj9", "11", "m11", "13", "maj13", "7#9", "7sus4", "9sus4",
+        "6/9", "m6/9", "dim7", "mmaj7", "7b5", "7#5", "7b9", "7#11", "7b13", "maj7#11",
+        "9#11", "13#11", "13b9", "7b9#11", "7#9#11"]:
+    library_name = {"6/9": "69", "m6/9": "m69"}.get(quality_name, quality_name)
+    intervals = list(QualityManager().get_quality(library_name).components)
+    if quality_name not in CHORD_QUALITIES:
+        CHORD_QUALITIES[quality_name] = {
+            "third": 3 if 3 in intervals else 4 if 4 in intervals else None,
+            "fifth": next((n for n in (7, 6, 8) if n in intervals), None),
+            "complexity": 0.18 + 0.08 * (len(intervals) - 3),
+        }
+    CHORD_QUALITIES[quality_name]["intervals"] = intervals
+    CHORD_QUALITIES[quality_name]["suspension"] = 5 if "sus4" in quality_name else 2 if quality_name == "sus2" else None
+    CHORD_QUALITIES[quality_name]["optional_fifth"] = "sus4" in quality_name and 10 in intervals
+
+# PyChord has the requested dominant formulas, but not minor-major ninth.
+CHORD_QUALITIES["mmaj9"] = {"intervals": [0, 3, 7, 11, 14], "third": 3,
+    "fifth": 7, "complexity": 0.34, "suspension": None, "optional_fifth": False}
+
 MAJOR_SCALE_INTERVALS = {0, 2, 4, 5, 7, 9, 11}
 MINOR_SCALE_INTERVALS = {0, 2, 3, 5, 7, 8, 10}
-SECTION_PLAN = [
-    ("Intro", 4),
-    ("Verse", 8),
-    ("Chorus", 8),
-    ("Verse", 8),
-    ("Chorus", 8),
-    ("Bridge", 8),
-    ("Chorus", 8),
-    ("Outro", 4),
-]
-BACKEND_CACHE_VERSION = "2026-05-02-lyrics-reference-v1"
+BACKEND_CACHE_VERSION = "2026-10-13-beat-spectrum-v1"
+CHORD_TIMING_ALGORITHM_VERSION = "sub-bar-v25"
 STEM_NAMES = ["vocals", "drums", "bass", "other"]
 DEFAULT_ANALYSIS_OPTIONS = {
     "known_key": "",
     "min_bpm": 60,
     "max_bpm": 190,
+    "rhythm_engine": "onset",
     "beat_offset": 0.0,
+    "bar_phase": 0,
     "onset_frame": 2048,
     "onset_hop": 512,
     "chroma_low_hz": 65.0,
     "chroma_high_hz": 1800.0,
     "chord_alternatives": 6,
+    "chord_timing": "auto",
+    "chord_grid": "beat",
+    "chord_stability": "detailed",
+    "tail_reduction": 0.0,
+    "tail_half_life": 0.5,
+    "overtone_weighting": 0.5,
     "simplify_chords": True,
     "chord_source": "auto",
-    "demucs_model": "htdemucs",
+    "demucs_model": "htdemucs_6s",
+    "vocal_separator": "auto",
+    "dereverb": False,
     "require_stems": False,
     "use_cache": True,
+    "structure_enabled": False,
     "lyrics_enabled": False,
     "lyrics_source": "auto",
     "lyrics_model": "tiny",
@@ -162,6 +186,12 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if options["max_bpm"] <= options["min_bpm"]:
         options["max_bpm"] = min(300, options["min_bpm"] + 40)
     options["beat_offset"] = round(clamp_number(raw.get("beat_offset"), options["beat_offset"], -2.0, 2.0), 3)
+    analysis_start = round(clamp_number(raw.get("analysis_start"), 0, 0, 3600), 3)
+    if analysis_start:
+        # Leave old zero-start cache keys untouched.
+        options["analysis_start"] = analysis_start
+    options['bar_phase'] = int(clamp_number(raw.get('bar_phase'), 0, 0, 3))
+    options['rhythm_engine'] = raw['rhythm_engine'] if raw.get('rhythm_engine') in {'beat_this', 'beat_this_steady'} else 'onset'
     options["onset_frame"] = int(clamp_number(raw.get("onset_frame"), options["onset_frame"], 512, 8192))
     options["onset_hop"] = int(clamp_number(raw.get("onset_hop"), options["onset_hop"], 128, 4096))
     options["chroma_low_hz"] = round(clamp_number(raw.get("chroma_low_hz"), options["chroma_low_hz"], 20, 500), 2)
@@ -169,14 +199,34 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if options["chroma_high_hz"] <= options["chroma_low_hz"]:
         options["chroma_high_hz"] = options["chroma_low_hz"] + 500
     options["chord_alternatives"] = int(clamp_number(raw.get("chord_alternatives"), options["chord_alternatives"], 1, 12))
+    options["chord_timing"] = str(raw.get("chord_timing") or options["chord_timing"]).strip().lower().replace("-", "_")
+    if options["chord_timing"] not in {"auto", "fixed", "legacy"}:
+        options["chord_timing"] = "auto"
+    options["chord_grid"] = str(raw.get("chord_grid") or options["chord_grid"]).strip().lower().replace("-", "_")
+    if options["chord_grid"] not in {"half_bar", "beat", "half_beat"}:
+        options["chord_grid"] = "beat"
+    options["chord_timing_algorithm"] = CHORD_TIMING_ALGORITHM_VERSION
+    options['chord_stability'] = str(raw.get('chord_stability') or 'detailed').lower()
+    if options['chord_stability'] not in {'detailed', 'balanced', 'sustained'}:
+        options['chord_stability'] = 'detailed'
+    for name, default, minimum, maximum in [('tail_reduction', 0., 0., 1.), ('tail_half_life', .5, .1, 3.), ('overtone_weighting', .5, 0., 1.)]:
+        try:
+            value = float(raw.get(name, default))
+        except (TypeError, ValueError):
+            value = default
+        options[name] = round(max(minimum, min(maximum, value)), 3) if math.isfinite(value) else default
     options["simplify_chords"] = bool(raw.get("simplify_chords", options["simplify_chords"]))
     chord_source = str(raw.get("chord_source") or options["chord_source"]).strip().lower().replace("-", "_")
     if chord_source not in {"auto", "other", "accompaniment", "bass", "vocals", "drums", "full_mix"}:
         chord_source = "auto"
     options["chord_source"] = chord_source
-    options["demucs_model"] = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs"
+    options["demucs_model"] = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs_6s"
+    vocal_sep = str(raw.get("vocal_separator") or options["vocal_separator"]).strip().lower()
+    options["vocal_separator"] = vocal_sep if vocal_sep in {"auto", "roformer", "demucs"} else "auto"
+    options["dereverb"] = bool(raw.get("dereverb", options["dereverb"]))
     options["require_stems"] = bool(raw.get("require_stems", options["require_stems"]))
     options["use_cache"] = bool(raw.get("use_cache", options["use_cache"]))
+    options['structure_enabled'] = raw.get('structure_enabled') is True
     options["lyrics_enabled"] = bool(raw.get("lyrics_enabled", options["lyrics_enabled"]))
     lyrics_source = str(raw.get("lyrics_source") or options["lyrics_source"]).strip().lower().replace("-", "_")
     if lyrics_source not in {"auto", "full_mix", "vocals"}:
@@ -197,3 +247,61 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
 def options_cache_suffix(options: dict[str, Any]) -> str:
     payload = json.dumps(options, sort_keys=True).encode("utf8")
     return hashlib.sha256(payload).hexdigest()[:10]
+
+
+def is_cuda_oom(exc: BaseException) -> bool:
+    """Return True when an exception indicates a CUDA memory allocation failure."""
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        cuda_oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+        if isinstance(cuda_oom, type) and isinstance(exc, cuda_oom):
+            return True
+    if not isinstance(exc, (RuntimeError, MemoryError)):
+        return False
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "out of memory",
+            "cublas_status_alloc_failed",
+            "cuda error: out of memory",
+            "cudnn_status_alloc_failed",
+        )
+    )
+
+
+def clear_cuda_cache() -> None:
+    """Best-effort release of unused Python objects and PyTorch CUDA allocator blocks."""
+    try:
+        import gc
+        gc.collect()
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def resolve_torch_device(probe_mb: int = 64) -> str:
+    """Pick 'cuda' only when an actual allocation probe succeeds, otherwise 'cpu'."""
+    configured = os.environ.get("CHORDPILOT_TORCH_DEVICE", "").strip().lower()
+    if configured in {"cuda", "cpu"}:
+        return configured
+    try:
+        torch = __import__("torch")
+    except Exception:
+        return "cpu"
+    if not torch.cuda.is_available():
+        return "cpu"
+    if probe_mb > 0 and callable(getattr(torch, "empty", None)):
+        try:
+            elements = max(1, int(probe_mb) * 1024 * 1024 // 4)
+            buf = torch.empty((elements,), dtype=torch.float32, device="cuda")
+            del buf
+        except Exception as exc:
+            if is_cuda_oom(exc) or isinstance(exc, (RuntimeError, MemoryError)):
+                clear_cuda_cache()
+                log(f"torch: CUDA {probe_mb}MB probe failed ({exc}); falling back to CPU")
+                return "cpu"
+            raise
+    return "cuda"

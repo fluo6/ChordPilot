@@ -2,23 +2,25 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 
-function load(chart = null) {
+function load(chart = null, elements = {}) {
   const state = { chart, selectedIndex: -1, activeIndex: -1 };
   return loadScript("src/renderer/bars.js", [
-    "findActiveBarIndex", "chartRows", "barChordText", "highestConfidenceChordChoice",
+    "findActiveBarIndex", "chartRows", "barChordText", "highestConfidenceChordChoice", "displayChordSymbol",
     "barLyricText", "lyricEntries", "lyricSummaryText", "lyricReferenceLinesForBar",
     "barRepeatText", "irealChordParts", "barEndTime", "beatsPerBar", "beatTimes",
     "evidenceRangeText", "detectedNotesText", "normalizePitchName", "pitchIndex",
-    "chordToneSet", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar"
+    "chordToneSet", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar", "renderDetailChordSymbol"
   ], {
     state,
-    elements: {},
+    elements,
     document: { createElement: () => ({}) },
     hasChart: () => Boolean(state.chart?.bars?.length),
     secondsPerBar: () => 2,
     getChartDuration: () => Number(state.chart?.duration) || 0,
     formatSeconds: (value) => String(Math.round(Number(value) * 100) / 100),
     formatConfidence: (value) => `${Math.round(Number(value) * 100)}%`,
+    formatChordScore: (value) => value == null ? "-" : Number(value).toFixed(2),
+    confidenceClass: () => "confidence",
     PITCH_NAMES: ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"],
     ENHARMONIC_TO_PITCH: { DB: "C#", "D#": "Eb", GB: "F#", "G#": "Ab", "A#": "Bb" },
     WHITE_KEYS: ["C", "D", "E", "F", "G", "A", "B"],
@@ -38,6 +40,35 @@ const chart = {
   ]
 };
 
+test("stabilized chart labels retain the chosen contextual chord", () => {
+  const b = load({ analysis_engine: { options: { simplify_chords: false } } });
+  assert.equal(b.barChordText({ chord: 'Fmaj9', confidence: .6, alternatives: [{ chord: 'Dm11', score: .95 }], debug: { stability: 'sustained' } }), 'Fmaj9');
+});
+
+test("extended chord labels preserve the stored chord and full keyboard tones", () => {
+  const b = load();
+  assert.equal(b.displayChordSymbol("Abmaj9/C", true), "Abmaj7/C");
+  assert.equal(b.displayChordSymbol("Abmaj9/C", false), "Abmaj9/C");
+  assert.equal(b.displayChordSymbol("Cm11", true), "Cm7");
+  assert.equal(b.displayChordSymbol("Eb7#9", true), "Eb7#9");
+  assert.equal(b.displayChordSymbol("B9sus4", true), "B7sus4");
+  assert.deepEqual([...b.chordToneSet("B7sus4")], ["B", "E", "F#", "A"]);
+  assert.deepEqual([...b.chordToneSet("B9sus4")], ["B", "E", "F#", "A", "C#"]);
+  assert.deepEqual([...b.chordToneSet("B9(sus4)")], ["B", "E", "F#", "A", "C#"]);
+  assert.deepEqual([...b.chordToneSet("Db/Eb")], ["C#", "F", "Ab", "Eb"]);
+  assert.deepEqual([...b.chordToneSet("Eb7#9")], ["Eb", "G", "Bb", "C#", "F#"]);
+  assert.deepEqual([...b.chordToneSet("Eb7(#9)")], ["Eb", "G", "Bb", "C#", "F#"]);
+  assert.equal(b.displayChordSymbol("CM9", true), "Cmaj7");
+  assert.deepEqual([...b.chordToneSet("CM9")], ["C", "E", "G", "B", "D"]);
+  assert.deepEqual([...b.chordToneSet("CM13")], ["C", "E", "G", "B", "D", "A"]);
+  assert.deepEqual([...b.chordToneSet("Abmaj9/C")], ["Ab", "C", "Eb", "G", "Bb"]);
+  assert.deepEqual([...b.chordToneSet("Cm9")], ["C", "Eb", "G", "Bb", "D"]);
+  assert.deepEqual([...b.chordToneSet("Cadd9")], ["C", "E", "G", "D"]);
+  const bar = { chord: "Abmaj9" };
+  assert.equal(b.barChordText(bar), "Abmaj7");
+  assert.equal(bar.chord, "Abmaj9");
+});
+
 test("active bar lookup handles boundaries, tolerance, and empty charts", () => {
   const b = load(structuredClone(chart));
   assert.equal(b.findActiveBarIndex(-1), 0);
@@ -51,6 +82,11 @@ test("chart rows split on capacity and section changes", () => {
   const b = load(structuredClone(chart));
   assert.deepEqual(plain(b.chartRows(4)).map((row) => row.map((item) => item.index)), [[0, 1], [2, 3]]);
   assert.deepEqual(plain(b.chartRows(1)).map((row) => row.map((item) => item.index)), [[0], [1], [2], [3]]);
+});
+
+test('chart rows retain adjacent same-name section occurrences',()=>{
+  const c=structuredClone(chart);c.bars.forEach((bar,index)=>{bar.section='Verse';bar.section_id=index<2?'v1':'v2';});
+  assert.deepEqual(plain(load(c).chartRows(4)).map(row=>row.map(item=>item.index)),[[0,1],[2,3]]);
 });
 
 test("highest confidence chord chooses alternatives and falls back cleanly", () => {
@@ -85,6 +121,7 @@ test("repeat and iReal chord parsing cover common qualities", () => {
   assert.equal(b.barRepeatText({ repeat_start: true, repeat_end: 2 }), "repeat start / 2x");
   assert.equal(b.barRepeatText({}), "");
   assert.deepEqual(plain(b.irealChordParts("Cmaj7/G")), { root: "C", quality: "", extension: "^7", bass: "G" });
+  assert.deepEqual(plain(b.irealChordParts("C6/9/E")), { root: "C", quality: "", extension: "6/9", bass: "E" });
   assert.deepEqual(plain(b.irealChordParts("Fmin9")), { root: "F", quality: "-", extension: "9", bass: "" });
   assert.deepEqual(plain(b.irealChordParts("Bdim7")), { root: "B", quality: "o", extension: "7", bass: "" });
   assert.deepEqual(plain(b.irealChordParts("Caug")), { root: "C", quality: "+", extension: "", bass: "" });
@@ -126,4 +163,25 @@ test("suggestion items preserve current-first order and deduplicate chords", () 
   const b = load();
   const items = b.suggestionItemsForBar({ chord: "C", confidence: 0.4, alternatives: [{ chord: "Am", score: 0.8 }, { chord: "C", score: 0.9 }, { chord: "F", confidence: 0.6 }] });
   assert.deepEqual(plain(items).map((item) => [item.chord, item.score]), [["C", 0.4], ["Am", 0.8], ["F", null]]);
+});
+
+test("manual analysis pre-roll is not presented as the first active bar", () => {
+  const b=load({duration:16,bars:[{start:11.23,chord:"A"},{start:13.16,chord:"E"}],
+    analysis_engine:{options:{analysis_start:11}}});
+  assert.equal(b.findActiveBarIndex(0),-1);
+  assert.equal(b.findActiveBarIndex(10.995),-1);
+  assert.equal(b.findActiveBarIndex(11.2),-1);
+  assert.equal(b.findActiveBarIndex(11.23),0);
+  assert.equal(b.findActiveBarIndex(13.16),1);
+});
+
+test("chord inspector labels the ranking score and omits it when no analysis score exists", () => {
+  const badge = {setAttribute(name, value) { this[name] = value; }};
+  const b = load(null, {detailChordDisplay:{replaceChildren() {}}, detailChordConfidence:badge});
+  b.renderDetailChordSymbol("Gdim7", .82);
+  assert.equal(badge.textContent, "Score 0.82");
+  assert.match(badge.title, /not a.*probability/i);
+  assert.equal(badge.hidden, false);
+  b.renderDetailChordSymbol("Gdim7", null);
+  assert.equal(badge.hidden, true);
 });

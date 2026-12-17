@@ -1,5 +1,9 @@
 function startProjectWithAudio(audio, statusText = "Audio loaded") {
+  if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
+  state.sessionPath = null;
+  if (typeof resetStudyState === "function") resetStudyState();
   state.audio = audio;
+  if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
   state.chart = null;
   state.audioPreview = null;
   state.audioPreviewBusy = false;
@@ -45,21 +49,27 @@ async function startFromYoutubeLink(event) {
     return;
   }
 
-  const finishLoading = beginLoading("Downloading YouTube audio...");
+  const finishLoading = beginLoading("Preparing YouTube download...");
   elements.youtubeStartBtn.disabled = true;
-  elements.youtubeSourceHint.textContent = "Downloading and converting audio...";
+  elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
   setStatus("Downloading YouTube audio...");
   clearLog();
 
   try {
     const audio = await window.chordPilot.downloadYoutubeAudio(url);
+    if (!audio) {
+      elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
+      setStatus("YouTube setup cancelled");
+      return;
+    }
     startProjectWithAudio(audio, "YouTube audio loaded");
     elements.youtubeUrlInput.value = "";
     elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   } catch (error) {
     elements.youtubeSourceHint.textContent = "Download failed.";
-    setStatus(error.message);
-    showErrorDialog("YouTube Download Error", error.message);
+    const message = String(error.message || "YouTube download failed.").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+    setStatus(message);
+    showErrorDialog("YouTube Download Error", message);
   } finally {
     elements.youtubeStartBtn.disabled = false;
     finishLoading();
@@ -288,7 +298,7 @@ async function lookupSourceMetadata() {
 }
 
 async function analyzeAudio(settings = {}) {
-  if (!state.audio) {
+  if (!state.audio || state.drumBusy || state.melodyBusy) {
     return;
   }
 
@@ -298,32 +308,32 @@ async function analyzeAudio(settings = {}) {
   }
 
   const mode = elements.analysisModeInput.value;
-  if (mode === "high-quality" && window.chordPilot?.isWebRuntime) {
-    const proceed = window.confirm(
-      "High Quality Stems uses heavy AI processing.\n\nIn the web runtime, this currently runs on the server CPU and may take several minutes depending on the hardware.\n\nAre you sure you want to proceed?"
-    );
-    if (!proceed) {
-      return;
-    }
-  }
+  const previousChart = state.chart, sourceAudio = state.audio;
 
   setStatus("Analyzing...");
   clearLog();
   openEditorPanel("log");
   appendLog(`app: analyzing ${state.audio.name} (${mode})`);
-  addJob(`Analyzing ${state.audio.name} (${mode})`, "running");
+  const job = addJob(`Analyzing ${state.audio.name} (${mode})`, "running");
   setAnalysisActive(true, `Analyzing ${state.audio.name}...`);
 
   try {
     const options = collectAnalysisOptions();
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
-    state.chart = await window.chordPilot.analyze(state.audio.path, mode, options);
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
+    if (state.audio !== sourceAudio || state.chart !== previousChart) return;
+    preserveDrumAnalysis(result, previousChart);
+    preserveMelodyAnalysis(result, previousChart);
+    if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,sourceAudio.path);SongStructure.preserve(result,previousChart);}
+    state.chart = result;
     ensureChartKeyState(state.chart);
     ensureChartTempoState(state.chart);
     state.audioPreview = null;
     state.selectedIndex = state.chart.bars.length ? 0 : -1;
+    state.selectedChordEventIndex = 0;
     state.activeIndex = state.selectedIndex;
+    state.activeChordEventIndex = 0;
     renderMeta();
     renderBars();
     renderStems(state.chart.stems);
@@ -338,12 +348,13 @@ async function analyzeAudio(settings = {}) {
       showErrorDialog("Lyrics Unavailable", state.chart.lyrics.error, "Chord and stem analysis completed, but lyric transcription could not finish.");
     }
     appendLog(`result: ${state.chart.bars.length} bars, key ${chartKeyText(state.chart)}, tempo ${state.chart.tempo}`);
-    addJob(`Analysis ready: ${state.chart.bars.length} bars`, "done");
+    finishJob(job, `Analysis ready: ${state.chart.bars.length} bars`);
     renderHome();
+    openEditorPanel("arrange");
     setStatus(`Draft ready: ${state.chart.bars.length} bars - ${engine}`);
   } catch (error) {
     appendLog(`error: ${error.message}`);
-    addJob(`Analysis failed: ${error.message}`, "error");
+    finishJob(job, `Analysis failed: ${error.message}`, "error");
     setStatus(error.message);
     showErrorDialog("Analysis Error", error.message);
   } finally {
@@ -351,13 +362,26 @@ async function analyzeAudio(settings = {}) {
   }
 }
 
+function preserveDrumAnalysis(chart, previousChart) {
+  if (!previousChart?.drums?.ok) return;
+  const stemIdentity = value => {
+    const stem = value?.stems?.stems?.find(item => item.name === 'drums');
+    return stem?.id || stem?.path;
+  };
+  const before = stemIdentity(previousChart), after = stemIdentity(chart);
+  chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !before || before !== after)};
+}
+
 function applyAnalyzedChart(chart, options = {}) {
+  if(typeof SongStructure!=='undefined'){SongStructure.ensure(chart);SongStructure.bindSource(chart,state.audio?.path);}
   state.chart = chart;
   ensureChartKeyState(state.chart);
   ensureChartTempoState(state.chart);
   if (options.resetSelection !== false) {
     state.selectedIndex = state.chart.bars.length ? 0 : -1;
+    state.selectedChordEventIndex = 0;
     state.activeIndex = state.selectedIndex;
+    state.activeChordEventIndex = 0;
   } else {
     state.selectedIndex = Math.max(-1, Math.min(state.selectedIndex, state.chart.bars.length - 1));
     state.activeIndex = Math.max(-1, Math.min(state.activeIndex, state.chart.bars.length - 1));
@@ -371,17 +395,22 @@ function applyAnalyzedChart(chart, options = {}) {
 
 async function runAnalysisWithOptions(options, loadingText, jobText) {
   const mode = elements.analysisModeInput.value;
+  const sourceAudio = state.audio, sourceChart = state.chart;
   openEditorPanel("log");
   appendLog(`app: ${jobText} (${mode})`);
-  addJob(jobText, "running");
+  const job = addJob(jobText, "running");
   setAnalysisActive(true, loadingText || jobText || "Analyzing...");
   try {
-    const result = await window.chordPilot.analyze(state.audio.path, mode, options);
-    addJob(`${jobText} ready`, "done");
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
+    if (state.audio !== sourceAudio || state.chart !== sourceChart) {
+      finishJob(job, `${jobText} finished for the previous session`);
+      return null;
+    }
+    finishJob(job, `${jobText} ready`);
     return result;
   } catch (error) {
     appendLog(`error: ${error.message}`);
-    addJob(`${jobText} failed: ${error.message}`, "error");
+    finishJob(job, `${jobText} failed: ${error.message}`, "error");
     setStatus(error.message);
     showErrorDialog(`${jobText} Error`, error.message);
     return null;
@@ -437,6 +466,7 @@ function applyLyricsReferenceToCurrentChart(lyricsResult) {
 }
 
 async function reanalyzeSection(section) {
+  if (state.drumBusy || state.melodyBusy) return;
   if (!state.audio?.path) {
     setStatus("Open a session with audio before reanalysis");
     return;
@@ -482,7 +512,10 @@ async function reanalyzeSection(section) {
     }
     result.title = previousChart?.title || result.title;
     result.lyrics = previousChart?.lyrics;
+    preserveDrumAnalysis(result, previousChart);
+    preserveMelodyAnalysis(result, previousChart);
     copyExistingLyricsToBars(result.bars, previousChart?.bars || []);
+    if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,state.audio?.path);SongStructure.preserve(result,previousChart,true);}
     applyAnalyzedChart(result, { resetSelection: false });
     setStatus(`Chords refreshed: ${result.bars.length} bars`);
   }
@@ -493,7 +526,7 @@ function addBar() {
   const selected = getSelectedBar();
   const bar = selected ? cloneBar(selected) : {
     number: state.chart.bars.length + 1,
-    section: "Verse",
+    section: "Unlabelled",
     chord: "C",
     repeat_start: false,
     repeat_end: 0,
@@ -501,10 +534,20 @@ function addBar() {
     lyrics: "",
     notes: ""
   };
-  bar.start = selected ? selected.start + secondsPerBar() : 0;
+  const end = selected ? barEndTime(state.selectedIndex) || (selected.start + secondsPerBar()) : 0;
+  const middle = selected ? (Number(selected.start) + end) / 2 : 0;
+  if (selected) {
+    if (Array.isArray(selected.chord_events)) {
+      selected.chord_events = splitEventsAtBoundary(selected.chord_events, middle)[0];
+      bar.chord_events = retimeChordEvents(bar.chord_events, middle, end);
+    }
+    bar.start = middle;
+  } else bar.start = 0;
   state.chart.bars.splice(state.selectedIndex + 1 || state.chart.bars.length, 0, bar);
   state.selectedIndex = Math.max(0, state.selectedIndex + 1);
   state.activeIndex = state.selectedIndex;
+  if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
+  if (Array.isArray(bar.chord_events)) syncBarChordSummary(bar);
   renumberBars();
   renderBars();
 }
@@ -515,10 +558,18 @@ function duplicateBar() {
     return;
   }
   const next = cloneBar(selected);
-  next.start = selected.start + secondsPerBar();
+  const end = barEndTime(state.selectedIndex) || (selected.start + secondsPerBar());
+  const middle = (Number(selected.start) + end) / 2;
+  if (Array.isArray(selected.chord_events)) {
+    selected.chord_events = splitEventsAtBoundary(selected.chord_events, middle)[0];
+    next.chord_events = retimeChordEvents(next.chord_events, middle, end);
+  }
+  next.start = middle;
   state.chart.bars.splice(state.selectedIndex + 1, 0, next);
   state.selectedIndex += 1;
   state.activeIndex = state.selectedIndex;
+  if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
+  if (Array.isArray(next.chord_events)) syncBarChordSummary(next);
   renumberBars();
   renderBars();
 }
@@ -529,11 +580,24 @@ function splitBar() {
     return;
   }
   const secondHalf = cloneBar(selected);
+  const splitTime = (Number(selected.start) + barEndTime(state.selectedIndex)) / 2;
+  if (Array.isArray(selected.chord_events)) {
+    const [leftEvents, rightEvents] = splitEventsAtBoundary(selected.chord_events, splitTime);
+    selected.chord_events = leftEvents;
+    secondHalf.chord_events = rightEvents;
+    secondHalf.lyrics = "";
+    secondHalf.start = splitTime;
+  } else {
   selected.chord = `${selected.chord} /`;
   secondHalf.chord = `/ ${secondHalf.chord}`;
   secondHalf.lyrics = "";
   secondHalf.start = selected.start + secondsPerBar() / 2;
+  }
   state.chart.bars.splice(state.selectedIndex + 1, 0, secondHalf);
+  if (Array.isArray(selected.chord_events)) {
+    syncBarChordSummary(selected);
+    syncBarChordSummary(secondHalf);
+  }
   state.activeIndex = state.selectedIndex;
   renumberBars();
   renderBars();
@@ -545,12 +609,42 @@ function mergeBar() {
   }
   const current = state.chart.bars[state.selectedIndex];
   const next = state.chart.bars[state.selectedIndex + 1];
-  current.chord = `${current.chord} ${next.chord}`.trim();
+  if (Array.isArray(current.chord_events) || Array.isArray(next.chord_events)) {
+    current.chord_events = [...barChordEvents(current, Number(next.start)), ...barChordEvents(next, barEndTime(state.selectedIndex + 1))];
+    syncBarChordSummary(current);
+  } else current.chord = `${current.chord} ${next.chord}`.trim();
   current.lyrics = [current.lyrics, next.lyrics].filter(Boolean).join(" / ");
   current.notes = [current.notes, next.notes].filter(Boolean).join(" / ");
+  current.repeat_start = Boolean(current.repeat_start || next.repeat_start);
+  current.repeat_end = Number(next.repeat_end) || Number(current.repeat_end) || 0;
   state.chart.bars.splice(state.selectedIndex + 1, 1);
+  if (Array.isArray(current.chord_events)) syncBarChordSummary(current);
   state.activeIndex = state.selectedIndex;
   renumberBars();
+  renderBars();
+}
+
+function splitSelectedChordEvent() {
+  const bar = getSelectedBar();
+  if (!bar) return;
+  const events = barChordEvents(bar, barEndTime(state.selectedIndex));
+  const index = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, events.length - 1));
+  const event = events[index];
+  bar.chord_events = splitChordEvent(events, index, (event.start + event.end) / 2);
+  state.selectedChordEventIndex = index;
+  syncBarChordSummary(bar);
+  renderBars();
+}
+
+function mergeSelectedChordEvents() {
+  const bar = getSelectedBar();
+  if (!bar) return;
+  const events = barChordEvents(bar, barEndTime(state.selectedIndex));
+  const index = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, events.length - 2));
+  if (events.length < 2) return;
+  bar.chord_events = mergeChordEvents(events, index);
+  state.selectedChordEventIndex = index;
+  syncBarChordSummary(bar);
   renderBars();
 }
 
@@ -558,11 +652,83 @@ function deleteBar() {
   if (!hasChart() || state.selectedIndex < 0) {
     return;
   }
-  state.chart.bars.splice(state.selectedIndex, 1);
+  const deletedIndex = state.selectedIndex;
+  const previous = state.chart.bars[deletedIndex - 1];
+  const next = state.chart.bars[deletedIndex + 1];
+  state.chart.bars.splice(deletedIndex, 1);
+  if (previous && Array.isArray(previous.chord_events) && previous.chord_events.length) {
+    const nextBoundary = next ? Number(next.start) : Number(state.chart.duration);
+    const last = previous.chord_events[previous.chord_events.length - 1];
+    if (Number.isFinite(nextBoundary) && nextBoundary > last.start) {
+      last.end = nextBoundary;
+      last.evidence_stale = true;
+      syncBarChordSummary(previous);
+    }
+  }
   state.selectedIndex = Math.min(state.selectedIndex, state.chart.bars.length - 1);
   state.activeIndex = state.selectedIndex;
   renumberBars();
   renderBars();
+}
+
+function midiExportData(chart, track = 'all') {
+  // Large saved charts can contain model arrays and local paths. Send only
+  // the chart clock and note tracks needed for this export.
+  const events = (source, fields) => (Array.isArray(source) ? source : [])
+    .filter(event => event && typeof event === 'object')
+    .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
+  const allEdits = track === 'all-reviewed';
+  const bassEdits = allEdits || track === 'bass-reviewed';
+  const drumEdits = allEdits || track === 'drums-reviewed';
+  const melodyEdits = allEdits || track === 'melody-reviewed';
+  const barEnd = index => chart.bars[index + 1]?.start ?? chart.duration;
+  if ((drumEdits && chart.drums?.stale) || (!chart.drums?.ok && (track === 'drums-reviewed' ||
+      (allEdits && chart.bars.some(bar => Array.isArray(bar.transcription_review?.drums?.events)))))) {
+    throw Error('Reanalyse Drums before exporting with edits.');
+  }
+  if ((melodyEdits && chart.melody?.stale) || (!chart.melody?.ok && (track === 'melody-reviewed' ||
+      (allEdits && chart.bars.some(bar => Array.isArray(bar.transcription_review?.melody?.events)))))) {
+    throw Error('Reanalyse Vocal Melody before exporting with edits.');
+  }
+  for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits], ['melody', melodyEdits]]) {
+    if (!enabled) continue;
+    const stale = chart.bars.some((bar, index) => {
+      const edit = bar.transcription_review?.[kind];
+      return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), kind);
+    });
+    if (stale) throw Error(`Review or reset stale ${kind === 'drums' ? 'drum' : kind} edits before exporting. The detected track is still available.`);
+  }
+  const drumEvents = drumEdits && chart.drums?.ok ? reviewedDrumTrack(chart) : chart.drums?.events;
+  const melodyEvents = melodyEdits && chart.melody?.ok ? reviewedMelodyTrack(chart) : chart.melody?.events;
+  const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : melodyEdits ? 'melody' : track;
+  const wants = name => selection === 'all' || selection === name;
+  const suffix = allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '';
+  return {
+    title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    midi_track: selection, beat_times: chart.beat_times || [],
+    bars: chart.bars.map((bar, index) => {
+      const end = barEnd(index);
+      const bass = bassEdits && Array.isArray(bar.transcription_review?.bass?.events)
+        ? effectiveTranscriptionEvents(chart, bar, end, 'bass').map((note, _, edited) => {
+          if (note.end !== end || (note.attack_start ?? note.start) !== note.start) return note;
+          const next = chart.bars[index + 1]?.bass_events || [];
+          const matches = (bar.bass_events || []).filter(source => source?.midi === note.midi &&
+            source.end === end && Number.isFinite(source.attack_start) &&
+            next.some(tail => tail?.midi === note.midi && tail.start === end && tail.attack_start === source.attack_start));
+          if (matches.length !== 1) return note;
+          const overlapStart = Math.max(bar.start, matches[0].start);
+          if (edited.some(other => other !== note && other.midi === note.midi &&
+              other.start < end && other.end > overlapStart)) return note;
+          return {...note, attack_start: matches[0].attack_start};
+        }) : bar.bass_events;
+      return {
+        start: bar.start, time_signature: bar.time_signature,
+        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']) : []
+      };
+    }),
+    drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
+    melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(melodyEvents,['start','end','midi']) : []}
+  };
 }
 
 async function exportChart(format) {
@@ -573,12 +739,17 @@ async function exportChart(format) {
   const finishLoading = beginLoading(`Exporting ${format.toUpperCase()}...`);
   setStatus(`Exporting ${format.toUpperCase()}...`);
   try {
-    const result = await window.chordPilot.exportChart(state.chart, format);
+    if (format === 'pdf') {
+      await prepareChartPrint();
+      if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
+    }
+    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, document.getElementById('midiExportTrack')?.value) : state.chart, format);
     setStatus(result ? `Exported ${format.toUpperCase()}` : "Export cancelled");
   } catch (error) {
     setStatus(error.message);
     showErrorDialog("Export Error", error.message);
   } finally {
+    if(format==='pdf'&&typeof setCompactChartPrinting==='function')setCompactChartPrinting(false);
     finishLoading();
   }
 }
@@ -604,34 +775,52 @@ async function exportAudioTrack(source) {
 
 function buildSessionPayload() {
   syncMetaToState();
+  if(typeof SongStructure!=='undefined')SongStructure.bindSource(state.chart,state.audio?.path);
   return {
     app: "ChordPilot",
     version: 1,
     saved_at: new Date().toISOString(),
     audio: state.audio,
     chart: state.chart,
+    studies: studyCopy(state.studies || []),
     analysis: {
       mode: elements.analysisModeInput.value,
       options: collectAnalysisOptions()
     },
     ui: {
       selectedIndex: state.selectedIndex,
+      selectedChordEventIndex: state.selectedChordEventIndex,
       activeIndex: state.activeIndex,
       editorPanel: state.editorPanel,
       masterVolume: state.masterVolume,
       playbackRate: state.playbackRate,
       metronomeEnabled: state.metronomeEnabled,
+      metronomeRate: state.metronomeRate,
       metronomeVolume: state.metronomeVolume,
       tuningReferenceHz: state.tuningReferenceHz,
       timelineZoom: state.timelineZoom,
+      waveformView: state.waveformView,
       followTimeCursor: state.followTimeCursor !== false,
+      barsPerLine: chartBarsPerLine(),
+      chartRenderer: state.chartRenderer,
+      spreadsheetChart: spreadsheetChartSettings(state.spreadsheetChart),
+      chartAutoFollow: Boolean(state.chartAutoFollow),
       detailPaneWidth: state.detailPaneWidth,
+      notationUseKeySignature: state.notationUseKeySignature !== false,
+      bassStrings: typeof BassTuning==='undefined' ? (state.bassStrings === 5 ? 5 : 4) : BassTuning.normalizeStringCount(state.bassStrings),
+      bassNotationMode: ['tab','notation'].includes(state.bassNotationMode) ? state.bassNotationMode : 'both',
+      melodyNotation: melodyNotationSettings(state.melodyNotation),
+      detailSectionLayout: state.detailSectionLayout,
       currentTime: elements.audioPlayer.currentTime || 0
     }
   };
 }
 
-async function saveSession() {
+async function saveSession(options = {}) {
+  if (typeof saveCurrentStudy === "function" && (state.study?.pendingRuns?.length || (state.study?.openStudyId && state.study?.dirty)) && !saveCurrentStudy({ silent: true })) {
+    setStudyMessage("Complete the current study's range and sources before saving this session."); return;
+  }
+  const studySaveSnapshot = typeof studySaveToken === "function" ? studySaveToken() : "";
   const session = buildSessionPayload();
   if (!session.audio && !session.chart) {
     setStatus("Nothing to save");
@@ -639,9 +828,16 @@ async function saveSession() {
   }
 
   const finishLoading = beginLoading("Saving session...");
+  const projectAudio = state.audio;
+  const projectChart = state.chart;
   try {
-    const result = await window.chordPilot.saveSession(session);
+    const result = await window.chordPilot.saveSession(session, { path: state.sessionPath, saveAs: Boolean(options.saveAs) });
     if (result?.path) {
+      if (state.audio === projectAudio && state.chart === projectChart) state.sessionPath = result.path;
+      if (typeof studySaveToken === "function" && studySaveToken() === studySaveSnapshot) {
+        state.study.dirty = false;
+        renderStudy();
+      }
       rememberSession(result.path, session);
       addJob(`Session saved: ${session.chart?.title || session.audio?.name || "Untitled"}`, "done");
     }
@@ -655,24 +851,48 @@ async function saveSession() {
 }
 
 function restoreSessionPayload(session) {
+  if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
+  if (typeof resetStudyState === "function") resetStudyState();
+  state.studies = normalizeStudies(session.studies);
   state.audio = session.audio || null;
   state.chart = session.chart || null;
+  if(typeof SongStructure!=='undefined'){SongStructure.ensure(state.chart);SongStructure.bindSource(state.chart,state.audio?.path);}
   state.audioPreview = null;
   state.audioPreviewBusy = false;
   ensureChartKeyState(state.chart);
   ensureChartTempoState(state.chart);
   state.selectedIndex = Number.isInteger(session.ui?.selectedIndex) ? session.ui.selectedIndex : (hasChart() ? 0 : -1);
+  state.selectedChordEventIndex = Number.isInteger(session.ui?.selectedChordEventIndex) ? session.ui.selectedChordEventIndex : 0;
   state.activeIndex = Number.isInteger(session.ui?.activeIndex) ? session.ui.activeIndex : state.selectedIndex;
   state.masterVolume = Number.isFinite(Number(session.ui?.masterVolume)) ? Number(session.ui.masterVolume) : state.masterVolume;
   state.playbackRate = Number.isFinite(Number(session.ui?.playbackRate)) ? Number(session.ui.playbackRate) : 1;
   state.metronomeEnabled = Boolean(session.ui?.metronomeEnabled);
+  state.metronomeRate = session.ui?.metronomeRate === "bar" ? "bar" : "beat";
   state.metronomeVolume = Number.isFinite(Number(session.ui?.metronomeVolume)) ? Number(session.ui.metronomeVolume) : state.metronomeVolume;
   state.tuningReferenceHz = Number.isFinite(Number(session.ui?.tuningReferenceHz)) ? Number(session.ui.tuningReferenceHz) : 440;
   state.timelineZoom = Number(session.ui?.timelineZoom) || 1;
+  if (typeof normalizeWaveformView === 'function') state.waveformView = normalizeWaveformView(session.ui?.waveformView);
   state.followTimeCursor = session.ui?.followTimeCursor !== false;
+  state.barsPerLine = Number(session.ui?.barsPerLine) === 2 ? 2 : 4;
+  if(['ireal','table','spreadsheet','grid','bass','drums','melody','numbered','chordpro'].includes(session.ui?.chartRenderer)) {
+    state.chartRenderer=session.ui.chartRenderer;
+    if(elements.chartRendererInput)elements.chartRendererInput.value=state.chartRenderer;
+  }
+  state.chartAutoFollow = Boolean(session.ui?.chartAutoFollow);
+  if (elements.barsPerLineInput) elements.barsPerLineInput.value = String(state.barsPerLine);
+  if (elements.chartAutoFollowInput) elements.chartAutoFollowInput.checked = state.chartAutoFollow;
   state.detailPaneWidth = Number(session.ui?.detailPaneWidth) || state.detailPaneWidth;
+  state.notationUseKeySignature = session.ui?.notationUseKeySignature !== false;
+  state.bassStrings = typeof BassTuning==='undefined' ? (session.ui?.bassStrings === 5 ? 5 : 4) : BassTuning.normalizeStringCount(session.ui?.bassStrings);
+  state.bassNotationMode = ['tab','notation'].includes(session.ui?.bassNotationMode) ? session.ui.bassNotationMode : 'both';
+  state.melodyNotation=melodyNotationSettings(session.ui?.melodyNotation);
+  state.spreadsheetChart=spreadsheetChartSettings(session.ui?.spreadsheetChart);
+  if (typeof normalizeDetailSectionLayout === 'function') {
+    state.detailSectionLayout = normalizeDetailSectionLayout(session.ui?.detailSectionLayout);
+    applyDetailSectionLayout();
+  }
   elements.analysisModeInput.value = session.analysis?.mode || state.chart?.analysis_engine?.mode || "fast";
-  applyAnalysisOptions(session.analysis?.options || state.chart?.analysis_engine?.options || {});
+  applyAnalysisOptions(session.analysis?.options || state.chart?.analysis_engine?.options || {}, { legacyDefaults: true });
 
   clearStems();
   if (state.audio?.url && state.audio.exists !== false) {
@@ -701,8 +921,8 @@ function restoreSessionPayload(session) {
   }
   updateRowState({ scroll: true });
   updatePlayhead();
-  const restoredPanel = session.ui?.editorPanel === "log" ? (hasChart() ? "arrange" : "analysis") : (session.ui?.editorPanel || "arrange");
-  openEditorPanel(restoredPanel);
+  // Opening a song starts at Timeline, regardless of its last saved workspace.
+  openEditorPanel("analysis");
   renderHome();
 }
 
@@ -715,6 +935,7 @@ async function openSession() {
       return;
     }
     restoreSessionPayload(result.session);
+    state.sessionPath = result.path;
     rememberSession(result.path, result.session);
     addJob(`Session opened: ${result.session.chart?.title || result.session.audio?.name || "Untitled"}`, "done");
     const missing = result.session.audio?.exists === false ? " - audio file missing" : "";
@@ -735,6 +956,7 @@ async function openSessionPath(sessionPath) {
       return;
     }
     restoreSessionPayload(result.session);
+    state.sessionPath = result.path;
     rememberSession(result.path, result.session);
     addJob(`Session opened: ${result.session.chart?.title || result.session.audio?.name || "Untitled"}`, "done");
     const missing = result.session.audio?.exists === false ? " - audio file missing" : "";

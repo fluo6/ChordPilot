@@ -1,5 +1,11 @@
 let stemPlaybackRequest = 0;
 
+function stemLaneLabel(name, hasIsolatedAccompaniment = false) {
+  if (name === "other_residual") return "Remaining accompaniment";
+  if (name === "other" && hasIsolatedAccompaniment) return "Other (combined)";
+  return name;
+}
+
 function clearStems() {
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
@@ -10,6 +16,7 @@ function clearStems() {
   state.soloStem = null;
   state.useStemMixPlayback = false;
   elements.audioPlayer.muted = false;
+  renderTableStemMixer();
 }
 
 function enableStemMixPlayback() {
@@ -43,7 +50,7 @@ function hasCompletePreviewStems(stems, previewStems = previewStemByName()) {
   }
   return stems.every((stem) => {
     const preview = previewStems.get(stem.name);
-    return preview?.url && preview?.path;
+    return preview?.url && (preview?.path || window.chordPilot?.isWebRuntime);
   });
 }
 
@@ -65,7 +72,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     const stem = previewStem ? { ...sourceStem, ...previewStem } : sourceStem;
     const previous = previousMix.players.get(stem.name);
     const audio = new Audio(stem.url);
-    audio.preload = "metadata";
+    audio.preload = "auto";
     const player = {
       stem,
       audio,
@@ -76,10 +83,66 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     };
     state.stemPlayers.push(player);
   });
+  const extraStems = Array.isArray(stemsResult.extra_stems) ? stemsResult.extra_stems : [];
+  extraStems.forEach((sourceStem) => {
+    if (!sourceStem?.url) return;
+    const previous = previousMix.players.get(sourceStem.name);
+    const audio = new Audio(sourceStem.url);
+    audio.preload = "auto";
+    state.stemPlayers.push({
+      stem: sourceStem,
+      audio,
+      isExtra: true,
+      soloBtn: null,
+      muteBtn: null,
+      muted: previous ? previous.muted : true,
+      volume: Number.isFinite(Number(previous?.volume)) ? Number(previous.volume) : 0.8
+    });
+  });
   if (previousMix.soloStem && state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)) {
     state.soloStem = previousMix.soloStem;
   }
+  renderTableStemMixer();
   return state.stemPlayers.length > 0;
+}
+
+function createStemVolumeInput(player, output = null) {
+  const input = document.createElement("input");
+  input.className = "lane-volume";
+  input.type = "range";
+  input.min = "0";
+  input.max = "1";
+  input.step = "0.01";
+  input.value = String(player.volume);
+  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra))} volume`;
+  input.setAttribute("aria-label", input.title);
+  input.setAttribute("aria-valuetext", `${Math.round(player.volume * 100)}%`);
+  if (output) output.textContent = `${Math.round(player.volume * 100)}%`;
+  // Rebuilt timeline lanes must not retain detached sliders.
+  player.volumeControls = (player.volumeControls || []).filter(control => control.input.isConnected);
+  player.volumeControls.push({ input, output });
+  input.addEventListener("input", () => setStemVolume(player, input.value));
+  return input;
+}
+
+function renderTableStemMixer() {
+  const mixer = elements.tableStemMixer;
+  if (!mixer) return;
+  mixer.replaceChildren();
+  mixer.hidden = !state.stemPlayers.length;
+  if (mixer.hidden) return;
+  const title = document.createElement("strong");
+  title.textContent = "Stem volumes";
+  mixer.append(title);
+  state.stemPlayers.forEach(player => {
+    const label = document.createElement("label");
+    label.className = "table-stem-volume";
+    const name = document.createElement("span");
+    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra));
+    const output = document.createElement("output");
+    label.append(name, createStemVolumeInput(player, output), output);
+    mixer.append(label);
+  });
 }
 
 function ensureStemPlayersForTimeline(stemsResult) {
@@ -120,6 +183,12 @@ function setStemVolume(player, value) {
   }
   const volume = Number(value);
   player.volume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
+  player.volumeControls = (player.volumeControls || []).filter(control => control.input.isConnected);
+  player.volumeControls.forEach(({ input, output }) => {
+    input.value = String(player.volume);
+    input.setAttribute("aria-valuetext", `${Math.round(player.volume * 100)}%`);
+    if (output) output.textContent = `${Math.round(player.volume * 100)}%`;
+  });
   enableStemMixPlayback();
   applyMasterVolume();
   if (!elements.audioPlayer.paused) {
@@ -127,7 +196,14 @@ function setStemVolume(player, value) {
   }
 }
 
+function isStemAudible(player) {
+  const solo = state.soloStem;
+  if (player.isExtra && solo === player.stem.name) return true;
+  return (!solo || player.stem.name === solo) && !player.muted;
+}
+
 function applyStemMix() {
+
   const request = ++stemPlaybackRequest;
   const solo = state.soloStem;
   const hasStems = state.stemPlayers.length > 0;
@@ -143,9 +219,8 @@ function applyStemMix() {
 
   const audiblePlayers = [];
   state.stemPlayers.forEach((player) => {
-    const selected = !solo || player.stem.name === solo;
-    const audible = selected && !player.muted;
-    player.audio.muted = player.muted || !selected;
+    const audible = isStemAudible(player);
+    player.audio.muted = !audible;
     player.soloBtn?.classList.toggle("active-control", player.stem.name === solo);
     player.muteBtn?.classList.toggle("active-control", player.muted);
 
@@ -166,12 +241,10 @@ function applyStemMix() {
     return Promise.resolve(false);
   }
 
-  // Keep the source audible until at least one stem has actually started.
-  // Once a stem control is used, switch to the stem mix immediately so changes are audible.
-  const forceStemMix = Boolean(state.useStemMixPlayback);
-  elements.audioPlayer.muted = forceStemMix;
+  // Keep the source muted while stem mix is starting to prevent double playback / phasing.
+  elements.audioPlayer.muted = true;
   return Promise.all(audiblePlayers.map(async (player) => {
-    syncStemTime(player);
+    syncStemTime(player, { isSeek: true });
     try {
       await player.audio.play();
       return true;
@@ -185,24 +258,70 @@ function applyStemMix() {
     const stemStarted = results.some(Boolean);
     elements.audioPlayer.muted = stemStarted;
     return stemStarted;
+  }).catch(() => {
+    if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused) {
+      elements.audioPlayer.muted = false;
+    }
+    return false;
   });
 }
 
-function syncStemTime(player) {
-  const time = elements.audioPlayer.currentTime || 0;
-  if (Math.abs(player.audio.currentTime - time) > 0.08) {
-    player.audio.currentTime = time;
+function setPlayerPlaybackRate(player, rate) {
+  if (typeof setMediaPlaybackRate === "function") {
+    setMediaPlaybackRate(player.audio, rate);
+  } else {
+    try {
+      player.audio.playbackRate = rate;
+      player.audio.defaultPlaybackRate = rate;
+    } catch (_error) {}
   }
 }
 
-function syncStemTimes() {
+function syncStemTime(player, { isSeek = false } = {}) {
+  const masterTime = Number(elements.audioPlayer?.currentTime) || 0;
+  const stemTime = Number(player.audio?.currentTime) || 0;
+  const drift = stemTime - masterTime;
+  const baseRate = Math.max(0.05, Number(elements.audioPlayer?.playbackRate || state.playbackRate) || 1);
+
+  if (isSeek || elements.audioPlayer?.paused) {
+    if (Math.abs(drift) > 0.01 && !player.audio?.seeking) {
+      player.audio.currentTime = masterTime;
+    }
+    setPlayerPlaybackRate(player, baseRate);
+    return;
+  }
+
+  // Catastrophic drift (> 0.4s) - e.g. background tab or severe system lag
+  if (Math.abs(drift) > 0.4) {
+    const now = Date.now();
+    if (!player.audio?.seeking && (!player._lastHardSeek || now - player._lastHardSeek > 1500)) {
+      player._lastHardSeek = now;
+      player.audio.currentTime = masterTime;
+      setPlayerPlaybackRate(player, baseRate);
+    }
+    return;
+  }
+
+  // Micro-rate adjustment (PLL slewing) to eliminate drift smoothly without audio seeks/dropouts
+  if (drift < -0.025) {
+    const slew = Math.min(1.05, 1.0 + Math.abs(drift) * 0.25);
+    setPlayerPlaybackRate(player, baseRate * slew);
+  } else if (drift > 0.025) {
+    const slew = Math.max(0.95, 1.0 - Math.abs(drift) * 0.25);
+    setPlayerPlaybackRate(player, baseRate * slew);
+  } else {
+    setPlayerPlaybackRate(player, baseRate);
+  }
+}
+
+function syncStemTimes({ isSeek = false } = {}) {
   if (!state.stemPlayers.length) {
     return;
   }
   const solo = state.soloStem;
   state.stemPlayers.forEach((player) => {
     if ((!solo || player.stem.name === solo) && !player.muted) {
-      syncStemTime(player);
+      syncStemTime(player, { isSeek });
     }
   });
 }
@@ -221,5 +340,8 @@ function playStems() {
 }
 
 function pauseStems() {
-  state.stemPlayers.forEach((player) => player.audio.pause());
+  state.stemPlayers.forEach((player) => {
+    player.audio.pause();
+    setPlayerPlaybackRate(player, Number(state.playbackRate) || 1);
+  });
 }

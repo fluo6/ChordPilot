@@ -246,7 +246,7 @@ function transposeChordText(symbol, semitones) {
   if (!text || semitones === 0 || /^\s*(N\.?C\.?|\/)\s*$/i.test(text)) {
     return text;
   }
-  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b]?)(?=$|[\s)\]}|,;/:+0-9#b]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {
+  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b]?)(?=$|[\s)\]}|,;/:+0-9#bo°øΔ−]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {
     const transposed = transposePitchName(`${root.toUpperCase()}${accidental || ""}`, semitones);
     return `${prefix}${transposed}`;
   });
@@ -273,6 +273,16 @@ function transposeBarChordFields(bar, semitones) {
     if (Array.isArray(bar.debug.alternatives)) {
       bar.debug.alternatives.forEach((item) => transposeChordChoice(item, semitones));
     }
+  }
+  if (Array.isArray(bar.chord_events)) {
+    bar.chord_events.forEach((event) => {
+      event.chord = transposeChordText(event.chord, semitones);
+      if (Array.isArray(event.alternatives)) event.alternatives.forEach((item) => transposeChordChoice(item, semitones));
+      if (event.debug && typeof event.debug === "object") {
+        if (event.debug.chosen_chord) event.debug.chosen_chord = transposeChordText(event.debug.chosen_chord, semitones);
+        if (Array.isArray(event.debug.alternatives)) event.debug.alternatives.forEach((item) => transposeChordChoice(item, semitones));
+      }
+    });
   }
 }
 

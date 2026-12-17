@@ -1,0 +1,163 @@
+"""Dependency-free SMF type 1 export of existing ChordPilot detections."""
+from bisect import bisect_right
+from math import isfinite
+from struct import pack
+
+PPQ = 960
+GM_DRUMS = {"kick": 36, "snare": 38, "hihat": 42, "tom": 47, "cymbal": 49}
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
+def _events(value):
+    return _list(value.get("events")) if isinstance(value, dict) and value.get("ok") else []
+
+
+def _vlq(value):
+    if not 0 <= value <= 0x0FFFFFFF:
+        raise ValueError("MIDI event spacing exceeds the file format limit.")
+    out = [value & 127]
+    while value > 127:
+        value >>= 7
+        out.append((value & 127) | 128)
+    return bytes(reversed(out))
+
+
+def _track(events):
+    payload = bytearray()
+    previous = 0
+    for tick, _, message in sorted(events, key=lambda item: item[:2]):
+        payload += _vlq(tick - previous) + message
+        previous = tick
+    payload += b"\x00\xff\x2f\x00"
+    return b"MTrk" + pack(">I", len(payload)) + payload
+
+
+def _meta(kind, data):
+    return bytes([255, kind]) + _vlq(len(data)) + data
+
+
+def _notes(events, drum=False):
+    """Return note spans by pitch. Ignore missing or malformed detections."""
+    groups = {}
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        start = item.get("time" if drum else "start")
+        midi = GM_DRUMS.get(str(item.get("instrument"))) if drum else item.get("midi")
+        if not _number(start) or start < 0 or type(midi) is not int or not 0 <= midi <= 127:
+            continue
+        end = start + .05 if drum else item.get("end")
+        if not _number(end) or end <= start:
+            continue
+        attack = item.get("attack_start")
+        groups.setdefault(midi, []).append((start, end, attack if _number(attack) else None))
+    return groups
+
+
+def _performance(groups, channel, name, program, to_tick):
+    events = [(0, 0, _meta(3, name.encode("ascii")))]
+    if program is not None:
+        events.append((0, 0, bytes([192 | channel, program])))
+    for note, raw in groups.items():
+        spans = []
+        for start, end, attack in sorted(raw, key=lambda item: (item[0], item[1])):
+            left, right = to_tick(start), max(to_tick(start) + 1, to_tick(end))
+            if spans:
+                prior = spans[-1]
+                if prior[0] == left or (attack is not None and prior[2] == attack and left <= prior[1] + 1):
+                    # Two bar-local pieces can share the original detected attack.
+                    prior[1] = max(prior[1], right)
+                    continue
+                if left < prior[1]:
+                    prior[1] = left
+            spans.append([left, right, attack])
+        for left, right, _ in spans:
+            # End same-pitch notes before any new attack at the same tick.
+            # Rhythm confidence is not loudness, so velocity is intentionally neutral.
+            events.extend([(left, 2, bytes([144 | channel, note, 80])),
+                           (right, 1, bytes([128 | channel, note, 0]))])
+    return _track(events)
+
+
+def _signature(value):
+    try:
+        beats, denominator = map(int, str(value).split("/", 1))
+        if 1 <= beats <= 255 and denominator in (1, 2, 4, 8, 16, 32, 64):
+            return beats, denominator
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _clock(chart, bars):
+    bpm = chart.get("tempo")
+    if not _number(bpm) or not 4 <= bpm <= 1000:
+        bpm = 120
+    marks = {0.: _signature(chart.get("time_signature")) or (4, 4)}
+    for bar in bars:
+        start = bar.get("start")
+        meter = _signature(bar.get("time_signature"))
+        if _number(start) and start >= 0 and meter:
+            marks[start] = meter
+    # Quarter-note beat timestamps have an unambiguous PPQ meaning. Do not
+    # guess whether a detected pulse in e.g. 6/8 is an eighth or dotted quarter.
+    beats = _list(chart.get("beat_times"))
+    intervals = []
+    if all(d == 4 for _, d in marks.values()) and len(beats) >= 2:
+        if all(_number(value) and value >= 0 for value in beats):
+            intervals = [b - a for a, b in zip(beats, beats[1:])]
+            if not all(.05 <= step <= 8 for step in intervals):
+                intervals = []
+    moments, ticks, micros = [0.], [0], [round(60_000_000 / bpm)]
+    if intervals:
+        periods = [round(lag * 1_000_000) for lag in intervals]
+        micros[0] = periods[0]
+        first_tick = round(beats[0] * PPQ * 1_000_000 / micros[0])
+        for i, period in enumerate(periods):
+            current_tick = first_tick + i * PPQ
+            if current_tick and period != micros[-1]:
+                moments.append(beats[i])
+                ticks.append(current_tick)
+                micros.append(period)
+
+    def tick_at(seconds):
+        segment = bisect_right(moments, seconds) - 1
+        return ticks[segment] + round((seconds - moments[segment]) * PPQ * 1_000_000 / micros[segment])
+
+    events = [(0, 0, _meta(3, b"Tempo"))]
+    events.extend((tick, 0, _meta(81, us.to_bytes(3, "big"))) for tick, us in zip(ticks, micros))
+    previous = None
+    for second, (count, denominator) in sorted(marks.items()):
+        meter = (count, denominator)
+        if meter != previous:
+            signature = bytes([count, denominator.bit_length() - 1, 24, 8])
+            events.append((tick_at(second), 0, _meta(88, signature)))
+            previous = meter
+    return _track(events), tick_at
+
+
+def render_midi(chart):
+    bars = [bar for bar in _list(chart.get("bars")) if isinstance(bar, dict)]
+    bass = [event for bar in bars for event in _list(bar.get("bass_events"))]
+    sources = {
+        "bass": (_notes(bass), 0, "Bass", 33),
+        "drums": (_notes(_events(chart.get("drums")), drum=True), 9, "Drums", None),
+        "melody": (_notes(_events(chart.get("melody"))), 1, "Lead melody", 53),
+    }
+    choice = chart.get("midi_track", "all")
+    if choice not in ("all", "bass", "drums", "melody"):
+        raise ValueError("Choose all tracks, bass, drums, or melody for MIDI export.")
+    chosen = sources.values() if choice == "all" else (sources[choice],)
+    if not any(groups for groups, *_ in chosen):
+        track = "bass, drum, or melody" if choice == "all" else choice
+        raise ValueError(f"No detected {track} notes to export as MIDI.")
+    clock, to_tick = _clock(chart, bars)
+    parts = [_performance(*source, to_tick=to_tick) for source in chosen if source[0]]
+    return b"MThd" + pack(">IHHH", 6, 1, len(parts) + 1, PPQ) + clock + b"".join(parts)

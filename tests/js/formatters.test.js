@@ -5,7 +5,7 @@ const { loadScript, plain } = require("./helpers/load-script");
 function load(overrides = {}) {
   const state = { chart: null, selectedIndex: -1, ...overrides.state };
   return loadScript("src/renderer/formatters.js", [
-    "formatSeconds", "formatConfidence", "confidenceClass", "cloneBar",
+    "formatSeconds", "formatConfidence", "formatChordScore", "confidenceClass", "cloneBar",
     "getSelectedBar", "secondsPerBar"
   ], {
     state,
@@ -57,4 +57,11 @@ test("selected bar and seconds per bar use chart state safely", () => {
   assert.equal(loaded.getSelectedBar(), null);
   loaded.context.state.chart = { tempo: 0, time_signature: "bad", bars: [{}] };
   assert.equal(loaded.secondsPerBar(), 2);
+});
+
+test("a chord ranking score is not a percentage and missing is not zero", () => {
+  const { formatChordScore } = load();
+  for (const [input, expected] of [[.836, "0.84"], [0, "0.00"], [1, "1.00"], [null, "-"], [undefined, "-"], ["", "-"], [NaN, "-"]]) {
+    assert.equal(formatChordScore(input), expected);
+  }
 });

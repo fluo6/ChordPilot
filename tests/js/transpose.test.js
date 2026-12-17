@@ -86,6 +86,9 @@ test("tuning helpers clamp and format musically useful values", () => {
 test("chord text transposition handles roots, slash bass, lists, and no-chord", () => {
   const t = load();
   assert.equal(t.transposeChordText("Cmaj7/G", 2), "Dmaj7/A");
+  assert.equal(t.transposeChordText("C6/9/E", 2), "D6/9/F#");
+  assert.equal(t.transposeChordText("Cm6/9/G", -2), "Bbm6/9/F");
+  assert.equal(t.transposeChordText("C°7 Co7 CΔ7 Cø7", 2), "D°7 Do7 DΔ7 Dø7");
   assert.equal(t.transposeChordText("Am D7 | G", -2), "Gm C7 | F");
   assert.equal(t.transposeChordText("(Bb7), Eb/G", 1), "(B7), E/Ab");
   assert.equal(t.transposeChordText("N.C.", 5), "N.C.");
@@ -108,4 +111,12 @@ test("bar transposition updates every stored chord choice", () => {
     debug: { chosen_chord: "A/C#", alternatives: [{ chord: "G" }] }
   });
   t.transposeBarChordFields(null, 2);
+});
+
+test("event transposition changes symbols but keeps times and raw pitch evidence", () => {
+  const event = { start: 1, end: 2, chord: "C/G", alternatives: [{ chord: "Am", score: .6 }], evidence: { detected_notes: [{ note: "C" }] }, debug: { chosen_chord: "C/G" } };
+  const bar = { chord: "C/G", chord_events: [event] };
+  const t = load({ bars: [bar] });
+  t.transposeChartBySemitones(2);
+  assert.deepEqual(plain(event), { start: 1, end: 2, chord: "D/A", alternatives: [{ chord: "Bm", score: .6 }], evidence: { detected_notes: [{ note: "C" }] }, debug: { chosen_chord: "D/A" } });
 });
