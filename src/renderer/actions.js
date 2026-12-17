@@ -3,6 +3,7 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.sessionPath = null;
   if (typeof resetStudyState === "function") resetStudyState();
   state.audio = audio;
+  if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
   state.chart = null;
   state.audioPreview = null;
   state.audioPreviewBusy = false;
@@ -670,6 +671,66 @@ function deleteBar() {
   renderBars();
 }
 
+function midiExportData(chart, track = 'all') {
+  // Large saved charts can contain model arrays and local paths. Send only
+  // the chart clock and note tracks needed for this export.
+  const events = (source, fields) => (Array.isArray(source) ? source : [])
+    .filter(event => event && typeof event === 'object')
+    .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
+  const allEdits = track === 'all-reviewed';
+  const bassEdits = allEdits || track === 'bass-reviewed';
+  const drumEdits = allEdits || track === 'drums-reviewed';
+  const melodyEdits = allEdits || track === 'melody-reviewed';
+  const barEnd = index => chart.bars[index + 1]?.start ?? chart.duration;
+  if ((drumEdits && chart.drums?.stale) || (!chart.drums?.ok && (track === 'drums-reviewed' ||
+      (allEdits && chart.bars.some(bar => Array.isArray(bar.transcription_review?.drums?.events)))))) {
+    throw Error('Reanalyse Drums before exporting with edits.');
+  }
+  if ((melodyEdits && chart.melody?.stale) || (!chart.melody?.ok && (track === 'melody-reviewed' ||
+      (allEdits && chart.bars.some(bar => Array.isArray(bar.transcription_review?.melody?.events)))))) {
+    throw Error('Reanalyse Vocal Melody before exporting with edits.');
+  }
+  for (const [kind, enabled] of [['bass', bassEdits], ['drums', drumEdits], ['melody', melodyEdits]]) {
+    if (!enabled) continue;
+    const stale = chart.bars.some((bar, index) => {
+      const edit = bar.transcription_review?.[kind];
+      return Array.isArray(edit?.events) && edit.basis !== transcriptionBasis(chart, bar, barEnd(index), kind);
+    });
+    if (stale) throw Error(`Review or reset stale ${kind === 'drums' ? 'drum' : kind} edits before exporting. The detected track is still available.`);
+  }
+  const drumEvents = drumEdits && chart.drums?.ok ? reviewedDrumTrack(chart) : chart.drums?.events;
+  const melodyEvents = melodyEdits && chart.melody?.ok ? reviewedMelodyTrack(chart) : chart.melody?.events;
+  const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : melodyEdits ? 'melody' : track;
+  const wants = name => selection === 'all' || selection === name;
+  const suffix = allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '';
+  return {
+    title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
+    midi_track: selection, beat_times: chart.beat_times || [],
+    bars: chart.bars.map((bar, index) => {
+      const end = barEnd(index);
+      const bass = bassEdits && Array.isArray(bar.transcription_review?.bass?.events)
+        ? effectiveTranscriptionEvents(chart, bar, end, 'bass').map((note, _, edited) => {
+          if (note.end !== end || (note.attack_start ?? note.start) !== note.start) return note;
+          const next = chart.bars[index + 1]?.bass_events || [];
+          const matches = (bar.bass_events || []).filter(source => source?.midi === note.midi &&
+            source.end === end && Number.isFinite(source.attack_start) &&
+            next.some(tail => tail?.midi === note.midi && tail.start === end && tail.attack_start === source.attack_start));
+          if (matches.length !== 1) return note;
+          const overlapStart = Math.max(bar.start, matches[0].start);
+          if (edited.some(other => other !== note && other.midi === note.midi &&
+              other.start < end && other.end > overlapStart)) return note;
+          return {...note, attack_start: matches[0].attack_start};
+        }) : bar.bass_events;
+      return {
+        start: bar.start, time_signature: bar.time_signature,
+        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']) : []
+      };
+    }),
+    drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
+    melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(melodyEvents,['start','end','midi']) : []}
+  };
+}
+
 async function exportChart(format) {
   if (!hasChart()) {
     return;
@@ -682,7 +743,7 @@ async function exportChart(format) {
       await prepareChartPrint();
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
-    const result = await window.chordPilot.exportChart(state.chart, format);
+    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, document.getElementById('midiExportTrack')?.value) : state.chart, format);
     setStatus(result ? `Exported ${format.toUpperCase()}` : "Export cancelled");
   } catch (error) {
     setStatus(error.message);

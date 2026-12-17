@@ -759,6 +759,7 @@ function collectAnalysisOptions() {
     known_key: elements.analysisKeyInput.value || "",
     min_bpm: Number(elements.minBpmInput.value) || 60,
     max_bpm: Number(elements.maxBpmInput.value) || 190,
+    analysis_start: Math.max(0, Number(elements.analysisStartInput?.value) || 0),
     beat_offset: Number(elements.beatOffsetInput.value) || 0,
     bar_phase: elements.rhythmEngineInput?.value?.startsWith('beat_this') ? 0 : Number(elements.barPhaseInput?.value) || 0,
     onset_frame: Number(elements.onsetFrameInput.value) || 2048,
@@ -792,6 +793,7 @@ function applyAnalysisOptions(options = {}, { legacyDefaults = false } = {}) {
   elements.analysisKeyInput.value = options.known_key || "";
   elements.minBpmInput.value = options.min_bpm ?? 60;
   elements.maxBpmInput.value = options.max_bpm ?? 190;
+  if (elements.analysisStartInput) elements.analysisStartInput.value = options.analysis_start ?? 0;
   elements.beatOffsetInput.value = options.beat_offset ?? 0;
   if (elements.barPhaseInput) elements.barPhaseInput.value = String(options.bar_phase ?? 0);
   elements.onsetFrameInput.value = String(options.onset_frame ?? 2048);

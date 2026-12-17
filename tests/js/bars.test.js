@@ -2,23 +2,25 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 
-function load(chart = null) {
+function load(chart = null, elements = {}) {
   const state = { chart, selectedIndex: -1, activeIndex: -1 };
   return loadScript("src/renderer/bars.js", [
     "findActiveBarIndex", "chartRows", "barChordText", "highestConfidenceChordChoice", "displayChordSymbol",
     "barLyricText", "lyricEntries", "lyricSummaryText", "lyricReferenceLinesForBar",
     "barRepeatText", "irealChordParts", "barEndTime", "beatsPerBar", "beatTimes",
     "evidenceRangeText", "detectedNotesText", "normalizePitchName", "pitchIndex",
-    "chordToneSet", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar"
+    "chordToneSet", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar", "renderDetailChordSymbol"
   ], {
     state,
-    elements: {},
+    elements,
     document: { createElement: () => ({}) },
     hasChart: () => Boolean(state.chart?.bars?.length),
     secondsPerBar: () => 2,
     getChartDuration: () => Number(state.chart?.duration) || 0,
     formatSeconds: (value) => String(Math.round(Number(value) * 100) / 100),
     formatConfidence: (value) => `${Math.round(Number(value) * 100)}%`,
+    formatChordScore: (value) => value == null ? "-" : Number(value).toFixed(2),
+    confidenceClass: () => "confidence",
     PITCH_NAMES: ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"],
     ENHARMONIC_TO_PITCH: { DB: "C#", "D#": "Eb", GB: "F#", "G#": "Ab", "A#": "Bb" },
     WHITE_KEYS: ["C", "D", "E", "F", "G", "A", "B"],
@@ -161,4 +163,25 @@ test("suggestion items preserve current-first order and deduplicate chords", () 
   const b = load();
   const items = b.suggestionItemsForBar({ chord: "C", confidence: 0.4, alternatives: [{ chord: "Am", score: 0.8 }, { chord: "C", score: 0.9 }, { chord: "F", confidence: 0.6 }] });
   assert.deepEqual(plain(items).map((item) => [item.chord, item.score]), [["C", 0.4], ["Am", 0.8], ["F", null]]);
+});
+
+test("manual analysis pre-roll is not presented as the first active bar", () => {
+  const b=load({duration:16,bars:[{start:11.23,chord:"A"},{start:13.16,chord:"E"}],
+    analysis_engine:{options:{analysis_start:11}}});
+  assert.equal(b.findActiveBarIndex(0),-1);
+  assert.equal(b.findActiveBarIndex(10.995),-1);
+  assert.equal(b.findActiveBarIndex(11.2),-1);
+  assert.equal(b.findActiveBarIndex(11.23),0);
+  assert.equal(b.findActiveBarIndex(13.16),1);
+});
+
+test("chord inspector labels the ranking score and omits it when no analysis score exists", () => {
+  const badge = {setAttribute(name, value) { this[name] = value; }};
+  const b = load(null, {detailChordDisplay:{replaceChildren() {}}, detailChordConfidence:badge});
+  b.renderDetailChordSymbol("Gdim7", .82);
+  assert.equal(badge.textContent, "Score 0.82");
+  assert.match(badge.title, /not a.*probability/i);
+  assert.equal(badge.hidden, false);
+  b.renderDetailChordSymbol("Gdim7", null);
+  assert.equal(badge.hidden, true);
 });

@@ -128,6 +128,55 @@ function reviewedBassTrack(chart) {
   return chart.bars.flatMap((bar,i)=>effectiveTranscriptionEvents(chart,bar,chart.bars[i+1]?.start ?? chart.duration,'bass'));
 }
 
+function reviewedMelodyTrack(chart) {
+  const raw = chart.melody?.events || [];
+  const edits = chart.bars.flatMap((bar, i) => {
+    const entry = bar.transcription_review?.melody;
+    return Array.isArray(entry?.events)
+      ? [{start: bar.start, end: chart.bars[i + 1]?.start ?? chart.duration, events: entry.events}] : [];
+  });
+  if (!edits.length) return raw;
+  // Replace only the reviewed interval. In particular, retain any raw attack
+  // before the first charted bar and any tail outside the edited measure.
+  const pieces = edits.flatMap(edit => edit.events.map(note => {
+    // A retimed onset can still own the original outgoing tie across barlines.
+    // Match only a unique raw note with the same pitch crossing edit.end.
+    if (note.end !== edit.end || (note.attack_start ?? note.start) !== note.start) return {...note};
+    const matches = raw.filter(source => source?.midi === note.midi &&
+      source.start < edit.end && source.end > edit.end);
+    if (matches.length !== 1) return {...note};
+    const [source] = matches;
+    const overlapStart = Math.max(edit.start, source.start);
+    if (edit.events.some(other => other !== note && other.midi === note.midi &&
+        other.start < edit.end && other.end > overlapStart)) return {...note};
+    return {...note, attack_start: source.start};
+  }));
+  for (const note of raw) {
+    if (!note || !Number.isFinite(note.start) || !Number.isFinite(note.end)) continue;
+    let start = note.start;
+    for (const edit of edits) {
+      if (edit.end <= start) continue;
+      if (edit.start >= note.end) break;
+      if (start < edit.start) pieces.push({...note, start, end: edit.start, attack_start: note.start});
+      start = edit.end;
+    }
+    if (start < note.end) pieces.push({...note, start, attack_start: note.start});
+  }
+  const merged = [], lastByAttack = new Map();
+  for (const note of pieces.sort((a, b) => a.start - b.start)) {
+    const attack = `${note.midi}:${note.attack_start ?? note.start}`;
+    const prior = lastByAttack.get(attack);
+    // A changed pitch or a muted span intentionally breaks the tie. Unlike
+    // rounded MIDI ticks, equal source seconds distinguish a real join.
+    if (prior?.end === note.start) prior.end = note.end;
+    else {
+      merged.push(note);
+      lastByAttack.set(attack, note);
+    }
+  }
+  return merged;
+}
+
 function reviewedDrumTrack(chart,start=-Infinity,end=Infinity) {
   const inside=hit=>hit.time>=start && hit.time<end;
   let events=(chart.drums?.events || []).filter(inside);

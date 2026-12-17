@@ -90,3 +90,36 @@ test("pointerup and repeated arrow edits restore boundary focus without seeking 
   assert.equal(audio.currentTime, 14);
   assert.equal(env.state.chart.bars[0].chord_events[0].end, 1.1);
 });
+
+test("left arrow cannot move a 20 ms detected boundary to the right or stale its evidence", () => {
+  const env = dragEnvironment();
+  const bar = env.state.chart.bars[0];
+  // First two chords in bar 12 of the saved I Love You 3000 session.
+  const clips = [
+    { start: 29.04, end: 29.06, chord: "C#9sus4", evidence: { source: "other" } },
+    { start: 29.06, end: 29.72, chord: "Bbmmaj7" }
+  ];
+  bar.start = clips[0].start; bar.chord_events = clips;
+  env.timeline.handleChordBoundaryKeydown({key:"ArrowLeft",preventDefault(){},stopPropagation(){}}, 0, 0);
+  assert.deepEqual(plain(bar.chord_events), clips);
+  env.timeline.handleChordBoundaryKeydown({key:"ArrowRight",preventDefault(){},stopPropagation(){}}, 0, 0);
+  assert.ok(Math.abs(bar.chord_events[0].end - 29.11) < 1e-9);
+  assert.equal(bar.chord_events[0].evidence_stale, true);
+});
+
+test("drag uses pointer displacement and restores a short boundary when moved back", () => {
+  const env = dragEnvironment();
+  const bar = env.state.chart.bars[0];
+  const original = [
+    { start: 0, end: .02, chord: "C#9sus4", evidence: { source: "other" } },
+    { start: .02, end: 2, chord: "Bbmmaj7" }
+  ];
+  bar.chord_events = original;
+  env.timeline.startChordBoundaryDrag(pointerEvent(1, 2), 0, 0, env.body);
+  env.timeline.updateChordBoundaryDrag(pointerEvent(1, 2), env.body);
+  assert.deepEqual(plain(bar.chord_events), original);
+  env.timeline.updateChordBoundaryDrag(pointerEvent(1, 4), env.body);
+  assert.equal(bar.chord_events[0].end, .10);
+  env.timeline.updateChordBoundaryDrag(pointerEvent(1, 2), env.body);
+  assert.deepEqual(plain(bar.chord_events), original);
+});

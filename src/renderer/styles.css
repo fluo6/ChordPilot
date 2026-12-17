@@ -51,6 +51,9 @@
 .bass-tab-note.bass-current text { fill: #35e1c0; }
 .bass-score-scroll [data-bass-segment].bass-current path { fill: #35e1c0 !important; stroke: #35e1c0 !important; }
 .bass-range-warning { color: #f6c65b; font-size: 10px; }
+.bass-notation-diagnostic { color: #a6b9cb; margin: 6px 0; font-size: 11px; }
+.bass-notation-diagnostic summary { color: #f6c65b; cursor: pointer; }
+.bass-notation-diagnostic :is(p, ul) { margin: 4px 0; }
 .bass-view .study-muted { font-size: 10px; margin: 6px 0 0; }
 .spectrum-grid { stroke: #283342; stroke-width: 1; }
 .spectrum-axis { fill: #99a5b5; font-size: calc(8px * var(--spectrum-text-scale, 1)); }
@@ -2137,13 +2140,17 @@ body.resizing-detail-pane {
 .chord-event-boundary {
   background: #f6c65b;
   cursor: col-resize;
-  height: 100%;
+  height: 26px;
   position: absolute;
-  right: -4px;
-  top: 0;
+  top: 12px;
   touch-action: none;
+  transform: translateX(-50%);
   width: 8px;
-  z-index: 4;
+  z-index: 5;
+}
+
+.chord-event-boundary:focus {
+  z-index: 6;
 }
 
 .bar-chord-events {
@@ -3355,8 +3362,8 @@ table {
 .ireal-chart .ireal-measure strong.chord-beat-track { height:40px;margin:2px 4px; }
 .ireal-chart .chord-beat-event { top:4px;bottom:0; }
 .ireal-chart .chord-beat-tick,
-.ireal-chart .chord-beat-event::after,
-.ireal-chart .chord-beat-event.offset-label::before { display:none; }
+.ireal-chart .chord-beat-event::after { display:none; }
+.ireal-chart .chord-beat-event.offset-label::before { top:auto; bottom:2px; height:4px; }
 .ireal-measure:has(.chord-beat-track) > em { opacity:0;pointer-events:none; }
 .ireal-measure:is(:hover,:focus-visible):has(.chord-beat-track) > em { opacity:.6; }
 

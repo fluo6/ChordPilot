@@ -12,6 +12,10 @@ function formatConfidence(value) {
   return `${Math.round(Number(value) * 100)}%`;
 }
 
+function formatChordScore(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "-";
+}
+
 function confidenceClass(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) {

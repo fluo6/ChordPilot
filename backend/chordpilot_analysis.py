@@ -29,7 +29,40 @@ def estimate_with_librosa(path: Path) -> dict[str, Any]:
 
     return result
 
+class AnalysisStartError(ValueError):
+    pass
+
+
 def estimate_rhythm(audio: Any, sr: int, np: Any, options: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run rhythm estimation without manual pre-roll; report original times."""
+    start = float((options or {}).get("analysis_start", 0))
+    if not start:
+        return _estimate_rhythm(audio, sr, np, options)
+    first_sample = math.ceil(start * sr)
+    if len(audio) - first_sample < sr:
+        raise AnalysisStartError("Analysis start must leave at least one second of audio.")
+    offset = first_sample / float(sr)
+    rhythm = _estimate_rhythm(audio[first_sample:], sr, np, options)
+
+    def restore(time):
+        return round(float(time) + offset, 3)
+
+    result = {**rhythm}
+    for field in ("beat_times", "downbeat_times"):
+        if field in result:
+            result[field] = [restore(time) for time in result[field]]
+    if rhythm.get("measure_grid"):
+        result["measure_grid"] = [{**item, "start": restore(item["start"]), "end": restore(item["end"])}
+                                  for item in rhythm["measure_grid"]]
+    diagnostics = list(rhythm.get("timing_diagnostics", []))
+    if result.get("measure_grid") and diagnostics:
+        from chordpilot_beats import steady_timing_diagnostics
+        diagnostics = steady_timing_diagnostics(result["measure_grid"])
+    result["timing_diagnostics"] = [*diagnostics, f"Analysis excludes the first {start:g}s; timestamps use the original audio."]
+    return result
+
+
+def _estimate_rhythm(audio: Any, sr: int, np: Any, options: dict[str, Any] | None = None) -> dict[str, Any]:
     options = options or dict(DEFAULT_ANALYSIS_OPTIONS)
     if options.get('rhythm_engine') in {'beat_this', 'beat_this_steady'}:
         from chordpilot_beats import estimate_model_rhythm
@@ -217,10 +250,12 @@ def estimate_bars_from_audio(audio: Any, sr: int, tempo: int, time_signature: st
         phase = len(pickup)
         if pickup:
             starts.insert(0, pickup[0])
+    earliest = float(options.get("analysis_start", 0))
+    starts = [start for start in starts if earliest <= start < duration]
     if not starts:
-        starts = [index * seconds_per_bar for index in range(max(8, int(math.ceil(duration / seconds_per_bar))))]
-
-    starts = [start for start in starts if start < duration]
+        span = max(0., duration - earliest)
+        starts = [earliest + index * seconds_per_bar for index in range(math.ceil(span / seconds_per_bar))]
+        starts = [start for start in starts if start < duration]
     bars = []
     for index, start in enumerate(starts):
         end = min(duration, starts[index + 1] if index + 1 < len(starts) else duration)
@@ -309,7 +344,7 @@ def estimate_high_quality_from_stems(source_path: Path, stems_result: dict[str, 
     if bass_path:
         log("chords: Tracking bass notes")
         bass_audio, bass_sr = load_audio(bass_path)
-        add_bass_reference_to_bars(bars, bass_audio, bass_sr, np, "bass stem")
+        add_bass_reference_to_bars(bars, bass_audio, bass_sr, np, "bass stem", start=float(options.get("analysis_start", 0)))
 
     log("chords: Estimating the key and bar chords")
     estimated_key = estimate_key_from_chroma(duration_weighted_cell_chroma(chord_audio, chord_sr, bars, tempo, "4/4", beat_times, np, options), np) if bars else "C"
@@ -331,8 +366,8 @@ def estimate_high_quality_from_stems(source_path: Path, stems_result: dict[str, 
         "engine": f"demucs stems: {chord_source} chords, bass roots, {rhythm_name} rhythm",
     }
 
-def add_bass_reference_to_bars(bars: list[dict[str, Any]], bass_audio: Any, bass_sr: int, np: Any, source: str = "bass stem") -> None:
-    notes = bass_note_events(bass_audio, bass_sr, np)
+def add_bass_reference_to_bars(bars: list[dict[str, Any]], bass_audio: Any, bass_sr: int, np: Any, source: str = "bass stem", start: float = 0) -> None:
+    notes = bass_note_events(bass_audio, bass_sr, np, start) if start else bass_note_events(bass_audio, bass_sr, np)
     for index, bar in enumerate(bars):
         start = float(bar.get("start", 0.0))
         end = min(len(bass_audio) / float(bass_sr), float(bars[index + 1]['start']) if index + 1 < len(bars) else len(bass_audio) / float(bass_sr))
@@ -730,10 +765,14 @@ def has_complete_stems(payload: dict[str, Any]) -> bool:
 
 def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | None = None) -> dict[str, Any]:
     path = Path(path_text)
-    options = normalize_analysis_options(raw_options)
+    requested_key = str((raw_options or {}).get("known_key") or "").strip()
+    spell_g_flat = bool(re.fullmatch(r"g[b♭](?:\s*major)?", requested_key, flags=re.IGNORECASE))
+    options = normalize_analysis_options({**raw_options, "known_key": "Gb"} if spell_g_flat else raw_options)
+    # Separate the displayed spelling from the canonical pitch used by the detector.
+    display_options = {**options, "known_key": "Gb"} if spell_g_flat else options
     known_key = str(options.get("known_key") or "").strip()
     normalized_mode = "high-quality" if mode in {"high-quality", "hq", "stems"} else "fast"
-    cache_mode = f"{normalized_mode}-{options_cache_suffix(options)}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1-low-reference-v2-bass-f0-v2-rhythm-v2"
+    cache_mode = f"{normalized_mode}-{options_cache_suffix(display_options)}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1-low-reference-v2-bass-f0-v2-rhythm-v2"
     cache_mode += f'-structure-{STRUCTURE_VERSION}'
     if options['rhythm_engine'] == 'beat_this_steady':
         cache_mode += '-steady-v2'
@@ -765,6 +804,8 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
                 log("hq: preparing source separation")
                 stems_result = run_demucs(path, options)
                 builtin_result = estimate_high_quality_from_stems(path, stems_result, options)
+            except AnalysisStartError:
+                raise
             except Exception as exc:
                 log(f"hq: unavailable - {exc}")
                 if options.get('rhythm_engine') in {'beat_this', 'beat_this_steady'}:
@@ -783,11 +824,13 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
             builtin_result = estimate_builtin(path, options)
     except Exception as exc:
         log(f"analysis: failed - {exc}")
-        if options.get("require_stems") or options.get('rhythm_engine') in {'beat_this', 'beat_this_steady'}:
+        if isinstance(exc, AnalysisStartError) or options.get("analysis_start") or options.get("require_stems") or options.get('rhythm_engine') in {'beat_this', 'beat_this_steady'}:
             raise
         builtin_result = {"error": str(exc)}
 
     if not builtin_result.get('bars'):
+        if options.get("analysis_start"):
+            raise AnalysisStartError("No analysis was produced after the selected start.")
         librosa_result = estimate_with_librosa(path)
     duration = float(builtin_result.get("duration") or audio_duration(path))
     if librosa_result:
@@ -795,9 +838,9 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         librosa_result['beat_times'] = sorted({round(float(value) + offset, 3)
             for value in librosa_result.get('beat_times', []) if 0 <= float(value) + offset < duration})
     tempo = int(builtin_result.get("tempo") or librosa_result.get("tempo") or 120)
-    essentia_key = estimate_key_with_essentia(path) if not known_key else None
+    essentia_key = estimate_key_with_essentia(path) if not known_key and not options.get("analysis_start") else None
     builtin_key = str(builtin_result.get("key") or "").strip()
-    key = known_key or essentia_key or builtin_key or "C"
+    key = "Gb" if spell_g_flat else known_key or essentia_key or builtin_key or "C"
     key_source = "known preset" if known_key else "essentia" if essentia_key else "estimated" if builtin_key else "fallback"
 
     if builtin_result.get("bars"):
@@ -832,7 +875,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         "timing_diagnostics": builtin_result.get('timing_diagnostics', []),
         "analysis_engine": {
             "mode": normalized_mode,
-            "options": options,
+            "options": display_options,
             "duration": "decoded audio" if builtin_result.get("duration") else "fallback",
             "tempo_beats": builtin_result.get('tempo_beats') or ("librosa" if librosa_result else "fallback"),
             "rhythm_source": builtin_result.get('rhythm_source', 'full mix'),

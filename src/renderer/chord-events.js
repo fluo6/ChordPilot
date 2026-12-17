@@ -56,14 +56,28 @@ function splitChordEvent(events, index, time) {
   copy.splice(index + 1, 0, right); return copy;
 }
 
+function chordBoundaryLimits(left, right) {
+  if (!left || !right) return null;
+  const start = Number(left.start), boundary = Number(left.end);
+  const next = Number(right.start), end = Number(right.end);
+  if (![start, boundary, next, end].every(Number.isFinite) || start >= boundary
+      || boundary >= end || Math.abs(next - boundary) > 1e-6) return null;
+  if (end - start < .1) return { min: boundary, max: boundary };
+  // A detected event shorter than 50 ms can grow, but must not jump or shrink
+  // merely because the normal minimum for a new edit is larger than it.
+  return { min: Math.min(start + .05, boundary), max: Math.max(end - .05, boundary) };
+}
+
 function moveChordBoundary(events, index, time) {
-  const copy = (events || []).map(copyChordEvent);
-  const left = copy[index]; const right = copy[index + 1]; const position = Number(time);
-  if (!left || !right || !Number.isFinite(position)) return copy;
-  const boundary = Math.max(left.start + 0.05, Math.min(right.end - 0.05, position));
-  if (right.end - left.start < 0.1) return copy;
-  left.end = boundary; right.start = boundary;
-  left.evidence_stale = true; right.evidence_stale = true;
+  const source = events || [];
+  const left = source[index], right = source[index + 1], position = Number(time);
+  const limits = chordBoundaryLimits(left, right);
+  if (!limits || !Number.isFinite(position)) return source;
+  const boundary = Math.max(limits.min, Math.min(limits.max, position));
+  if (Math.abs(boundary - Number(left.end)) <= 1e-6) return source;
+  const copy = source.map(copyChordEvent);
+  copy[index].end = boundary; copy[index + 1].start = boundary;
+  copy[index].evidence_stale = true; copy[index + 1].evidence_stale = true;
   return copy;
 }
 

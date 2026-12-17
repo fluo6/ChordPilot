@@ -139,6 +139,7 @@ const elements = {
   overtoneWeightingInput: document.getElementById("overtoneWeightingInput"),
   minBpmInput: document.getElementById("minBpmInput"),
   maxBpmInput: document.getElementById("maxBpmInput"),
+  analysisStartInput: document.getElementById("analysisStartInput"),
   beatOffsetInput: document.getElementById("beatOffsetInput"),
   barPhaseInput: document.getElementById("barPhaseInput"),
   rhythmEngineInput: document.getElementById("rhythmEngineInput"),

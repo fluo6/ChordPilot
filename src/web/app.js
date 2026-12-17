@@ -11,7 +11,7 @@ const { getBuildInfo } = require("../runtime/build-info");
 
 const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "aif", "aiff", "flac", "m4a"]);
 const AUDIO_FORMAT_MESSAGE = "Upload an MP3, WAV, AIF, AIFF, FLAC, or M4A audio file.";
-const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml"]);
+const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi"]);
 const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
 const SESSION_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024;
 
@@ -502,7 +502,10 @@ function createWebApp({
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
-    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format);
+    const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
+      ? ` - ${req.body.chart.midi_track}` : "";
+    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format)
+      .replace(/\.mid$/, `${track}.mid`);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("chart-export", async () => {
       try {

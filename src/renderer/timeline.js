@@ -173,22 +173,25 @@ function buildLane(lane, options) {
         region.classList.toggle("unlabeled", !region.textContent);
         region.classList.toggle("selected", index === state.selectedIndex && eventIndex === state.selectedChordEventIndex);
         region.classList.toggle("active", index === state.activeIndex && eventIndex === state.activeChordEventIndex);
-        region.title = `Bar ${bar.number || index + 1}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - confidence ${formatConfidence(chordEvent.confidence ?? chordEvent.chord_confidence)}`;
+        region.title = `Bar ${bar.number || index + 1}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - match score ${formatChordScore(chordEvent.chord_confidence ?? chordEvent.confidence)}`;
         if (eventIndex < events.length - 1) {
           const boundary = document.createElement("span");
           boundary.className = "chord-event-boundary";
           boundary.dataset.barIndex = String(index);
           boundary.dataset.eventIndex = String(eventIndex);
+          boundary.style.left = `${percentAt(chordEvent.end)}%`;
           boundary.tabIndex = 0;
           boundary.setAttribute("role", "slider");
           boundary.setAttribute("aria-label", `Adjust boundary after ${chordEvent.chord}`);
-          boundary.setAttribute("aria-valuemin", String(chordEvent.start + .05));
-          boundary.setAttribute("aria-valuemax", String(events[eventIndex + 1].end - .05));
+          const limits = chordBoundaryLimits(chordEvent, events[eventIndex + 1]);
+          boundary.setAttribute("aria-valuemin", String(limits?.min ?? chordEvent.end));
+          boundary.setAttribute("aria-valuemax", String(limits?.max ?? chordEvent.end));
           boundary.setAttribute("aria-valuenow", String(chordEvent.end));
           boundary.addEventListener("pointerdown", (event) => startChordBoundaryDrag(event, index, eventIndex, body));
           boundary.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); });
           boundary.addEventListener("keydown", (event) => handleChordBoundaryKeydown(event, index, eventIndex));
-          region.appendChild(boundary);
+          // Keep the handle outside the clipped chord label, especially on short events.
+          body.appendChild(boundary);
         }
         region.addEventListener("click", (event) => {
           event.stopPropagation();
@@ -257,11 +260,13 @@ function startChordBoundaryDrag(event, barIndex, eventIndex, body) {
   const rect = body.getBoundingClientRect();
   if (!rect.width) return;
   const bar = state.chart?.bars?.[barIndex];
-  if (!bar) return;
+  const originalEvents = bar?.chord_events;
+  const boundary = Number(originalEvents?.[eventIndex]?.end);
+  if (!Number.isFinite(boundary)) return;
   state.chordBoundaryDrag = {
-    barIndex, eventIndex, body, left: rect.left, width: rect.width, pointerId: event.pointerId,
+    barIndex, eventIndex, body, pointerStart: event.clientX, width: rect.width, pointerId: event.pointerId,
     chart: state.chart, audio: state.audio, view: state.currentView, editorPanel: state.editorPanel,
-    bar, events: bar.chord_events
+    bar, events: originalEvents, originalEvents, boundary
   };
   body.setPointerCapture?.(event.pointerId);
 }
@@ -282,9 +287,11 @@ function updateChordBoundaryDrag(event, body) {
   event.preventDefault();
   const bar = state.chart?.bars?.[drag.barIndex];
   if (!bar) return;
-  const time = Math.max(0, Math.min(getChartDuration(), (event.clientX - drag.left) / drag.width * getChartDuration()));
-  bar.chord_events = moveChordBoundary(bar.chord_events, drag.eventIndex, time);
-  drag.events = bar.chord_events;
+  const time = drag.boundary + (event.clientX - drag.pointerStart) / drag.width * getChartDuration();
+  const next = moveChordBoundary(drag.originalEvents, drag.eventIndex, time);
+  if (next === bar.chord_events) return;
+  bar.chord_events = next;
+  drag.events = next;
   syncBarChordSummary(bar);
   const events = chordEventsForBar(drag.barIndex);
   [...body.querySelectorAll(".chord-event-region")].forEach((region) => {
@@ -295,6 +302,11 @@ function updateChordBoundaryDrag(event, body) {
       region.style.left = `${percentAt(item.start)}%`;
       region.style.width = `${Math.max(.1, percentAt(item.end) - percentAt(item.start))}%`;
     }
+  });
+  [...body.querySelectorAll(".chord-event-boundary")].forEach((handle) => {
+    if (Number(handle.dataset.barIndex) !== drag.barIndex) return;
+    const item = events[Number(handle.dataset.eventIndex)];
+    if (item) handle.style.left = `${percentAt(item.end)}%`;
   });
 }
 
@@ -320,7 +332,9 @@ function handleChordBoundaryKeydown(event, barIndex, eventIndex) {
   const events = source?.chord_events;
   if (!Array.isArray(events) || !events[eventIndex] || !events[eventIndex + 1]) return false;
   const delta = event.key === "ArrowRight" ? .05 : -.05;
-  source.chord_events = moveChordBoundary(events, eventIndex, events[eventIndex].end + delta);
+  const next = moveChordBoundary(events, eventIndex, Number(events[eventIndex].end) + delta);
+  if (next === events) return true;
+  source.chord_events = next;
   syncBarChordSummary(source);
   renderBars();
   focusChordBoundaryHandle(barIndex, eventIndex);

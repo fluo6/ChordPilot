@@ -78,6 +78,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(harmonies), 3)
         self.assertEqual(harmonies[1].findtext("kind"), "none")
         self.assertIsNone(harmonies[1].find("root"))
+        self.assertIsNotNone(harmonies[1].find("function"))
+        self.assertEqual(harmonies[1].find("kind").get("text"), "N.C.")
         # 1.1s is beat 2 in the measured irregular beat grid: 2 eighth-note beats = 1 quarter.
         divisions = int(measure.findtext("attributes/divisions"))
         self.assertEqual(int(harmonies[1].findtext("offset")), divisions)
@@ -115,9 +117,43 @@ class ExportTests(unittest.TestCase):
 
     def test_key_fifths_handles_major_minor_and_unknown(self):
         self.assertEqual(key_to_fifths("Cb"), -7)
-        self.assertEqual(key_to_fifths("F#m"), 6)
+        self.assertEqual(key_to_fifths("F#m"), 3)
         self.assertEqual(key_to_fifths("C"), 0)
         self.assertEqual(key_to_fifths("H"), 0)
+
+    def test_musicxml_export_preserves_the_key_signature_and_mode(self):
+        cases = (
+            ("Ebm", "-6", "minor"), ("F#m", "3", "minor"),
+            ("Am", "0", "minor"), ("Cm", "-3", "minor"),
+            ("A#m", "7", "minor"), ("Abm", "-7", "minor"),
+            ("Gb", "-6", "major"), ("F#", "6", "major"),
+            ("Eb", "-3", "major"), ("C", "0", "major"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "chart.json"
+            destination = Path(directory) / "chart.musicxml"
+            for key, fifths, mode in cases:
+                with self.subTest(key=key):
+                    source.write_text(json.dumps({**CHART, "key": key}), encoding="utf8")
+                    export_chart(str(source), "musicxml", str(destination))
+                    measure = ET.parse(destination).find("./part/measure")
+                    self.assertEqual(measure.findtext("attributes/key/fifths"), fifths)
+                    self.assertEqual(measure.findtext("attributes/key/mode"), mode)
+                    self.assertEqual(measure.findtext("harmony/kind"), "major-seventh")
+
+
+    def test_g_flat_musicxml_spells_chord_root_and_inversion_without_changing_quality(self):
+        chart = {"key": "Gb", "bars": [{"number": 1, "start": 0, "chord": "F#6/9/C#"}]}
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        self.assertEqual(measure.findtext("attributes/key/fifths"), "-6")
+        harmony = measure.find("harmony")
+        self.assertEqual(harmony.findtext("root/root-step"), "G")
+        self.assertEqual(harmony.findtext("root/root-alter"), "-1")
+        self.assertEqual(harmony.findtext("bass/bass-step"), "D")
+        self.assertEqual(harmony.findtext("bass/bass-alter"), "-1")
+        self.assertEqual(harmony.findtext("degree/degree-value"), "9")
+        self.assertEqual(harmony.findtext("kind"), "major-sixth")
+        self.assertEqual(chart["bars"][0]["chord"], "F#6/9/C#")
 
     def test_chord_symbol_quality_parsing(self):
         cases = {
@@ -167,6 +203,43 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measures[0].findtext("attributes/time/beats"), "3")
         self.assertEqual(measures[0].findtext("direction/direction-type/words"), "Hello & goodbye")
         self.assertEqual(measures[1].find("barline/repeat").attrib, {"direction": "backward", "times": "2"})
+
+    def test_musicxml_preserves_bar_meters_pickup_and_denominator_specific_offsets(self):
+        chart = {"time_signature": "4/4", "tempo": 120, "duration": 12,
+                 "beat_times": [n / 2 for n in range(24)],
+                 "bars": [
+                     {"start": 0, "pickup_beats": 2, "chord": "Gb"},
+                     {"start": 1, "chord": "Ebm"},
+                     {"start": 3, "time_signature": "2/4", "chord": "Abm7"},
+                     {"start": 4, "time_signature": "6/8", "chord": "Db7",
+                      "chord_events": [
+                          {"start": 4, "end": 4.5, "chord": "Db7"},
+                          {"start": 4.5, "end": 7, "chord": "Gbmaj7"},
+                      ]},
+                     {"start": 7, "time_signature": "6/8", "chord": "Bbm"},
+                     {"start": 10, "chord": "Gb"},
+                 ]}
+        measures = ET.fromstring(render_musicxml(chart)).findall("./part/measure")
+        self.assertEqual([(m.findtext("attributes/time/beats"), m.findtext("attributes/time/beat-type"))
+                          for m in measures],
+                         [("4", "4"), (None, None), ("2", "4"), ("6", "8"), (None, None), ("4", "4")])
+        self.assertEqual([m.findtext("note/duration") for m in measures], ["192", "384", "192", "288", "288", "384"])
+        self.assertEqual(measures[0].get("implicit"), "yes")
+        self.assertIsNone(measures[2].get("implicit"))
+        self.assertEqual(measures[3].findall("harmony")[1].findtext("offset"), "48")
+        self.assertEqual(measures[3].find("note/rest").get("measure"), "yes")
+
+    def test_musicxml_does_not_collapse_a_short_last_bar_without_duration(self):
+        chart = {"key": "Gb", "time_signature": "4/4", "tempo": 120, "bars": [
+            {"start": 0, "time_signature": "2/4", "chord": "Abm7", "chord_events": [
+                {"start": 0, "end": .5, "chord": "Abm7"},
+                {"start": .5, "end": 1, "chord": "Db7"},
+            ]},
+        ]}
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        self.assertEqual(len(measure.findall("harmony")), 2)
+        self.assertEqual(measure.findtext("attributes/time/beats"), "2")
+        self.assertEqual(measure.findtext("note/duration"), "192")
 
     def test_export_chart_supports_all_formats_and_rejects_unknown(self):
         with tempfile.TemporaryDirectory() as directory:

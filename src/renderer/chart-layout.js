@@ -29,46 +29,71 @@ function chordBeatLayout(bar, end, chart = {}, events = []) {
   return model;
 }
 
+// A tiny first fragment can be a repeated label for a chord already sounding.
+// This is visual only: never rewrite chord events or suppress anticipations.
+function isShortChartCarry(event, previous, barStart) {
+  if (!event || !previous || event.chord === 'N.C.' || previous.chord !== event.chord) return false;
+  const span = event.end - event.start;
+  return span > 0 && span < .035
+    && Math.abs(event.start - barStart) < 1e-6
+    && Math.abs(previous.end - event.start) < 1e-6
+    && previous.start < previous.end;
+}
+
+const CHORD_LABEL_GAP = 6;
+
+function chordLabelRowWidth(entries) {
+  return entries.reduce((width, entry) => width + entry.width, 0)
+    + Math.max(0, entries.length - 1) * CHORD_LABEL_GAP;
+}
+
+function packChordLabelRow(entries, trackWidth) {
+  let minimum = 0;
+  let remaining = chordLabelRowWidth(entries);
+  return entries.map(({onset,width}) => {
+    // Keep the beat position where possible. Reserve enough space for later
+    // labels so shifting a long chord doesn't push the last one outside the bar.
+    const left = Math.max(minimum, Math.min(onset, trackWidth - remaining));
+    minimum = left + width + CHORD_LABEL_GAP;
+    remaining -= width + CHORD_LABEL_GAP;
+    return left;
+  });
+}
+
 function fitChordBeatTracks(preview) {
-  const tracks = [...preview.querySelectorAll('.chord-beat-track')];
+  const sheet = preview.querySelector('.ireal-chart, .measure-grid-chart');
+  if (!sheet) return;
+  const tracks = [...sheet.querySelectorAll('.chord-beat-track')];
   if (!tracks.length) return;
-  // Fit labels into the available bar, using vertical lanes for nearby changes.
-  // A short event must never force the entire sheet beyond its parent panel.
-  tracks.forEach(track => {
-    const zoom=typeof chartWorkspaceZoom==='function'?chartWorkspaceZoom():1;
-    const width = track.getBoundingClientRect().width/zoom;
-    const lanes = [];
-    const ireal = Boolean(track.closest('.ireal-chart'));
-    const step = ireal ? 34 : 28;
-    const entries=[...track.querySelectorAll('.chord-beat-event')].map(event => {
+  const zoom = typeof chartWorkspaceZoom === 'function' ? chartWorkspaceZoom() : 1;
+  sheet.style.minWidth = '';
+  const baseWidth = sheet.getBoundingClientRect().width / zoom;
+  if (!baseWidth) return;
+  const ireal = sheet.classList.contains('ireal-chart');
+  const rows = tracks.map(track => {
+    const entries = [...track.querySelectorAll('.chord-beat-event')].map(event => {
       const label = event.querySelector('.chord-beat-symbol');
       label.style.position = 'absolute';
       label.style.width = 'max-content';
-      label.style.fontSize = '';
-      const minimum=0;
-      const maximum=width;
-      const available=Math.max(1,maximum-minimum);
-      const naturalWidth = label.getBoundingClientRect().width/zoom;
-      if (naturalWidth > available && width > 0) {
-        label.style.fontSize = `${parseFloat(getComputedStyle(label).fontSize)*available/naturalWidth}px`;
-      }
-      const labelWidth = label.getBoundingClientRect().width/zoom;
-      const onset = parseFloat(event.style.left)*width/100;
-      return {event,label,minimum,maximum,width:labelWidth,onset};
+      return {event,label,width:label.getBoundingClientRect().width / zoom};
     });
-    entries.forEach(entry=>{
-      const {event,label,minimum,maximum,onset}=entry,labelWidth=entry.width;
-      const left = Math.max(minimum, Math.min(onset, maximum-labelWidth));
-      let lane = lanes.findIndex(right => right+8 <= left);
-      if (lane < 0) lane = lanes.length;
-      lanes[lane] = left+labelWidth;
-      label.style.left = `${left-onset}px`; label.style.top = `${lane*step}px`;
-      event.classList.toggle('offset-label', lane>0 || Math.abs(left-onset)>.5);
-      event.style.setProperty('--chord-label-bottom', `${lane*step+(ireal ? 28 : 22)}px`);
-      event.style.setProperty('--chord-leader-left',`${Math.min(0,left-onset)}px`);
-      event.style.setProperty('--chord-leader-width',`${Math.abs(left-onset)}px`);
+    return {track,entries,width:track.getBoundingClientRect().width / zoom};
+  });
+  const deficit = Math.max(0, ...rows.map(row => chordLabelRowWidth(row.entries) - row.width));
+  // Widen the whole sheet (equal-width bars) rather than squeezing the glyphs
+  // or stacking chords. The chart viewport already scrolls horizontally.
+  if (deficit > 0) sheet.style.minWidth = `${Math.ceil(baseWidth + deficit * chartBarsPerLine()) + 2}px`;
+  rows.forEach(({track,entries}) => {
+    const width = track.getBoundingClientRect().width / zoom;
+    entries.forEach(entry => { entry.onset = parseFloat(entry.event.style.left) * width / 100; });
+    const positions = packChordLabelRow(entries,width);
+    entries.forEach(({event,label,onset},index) => {
+      const shift = positions[index] - onset;
+      label.style.left = `${shift}px`;
+      label.style.top = '0px';
+      event.classList.toggle('offset-label', Math.abs(shift) > .5);
+      event.style.setProperty('--chord-label-bottom', `${ireal ? 28 : 22}px`);
     });
-    track.style.height = `${(ireal ? 40 : 54)+Math.max(0,lanes.length-1)*step}px`;
   });
 }
 

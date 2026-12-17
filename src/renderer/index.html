@@ -133,7 +133,7 @@
                 <li>Use Song to adjust title, key, tempo, tuning, and playback speed.</li>
                 <li>Edit bars from the Arrangement lane, Bar Detail, or the Table view.</li>
                 <li>Use Arrangement Follow to keep the timeline on the playback cursor.</li>
-                <li>Export the cleaned chart as TXT, CSV, JSON, or MusicXML.</li>
+                <li>Export the cleaned chart as TXT, CSV, JSON, or MusicXML, or export detected notes as MIDI.</li>
               </ol>
             </article>
 
@@ -683,6 +683,7 @@ fresh power(f, t) = max(0, current power(f, t)
               <option value="E">E</option>
               <option value="F">F</option>
               <option value="F#">F#</option>
+              <option value="Gb">G♭</option>
               <option value="G">G</option>
               <option value="Ab">Ab</option>
               <option value="A">A</option>
@@ -717,6 +718,10 @@ fresh power(f, t) = max(0, current power(f, t)
           <label>
             BPM Max
             <input id="maxBpmInput" type="number" min="60" max="300" value="190" />
+          </label>
+          <label title="For full chord and beat analysis, skip scene audio before the music. Playback and saved timestamps stay on the original recording.">
+            Analysis starts at (seconds)
+            <input id="analysisStartInput" type="number" min="0" max="3600" step="0.01" value="0" />
           </label>
           <label>
             Beat Offset (seconds)
@@ -882,6 +887,17 @@ fresh power(f, t) = max(0, current power(f, t)
             <button data-export="csv" type="button" disabled>CSV</button>
             <button data-export="json" type="button" disabled>JSON</button>
             <button data-export="musicxml" type="button" disabled>MusicXML</button>
+            <select id="midiExportTrack" aria-label="MIDI tracks">
+              <option value="all">All tracks (detected)</option>
+              <option value="all-reviewed">All tracks (with edits)</option>
+              <option value="bass">Bass (detected)</option>
+              <option value="bass-reviewed">Bass (with edits)</option>
+              <option value="drums">Drums (detected)</option>
+              <option value="drums-reviewed">Drums (with edits)</option>
+              <option value="melody">Lead melody (detected)</option>
+              <option value="melody-reviewed">Lead melody (with edits)</option>
+            </select>
+            <button data-export="midi" type="button" title="Export detected MIDI tracks, or choose a with-edits option to include current corrections" disabled>MIDI</button>
           </div>
         </div>
       </section>
@@ -1027,7 +1043,7 @@ fresh power(f, t) = max(0, current power(f, t)
                   <div class="detail-chord-row">
                     <div id="detailChordDisplay" class="detail-chord-display"></div>
                     <input id="detailChordInput" type="text" aria-label="Edit chord" hidden />
-                    <span id="detailChordConfidence" class="confidence detail-chord-confidence" title="Chord confidence" hidden></span>
+                    <span id="detailChordConfidence" class="confidence detail-chord-confidence" title="Chord match score" hidden></span>
                     <button id="detailChordEditBtn" type="button" class="detail-chord-edit" title="Edit chord" aria-label="Edit chord" aria-controls="detailChordInput" aria-expanded="false" disabled>
                       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z M13 6l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     </button>
@@ -1138,7 +1154,7 @@ fresh power(f, t) = max(0, current power(f, t)
                 <th>Bar</th>
                 <th>Section</th>
                 <th>Chord</th>
-                <th>Conf</th>
+                <th title="Chord match score, not a probability">Score</th>
                 <th>Repeat</th>
                 <th>Start</th>
                 <th>Lyrics</th>

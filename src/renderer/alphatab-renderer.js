@@ -102,9 +102,9 @@
     }
     sheet.append(header);
     if(fixture.kind==='bass'){
-      const issues=fixture.measures.flatMap(measure=>(measure.model.diagnostics||[]).map(item=>`Bar ${measure.number}, MIDI ${item.midi}, ${item.start.toFixed(3)}s: ${item.reason}`));
-      if(issues.length){const details=text('details','','alpha-chart-diagnostic');details.append(text('summary',`Bass review notes (${issues.length})`));
-        const list=text('ul','');issues.forEach(issue=>list.append(text('li',issue)));details.append(list);sheet.append(details);}
+      const issues=fixture.measures.flatMap(measure=>(measure.model.diagnostics||[]).map(item=>({...item,bar:measure.number})));
+      const details=bassNotationDiagnostics(issues,'alpha-chart-diagnostic');
+      if(details)sheet.append(details);
     }
     if(fixture.chart.timing_diagnostics?.length){const details=text('details','','alpha-chart-diagnostic');details.open=true;
       details.append(text('summary','Beat / bar alignment needs review'));const list=text('ul','');
@@ -344,6 +344,8 @@
     try{fixture=AlphaTabScore.buildFixture(kind);}catch(error){return showAlphaTabError(container,error);}
     const measures=fixture.measures.map(source=>[
       source.number,source.start,source.end,source.section,source.sectionId,Boolean(source.bar?.repeat_start),source.bar?.repeat_end,
+      // A pickup's played beats can stay unchanged when the printed meter changes.
+      source.bar?.time_signature || fixture.chart.time_signature,source.bar?.pickup_beats,
       source.model.beats,source.model.beatValue,source.model.unitDenominator,source.model.anchors,
       source.model.events.map(event=>[event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
         event.position?.string,event.position?.fret,event.tieToNext,event.tieToFollowingBar,event.tieFromPrevious,event.instruments,

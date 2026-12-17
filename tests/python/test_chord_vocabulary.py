@@ -97,6 +97,28 @@ class ChordVocabularyTests(unittest.TestCase):
                 {'pitch_class': 0, 'confidence': .95}, np, {})
             self.assertIn('missing weak G essential tone', result['reasons'])
 
+    def test_slash_chord_reason_names_the_actual_low_note_source_without_changing_the_score(self):
+        candidate = chords.parse_candidate_symbol("B13/Ab")
+        chroma = np.zeros(12)
+        chroma[[11, 3, 6, 9, 8]] = [0.23, 0.29, 0.20, 0.13, 0.15]
+        references = [
+            ({"origin": "bass"}, "bass stem"),
+            ({"origin": "accompaniment"}, "low accompaniment note"),
+            ({}, "low-note estimate"),
+        ]
+        scores = []
+        for provenance, expected_reason in references:
+            with self.subTest(provenance=provenance):
+                reference = {"pitch_class": 8, "confidence": .74, **provenance}
+                outcome = chords.score_chord_candidate(candidate, chroma, "F#", None, None, reference, np, {})
+                scores.append(outcome["raw_score"])
+                explanation = " ".join(outcome["reasons"])
+                self.assertIn(expected_reason, explanation)
+                if provenance.get("origin") != "bass":
+                    self.assertNotIn("bass stem", explanation)
+                    self.assertNotIn("combined bass/accompaniment evidence", explanation)
+        self.assertEqual(scores, [scores[0]] * len(references))
+
     def test_six_nine_keeps_a_strong_fifth_as_positive_evidence(self):
         chroma = np.full(12, .001)
         chroma[[0,2,4,9]] = (1 - .3 - .007) / 4

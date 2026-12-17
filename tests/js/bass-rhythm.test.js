@@ -301,3 +301,47 @@ test('compound meter lays out two dotted-quarter beat columns in 6/8',()=>{
   assert.equal(layout.beats.length,2);
   assert.ok(Math.abs(layout.beats[1].x-layout.beats[0].x-layout.unitWidth*6)<1e-6);
 });
+
+test('bass score and TAB show local meter changes including at a new system',()=>{
+  const {layoutBassSystem,Vex}=rhythm();
+  const bars=[{start:0,time_signature:'4/4'},{start:2,time_signature:'3/4'},{start:3.5,time_signature:'3/4'},{start:5}];
+  const source=bars.map((bar,index)=>({bar,index,barEnd:bars[index+1]?.start??7,notes:[]}));
+  const chart={time_signature:'4/4',bars};
+  const meters=m=>[m.stave,m.tab].map(stave=>stave.getModifiers()
+    .find(modifier=>modifier.getCategory()===Vex.Flow.TimeSignature.CATEGORY)?.getTimeSpec()??null);
+  const system=layoutBassSystem(source,4,chart,'Gb',900);
+  assert.deepEqual(plain(system.measures.map(meters)),[['4/4','4/4'],['3/4','3/4'],[null,null],['4/4','4/4']]);
+  assert.deepEqual(plain(layoutBassSystem([source[1]],5,chart,'Gb',400).measures.map(meters)),[['3/4','3/4']]);
+  assert.deepEqual(plain(layoutBassSystem([source[2]],5,chart,'Gb',400).measures.map(meters)),[[null,null]]);
+  assert.deepEqual(plain(layoutBassSystem([{...source[2],index:undefined}],4,chart,'Gb',400).measures.map(meters)),[['3/4','3/4']]);
+});
+
+test('a pickup in a local meter does not print its shortened beat count as the signature',()=>{
+  const {layoutBassSystem,Vex}=rhythm();
+  const bar={start:0,time_signature:'6/8',pickup_beats:2};
+  const result=layoutBassSystem([{bar,barEnd:.5,notes:[]}],4,{time_signature:'4/4'},'C',400).measures[0];
+  assert.equal(result.model.beats,2);
+  assert.equal(result.model.beatValue,8);
+  assert.equal(result.model.totalUnits,4);
+  for(const staff of [result.stave,result.tab]) {
+    assert.equal(staff.getModifiers().find(m=>m.getCategory()===Vex.Flow.TimeSignature.CATEGORY).getTimeSpec(),'6/8');
+  }
+});
+
+test('bass notation lists an undrawn clipped portion without implying the original attack was deleted',()=>{
+  const createElement=tag=>({tag,children:[],append(...items){this.children.push(...items);}});
+  const {bassRhythm,bassNotationDiagnostics}=loadScript('src/renderer/bass-view.js',
+    ['bassRhythm','bassNotationDiagnostics'],{BassTuning,document:{createElement}});
+  // This A-flat begins before the saved barline but carries into the next bar.
+  const notes=[note(42.38,44.638549,43),{...note(45.017687,45.04,44),attack_start:45.017687,continuesToNext:true}];
+  const frozen=JSON.stringify(notes);
+  const model=bassRhythm(notes,{start:42.38},45.04,{time_signature:'4/4'});
+  assert.equal(model.diagnostics.length,1);
+  assert.equal(bassNotationDiagnostics([]),null);
+  const detail=bassNotationDiagnostics(model.diagnostics.map(item=>({...item,bar:17})));
+  assert.equal(detail.tag,'details');
+  assert.match(detail.children[0].textContent,/1 bass note portion not drawn/i);
+  assert.match(detail.children[1].textContent,/original.*unchanged/i);
+  assert.match(detail.children[2].children[0].textContent,/Bar 17.*A♭2.*45\.018–45\.040 s.*22 ms/);
+  assert.equal(JSON.stringify(notes),frozen);
+});
