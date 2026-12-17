@@ -329,7 +329,16 @@ def score_chord_candidate(
     score = 0.0
     reasons: list[str] = []
     score += coverage * 3.2
-    reasons.append(f"covers {round(coverage * 100)}% of {'combined bass/accompaniment evidence' if bass_pc is not None and bass_confidence >= 0.62 else 'detected pitch energy'}")
+    origin = (bass_reference or {}).get("origin")
+    if not origin and (bass_reference or {}).get("source") == "bass stem":
+        origin = "bass"
+    low_note_source = {"bass": "the bass stem", "accompaniment": "a low accompaniment note"}.get(
+        origin, "a low-note estimate")
+    coverage_source = "detected pitch energy"
+    if bass_pc is not None and bass_confidence >= 0.62:
+        coverage_source = ("combined bass/accompaniment evidence" if origin == "bass"
+                           else f"pitch evidence with {low_note_source} as guidance")
+    reasons.append(f"covers {round(coverage * 100)}% of {coverage_source}")
     score += essential_strength * 1.55
 
     for pc in essential:
@@ -391,7 +400,7 @@ def score_chord_candidate(
             reasons.append("slash chord rejected: bass evidence is weak or mismatched")
         elif slash == bass_pc and bass_confidence >= 0.62:
             score += 0.26 * bass_confidence
-            reasons.append("slash bass accepted from high-confidence bass stem")
+            reasons.append(f"slash bass supported by {low_note_source}")
         elif bass_pc == root:
             score += 0.32 * bass_confidence
             reasons.append("bass agrees with root")
