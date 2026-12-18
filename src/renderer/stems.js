@@ -259,6 +259,16 @@ function applyStemMix() {
     }
     const stemStarted = results.some(Boolean);
     elements.audioPlayer.muted = stemStarted;
+    if (!stemStarted && solo && state.soloStem === solo) {
+      const failedSolo = audiblePlayers.find((player) => player.stem.name === solo && player.audio.error);
+      if (failedSolo) {
+        state.soloStem = null;
+        failedSolo.soloBtn?.classList.toggle("active-control", false);
+        if (typeof appendLog === "function") {
+          appendLog(`stems: ${stemLaneLabel(solo)} unavailable; playing the full mix`);
+        }
+      }
+    }
     return stemStarted;
   }).catch(() => {
     if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused) {

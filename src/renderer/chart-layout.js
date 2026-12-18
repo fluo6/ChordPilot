@@ -221,7 +221,11 @@ function finishChartLayout(preview=elements.chartPreview,registerPlayback=true) 
   let width = 700;
   fitChordBeatTracks(preview);
   const sheet=preview.querySelector('.alpha-chart, .ireal-chart, .measure-grid-chart, .chordpro-chart, .spreadsheet-chart, .numbered-chart');
-  if(sheet) width=Math.max(width,sheet.getBoundingClientRect().width);
+  const spreadsheetTable = preview.querySelector('.spreadsheet-chart-table');
+  if (spreadsheetTable?.style.width === 'min-content') {
+    // Print uses the intrinsic table width, independent of the viewport.
+    width = Math.max(width, spreadsheetTable.offsetWidth);
+  } else if (sheet) width = Math.max(width, sheet.getBoundingClientRect().width);
   preview.style.setProperty('--chart-paper-width', `${width}px`);
   if(registerPlayback)registerChartPlayback();
 }
@@ -232,6 +236,10 @@ async function prepareChartPrint() {
   renderChartPreview();
   const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint():null;
   await document.fonts.ready;
+  if (state.chartRenderer === 'spreadsheet') {
+    // A3 landscape content width after the same 12 mm margins used below.
+    fitSpreadsheetChartPrint(elements.chartPreview, Math.floor((420 - 24) * 96 / 25.4));
+  }
   finishChartLayout();
   // Preserve glyph scale on unusually dense scores by widening the page.
   const preview = elements.chartPreview;

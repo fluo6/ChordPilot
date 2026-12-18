@@ -391,5 +391,316 @@ class StemTests(unittest.TestCase):
         self.assertNotIn("PYTHONPATH", env)
 
 
+class CoherentStemBundlesTests(unittest.TestCase):
+    def test_cache_discovery_does_not_mix_groups_or_borrow_optional_stems(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            leftover = root / "aaa-partial"
+            wrong_song = root / "bbb-other"
+            good = root / "zzz-complete"
+            for folder, names in [(leftover, ("vocals", "piano")), (wrong_song, ("drums", "bass")),
+                                  (good, ("vocals", "drums", "bass", "other", "guitar"))]:
+                folder.mkdir()
+                for name in names:
+                    (folder / f"{name}.wav").touch()
+            found = stems.find_existing_stems(root, include_aux=True)
+            self.assertEqual(set(found), {"vocals", "drums", "bass", "other", "guitar"})
+            self.assertTrue(all(path.parent == good for path in found.values()))
+
+    def test_incomplete_directories_never_form_a_successful_cache_hit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for key, names in [("a", ("vocals", "drums")), ("b", ("bass", "other"))]:
+                folder = root / key
+                folder.mkdir()
+                for name in names:
+                    (folder / f"{name}.wav").touch()
+            found = stems.find_existing_stems(root)
+            self.assertEqual(set(found), {"vocals", "drums"})
+            self.assertEqual(len({p.parent for p in found.values()}), 1)
+
+    def test_misaligned_auxiliary_does_not_label_raw_other_as_a_combined_bundle(self):
+        import numpy as np
+        from scipy.io import wavfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("vocals", "drums", "bass", "other", "guitar"):
+                samples = np.zeros((20, 2), dtype=np.int16)
+                wavfile.write(str(root / f"{name}.wav"), 16000 if name == "guitar" else 8000, samples)
+            found = stems.find_existing_stems(root, include_aux=True)
+            before = (root / "other.wav").read_bytes()
+            with self.assertRaisesRegex(ValueError, "incompatible"):
+                stems._merge_six_stem_accompaniment(found)
+            self.assertEqual((root / "other.wav").read_bytes(), before)
+            self.assertFalse((root / "other_residual.wav").exists())
+            with self.assertRaisesRegex(RuntimeError, "Incomplete stem bundle"):
+                stems._build_stems_payload("cached", root, found)
+
+    @staticmethod
+    def write_bundle(folder, names):
+        import numpy as np
+        from scipy.io import wavfile
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            wavfile.write(str(folder / f"{name}.wav"), 8000, np.full((20, 2), 1000, dtype=np.int16))
+        return {name: folder / f"{name}.wav" for name in names}
+
+    def test_merge_retries_after_either_rename_without_using_the_mix_as_its_source(self):
+        from scipy.io import wavfile
+        for target in ("other_residual.wav", "other.wav"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                found = self.write_bundle(root, [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])
+                original = found["other"].read_bytes()
+                replace = Path.replace
+                def interrupt(source, dest):
+                    if Path(dest).name == target:
+                        raise PermissionError("interrupted publication")
+                    return replace(source, dest)
+                with patch.object(Path, "replace", interrupt), self.assertRaises(PermissionError):
+                    stems._merge_six_stem_accompaniment(found)
+                stems._merge_six_stem_accompaniment(found)
+                stems._merge_six_stem_accompaniment(found)
+                self.assertEqual((root / "other_residual.wav").read_bytes(), original)
+                self.assertTrue((wavfile.read(found["other"])[1] == 2999).all())
+
+    def test_cold_reopen_after_interruption_never_returns_partially_mixed_stems(self):
+        from scipy.io import wavfile
+        for target in ("other_residual.wav", "other.wav"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                originals = []
+                def separate(_source, dest, _model, **_kwargs):
+                    found = self.write_bundle(dest / "song", [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])
+                    originals.append(found["other"].read_bytes())
+                opts = {"vocal_separator": "demucs"}
+                replace = Path.replace
+                def interrupt(src, dest):
+                    if Path(dest).name == target:
+                        raise PermissionError(target)
+                    return replace(src, dest)
+                with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                     patch.object(stems, "ensure_demucs_available"), \
+                     patch.object(stems, "run_demucs_internal", side_effect=separate) as separator:
+                    with patch.object(Path, "replace", interrupt), self.assertRaises(PermissionError):
+                        stems.run_demucs(root / "song.wav", opts)
+                    reopened = stems.run_demucs(root / "song.wav", opts)
+                    cached = stems.run_demucs(root / "song.wav", opts)
+                    self.assertEqual(separator.call_count, 2)
+                self.assertEqual(cached["engine"], "demucs cached")
+                self.assertEqual(reopened["stems"], cached["stems"])
+                paths = {s["name"]: Path(s["path"]) for s in [*cached["stems"], *cached["extra_stems"]]}
+                self.assertTrue((wavfile.read(paths["other"])[1] == 2999).all())
+                self.assertEqual(paths["other_residual"].read_bytes(), originals[0])
+
+    def test_legacy_four_stems_are_reused_unchanged_but_ambiguous_six_are_not(self):
+        from scipy.io import wavfile
+        for six in (False, True):
+            with self.subTest(six=six), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                legacy = root / "cache" / "htdemucs_6s" / "song"
+                found = self.write_bundle(legacy, [*stems.STEM_NAMES, *(stems.AUX_STEM_NAMES if six else [])])
+                if six:
+                    # Indistinguishable from the old interrupted patch: mixed 'other', missing residual.
+                    sr, track = wavfile.read(found["other"])
+                    wavfile.write(str(found["other"]), sr, track * 3 - 1)
+                before = {k: p.read_bytes() for k, p in found.items()}
+                def separate(_source, dest, _model, **_kwargs):
+                    self.write_bundle(dest / "fresh", [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])
+                with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                     patch.object(stems, "ensure_demucs_available"), \
+                     patch.object(stems, "run_demucs_internal", side_effect=separate) as separator:
+                    payload = stems.run_demucs(root / "song.wav", {"vocal_separator": "demucs"})
+                self.assertEqual(before, {k: p.read_bytes() for k, p in found.items()})
+                self.assertEqual(separator.call_count, int(six))
+                self.assertEqual("extra_stems" in payload, six)
+                if six:
+                    residual = next(s for s in payload["extra_stems"] if s["name"] == "other_residual")
+                    self.assertTrue((wavfile.read(residual["path"])[1] == 1000).all())
+
+    def test_cli_fallback_does_not_publish_files_abandoned_by_the_internal_attempt(self):
+        from subprocess import CompletedProcess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            song = root / "song.wav"
+            song.touch()
+            def fail_internal(_input, output, _model, **_kwargs):
+                self.write_bundle(output / "a", stems.STEM_NAMES)
+                raise RuntimeError("simulated internal error after writing four files")
+            def complete_cli(cmd, **kwargs):
+                self.write_bundle(Path(cmd[cmd.index("--out") + 1]) / "z", [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])
+                return CompletedProcess(cmd, 0, "", "")
+            with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                 patch.object(stems, "ensure_demucs_available"), \
+                 patch.object(stems, "resolve_demucs_command", return_value=["demucs"]), \
+                 patch.object(stems, "demucs_source_wav_path", return_value=song), \
+                 patch.object(stems, "resolve_demucs_device", return_value="cpu"), \
+                 patch.object(stems, "run_demucs_internal", side_effect=fail_internal), \
+                 patch.object(stems.subprocess, "run", side_effect=complete_cli):
+                fresh = stems.run_demucs(song, {"vocal_separator": "demucs"})
+                cached = stems.run_demucs(song, {"vocal_separator": "demucs"})
+            self.assertEqual(cached["engine"], "demucs cached")
+            self.assertEqual(fresh["extra_stems"], cached["extra_stems"])
+            self.assertEqual({s["name"] for s in cached["extra_stems"]}, {"piano", "guitar", "other_residual"})
+
+
+    def test_invalid_occupied_bundle_recovers_after_interrupted_publish(self):
+        from scipy.io import wavfile
+        for missing in ("bass.wav", "other_residual.wav"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                names = [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES]
+                opts = {"vocal_separator": "demucs"}
+
+                def separate(_source, destination, _model, **_kwargs):
+                    self.write_bundle(destination / "song", names)
+
+                with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                     patch.object(stems, "ensure_demucs_available"), \
+                     patch.object(stems, "run_demucs_internal", side_effect=separate) as demucs:
+                    first = stems.run_demucs(root / "song.wav", opts)
+                    initial = Path(first["directory"])
+                    original = (initial / "other_residual.wav").read_bytes()
+                    (initial / missing).unlink()  # Deliberate damage to this test fixture only.
+                    survivors = {f.name: f.read_bytes() for f in initial.iterdir()}
+                    with patch.object(Path, "rename", side_effect=PermissionError("interrupted")), \
+                         self.assertRaisesRegex(PermissionError, "interrupted"):
+                        stems.run_demucs(root / "song.wav", opts)
+                    recovered = stems.run_demucs(root / "song.wav", opts)
+                    warm = stems.run_demucs(root / "song.wav", opts)
+                    self.assertEqual(demucs.call_count, 3)
+                self.assertNotEqual(recovered["directory"], first["directory"])
+                self.assertEqual(warm["engine"], "demucs cached")
+                self.assertEqual(warm["stems"], recovered["stems"])
+                self.assertEqual(warm["extra_stems"], recovered["extra_stems"])
+                self.assertEqual({f.name: f.read_bytes() for f in initial.iterdir()}, survivors)
+                paths = {s["name"]: Path(s["path"]) for s in warm["stems"] + warm["extra_stems"]}
+                self.assertEqual(set(paths), {*names, "other_residual"})
+                self.assertEqual(paths["other_residual"].read_bytes(), original)
+                self.assertTrue((wavfile.read(paths["other"])[1] == 2999).all())
+
+    def test_concurrent_recovery_preserves_and_reuses_complete_winner(self):
+        import numpy as np
+        from scipy.io import wavfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opts = {"vocal_separator": "demucs"}
+            names = [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES]
+            separator_calls = 0
+
+            def separate(_source, destination, _model, **_kwargs):
+                nonlocal separator_calls
+                separator_calls += 1
+                generated = self.write_bundle(destination / "song", names)
+                # Distinguish the first recoverer's staged mix from the competitor's.
+                wavfile.write(generated["bass"], 8000, np.full((20, 2), separator_calls, dtype=np.int16))
+
+            def run():
+                return stems.run_demucs(root / "song.wav", opts)
+
+            real_rename = Path.rename
+            competitor = []
+
+            def publish_after_competitor(source, destination):
+                if not competitor and separator_calls == 2:
+                    with patch.object(Path, "rename", real_rename):
+                        competitor.append(run())
+                return real_rename(source, destination)
+
+            with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                 patch.object(stems, "ensure_demucs_available"), \
+                 patch.object(stems, "run_demucs_internal", side_effect=separate):
+                damaged = Path(run()["directory"])
+                (damaged / "bass.wav").unlink()
+                with patch.object(Path, "rename", publish_after_competitor):
+                    loser = run()
+                warm = run()
+            self.assertEqual(separator_calls, 3)
+            self.assertEqual(loser["engine"], "demucs cached")
+            self.assertEqual(loser["directory"], competitor[0]["directory"])
+            self.assertEqual(warm["stems"], competitor[0]["stems"])
+            recovered_bass = Path(loser["directory"]) / "bass.wav"
+            self.assertTrue((wavfile.read(recovered_bass)[1] == 3).all())
+            self.assertFalse((damaged / "bass.wav").exists())
+
+    def test_publish_inventory_recovers_lost_optional_stems_but_accepts_real_subsets(self):
+        from scipy.io import wavfile
+        cases = (
+            ((), ()),
+            (("piano",), ()),
+            (("piano", "guitar"), ()),
+            (("piano", "guitar"), ("piano",)),
+            (("piano", "guitar"), ("piano", "guitar")),
+            (("piano",), ("piano", "other_residual")),
+        )
+        for auxiliaries, removed in cases:
+            with self.subTest(auxiliaries=auxiliaries, removed=removed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                names = [*stems.STEM_NAMES, *auxiliaries]
+                opts = {"vocal_separator": "demucs"}
+                with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                     patch.object(stems, "ensure_demucs_available"), \
+                     patch.object(stems, "run_demucs_internal",
+                                  side_effect=lambda _, dest, *a, **kw: self.write_bundle(dest / "song", names)) as demucs:
+                    first = stems.run_demucs(root / "song.wav", opts)
+                    damaged = Path(first["directory"])
+                    for name in removed:
+                        (damaged / f"{name}.wav").unlink()
+                    remaining = {f.name: f.read_bytes() for f in damaged.glob("*.wav")}
+                    recovered = stems.run_demucs(root / "song.wav", opts)
+                    warm = stems.run_demucs(root / "song.wav", opts)
+                self.assertEqual(demucs.call_count, 1 + bool(removed))
+                self.assertEqual(warm["engine"], "demucs cached")
+                self.assertEqual(recovered["stems"], warm["stems"])
+                self.assertEqual(recovered.get("extra_stems"), warm.get("extra_stems"))
+                self.assertEqual({f.name: f.read_bytes() for f in damaged.glob("*.wav")}, remaining)
+                expected_extras = {*auxiliaries, "other_residual"} if auxiliaries else set()
+                self.assertEqual({s["name"] for s in warm.get("extra_stems", [])}, expected_extras)
+                sample = (1000, 1999, 2999)[len(auxiliaries)]
+                other = next(s["path"] for s in warm["stems"] if s["name"] == "other")
+                self.assertTrue((wavfile.read(other)[1] == sample).all())
+
+    def test_manifest_loss_malformed_metadata_and_truncated_audio_are_not_cache_hits(self):
+        for damage in ("missing inventory", "malformed inventory", "truncated bass"):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                options = {"vocal_separator": "demucs"}
+                with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                     patch.object(stems, "ensure_demucs_available"), \
+                     patch.object(stems, "run_demucs_internal", side_effect=lambda _, dest, *a, **kw:
+                                  self.write_bundle(dest / "song", [*stems.STEM_NAMES, "guitar"])) as demucs:
+                    first = stems.run_demucs(root / "song.wav", options)
+                    path = Path(first["directory"])
+                    if damage == "truncated bass":
+                        bass = path / "bass.wav"
+                        bass.write_bytes(bass.read_bytes()[:-4])
+                    elif damage == "missing inventory":
+                        (path / "stem-inventory.json").unlink(missing_ok=True)
+                    else:
+                        (path / "stem-inventory.json").write_text("{not json")
+                    repaired = stems.run_demucs(root / "song.wav", options)
+                    warm = stems.run_demucs(root / "song.wav", options)
+                self.assertEqual(demucs.call_count, 2)
+                self.assertNotEqual(first["directory"], repaired["directory"])
+                self.assertEqual(warm["engine"], "demucs cached")
+                self.assertEqual(repaired["stems"], warm["stems"])
+
+    def test_previous_versioned_cache_has_unknown_original_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "cache" / "bundles-v2" / "htdemucs_6s"
+            archive = self.write_bundle(old, [*stems.STEM_NAMES, "guitar"])
+            stems._merge_six_stem_accompaniment(archive)
+            before = {f.name: f.read_bytes() for f in old.iterdir()}
+            with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                 patch.object(stems, "ensure_demucs_available"), \
+                 patch.object(stems, "run_demucs_internal", side_effect=lambda _, dest, *a, **kw:
+                              self.write_bundle(dest / "song", [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])) as demucs:
+                published = stems.run_demucs(root / "song.wav", {"vocal_separator": "demucs"})
+            demucs.assert_called_once()
+            self.assertNotEqual(Path(published["directory"]), old)
+            self.assertEqual({f.name: f.read_bytes() for f in old.iterdir()}, before)
+            self.assertEqual({s["name"] for s in published["extra_stems"]}, {"piano", "guitar", "other_residual"})
+
 if __name__ == "__main__":
     unittest.main()

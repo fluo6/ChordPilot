@@ -122,6 +122,46 @@ test("stem playback keeps source audible when stems cannot start", async () => {
   assert.equal(audioPlayer.muted, true);
 });
 
+test("an unreadable solo clears only the current solo and keeps the mix audible", async () => {
+  let finishOld;
+  let indicator = false;
+  const logs = [];
+  const audioPlayer = { currentTime: 4, muted: false, paused: false };
+  const piano = {
+    stem: { name: "piano" },
+    isExtra: true,
+    audio: { currentTime: 4, error: { code: 4 }, pause() {}, play: () => new Promise((_res, reject) => { finishOld = reject; }) },
+    soloBtn: { classList: { toggle: (_name, value) => { indicator = value; } } },
+    muted: true
+  };
+  const guitar = {
+    stem: { name: "guitar" },
+    isExtra: true,
+    audio: { currentTime: 4, pause() {}, play: () => Promise.resolve() },
+    muted: true
+  };
+  const state = { currentView: "analysis", soloStem: "piano", stemPlayers: [piano, guitar] };
+  const { applyStemMix } = loadScript("src/renderer/stems.js", ["applyStemMix"], {
+    state, elements: { audioPlayer }, appendLog: (line) => logs.push(line)
+  });
+  const old = applyStemMix();
+  state.soloStem = "guitar";
+  assert.equal(await applyStemMix(), true);
+  finishOld(new Error("media unavailable"));
+  assert.equal(await old, false);
+  assert.equal(state.soloStem, "guitar");
+  assert.equal(audioPlayer.muted, true);
+  assert.deepEqual(logs, []);
+
+  state.soloStem = "piano";
+  piano.audio.play = () => Promise.reject(new Error("media unavailable"));
+  assert.equal(await applyStemMix(), false);
+  assert.equal(state.soloStem, null);
+  assert.equal(indicator, false);
+  assert.equal(audioPlayer.muted, false);
+  assert.match(logs[0], /piano.*full mix/i);
+});
+
 test("stem volume slider updates live stem playback", async () => {
   const audioPlayer = { muted: false, paused: false };
   let resolveStemPlay;
