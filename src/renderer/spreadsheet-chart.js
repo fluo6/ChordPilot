@@ -35,8 +35,8 @@ function spreadsheetSectionColour(section, index) {
   return ['#cfe2f3', '#d9ead3', '#fce5cd', '#ead1dc'][index % 4];
 }
 
-function spreadsheetChartModel() {
-  const settings = spreadsheetChartSettings(state.spreadsheetChart), chart = state.chart;
+function spreadsheetChartModel(options = state.spreadsheetChart) {
+  const settings = spreadsheetChartSettings(options), chart = state.chart;
   const clean = value => String(value ?? '').replace(/[\t\r\n\0]+/g, ' ');
   const measures = chart.bars.map((bar, index) => {
     const signature = bar.time_signature || chart.time_signature || '4/4';
@@ -78,8 +78,9 @@ function spreadsheetChartModel() {
 function spreadsheetChartTable(model, interactive = false) {
   const table = document.createElement('table');
   table.className = 'spreadsheet-chart-table';
+  table.dataset.barsPerLine = String(model.settings.barsPerLine);
   table.setAttribute('aria-label', 'Spreadsheet chord chart');
-  table.style.cssText = 'border-collapse:collapse;table-layout:fixed;width:100%;font-family:Arial,sans-serif;font-size:12pt;color:#171717;background:#ffffff;';
+  table.style.cssText = 'border-collapse:collapse;table-layout:auto;width:100%;font-family:Arial,sans-serif;font-size:12pt;color:#171717;background:#ffffff;';
   if (!interactive) table.style.width = `${90 + 64 * (model.columns - 1)}px`;
   const columns = document.createElement('colgroup');
   for (let i = 0; i < model.columns; i++) {
@@ -94,7 +95,7 @@ function spreadsheetChartTable(model, interactive = false) {
     row.cells.forEach(cell => {
       const td = document.createElement('td');td.textContent = interactive ? cell.text : spreadsheetCellText(cell.text);
       const colour = row.spacer || cell.section ? '#ffffff' : row.colour;
-      td.style.cssText = `background-color:${colour};color:#171717;font-family:Arial,sans-serif;font-size:12pt;vertical-align:middle;text-align:left;white-space:normal;overflow-wrap:anywhere;`;
+      td.style.cssText = `background-color:${colour};color:#171717;font-family:Arial,sans-serif;font-size:12pt;vertical-align:middle;text-align:left;white-space:${cell.section ? 'normal' : 'nowrap'};`;
       if (row.spacer) td.style.cssText += 'height:12px;padding:0;border:0;';
       else {
         td.style.cssText += `height:28px;padding:6px;border:0;${cell.section ? 'font-size:10pt;' : `border-bottom:1px solid #d5dce2;border-left:${cell.barStart ? '2px solid #607580' : '1px solid #d5dce2'};`}`;
@@ -135,6 +136,21 @@ function renderSpreadsheetChart(container) {
     meta.textContent += ' · Set a valid song key to display number roots; letter roots are preserved meanwhile.';
   sheet.append(title, meta, spreadsheetChartTable(spreadsheetChartModel(), true));
   container.append(sheet);
+}
+
+function fitSpreadsheetChartPrint(preview, maxWidth) {
+  let table = preview.querySelector('.spreadsheet-chart-table');
+  if (!table) return;
+  const settings = spreadsheetChartSettings(state.spreadsheetChart);
+  // Keep the chosen grouping where possible, then retry with fewer whole bars.
+  table.style.width = 'min-content';
+  for (const barsPerLine of [6, 4, 2, 1]) {
+    if (barsPerLine >= settings.barsPerLine || table.offsetWidth <= maxWidth) continue;
+    const next = spreadsheetChartTable(spreadsheetChartModel({ ...settings, barsPerLine }), true);
+    next.style.width = 'min-content';
+    table.replaceWith(next);
+    table = next;
+  }
 }
 
 function spreadsheetCellText(value) {
