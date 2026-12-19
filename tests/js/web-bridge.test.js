@@ -105,7 +105,7 @@ function bridgeEnvironment(overrides = {}) {
     fetch,
     FormData: TestFormData,
     EventSource: window.EventSource,
-    Blob: class Blob {},
+    Blob,
     URL: window.URL,
     setTimeout: window.setTimeout,
     clearTimeout: window.clearTimeout
@@ -339,6 +339,25 @@ test("saveSession persists before downloading and keeps the renderer path opaque
   assert.equal(runtime.calls[0][0], "/api/sessions");
   assert.equal(runtime.calls[1][0], "/api/sessions/session-id/download");
   assert.deepEqual(plain(result), { path: "session-id" });
+});
+
+test("large web sessions use the existing disk upload before downloading", async () => {
+  const runtime = bridgeEnvironment({
+    fetch: async (url, init) => {
+      runtime.calls.push([url, init]);
+      if (url === "/api/sessions/import") return response({ id: "large-id", downloadUrl: "/api/sessions/large-id/download" });
+      if (url === "/api/sessions/large-id/download") return response({ bytes: "session" });
+      return response({ error: { code: "PAYLOAD_TOO_LARGE", message: "Request body is too large." } }, { ok: false, status: 413 });
+    }
+  });
+  // UTF-8 bytes, not JS string length, determine which route fits.
+  const session = { app: "ChordPilot", version: 1, chart: { notes: "音".repeat(4 * 1024 * 1024) } };
+  assert.deepEqual(plain(await runtime.bridge.saveSession(session)), { path: "large-id" });
+  assert.deepEqual(runtime.calls.map(([url]) => url), ["/api/sessions/import", "/api/sessions/large-id/download"]);
+  const [[field, file]] = runtime.calls[0][1].body.entries;
+  assert.equal(field, "session");
+  assert.equal(file.type, "application/json");
+  assert.equal(await file.text(), JSON.stringify(session));
 });
 
 test("openSession selects a stored session and imports an uploaded session", async () => {
