@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 sys.path.insert(0, str(BACKEND))
@@ -111,6 +112,18 @@ class ChordSignalTests(unittest.TestCase):
         ranked, libraries = chords.rank_chord_candidates(np.zeros(12), "C", None, None, None, np, {"simplify_chords": True})
         self.assertEqual(ranked[0]["chord"], "N.C.")
         self.assertEqual(libraries, [])
+
+
+    def test_exact_raw_score_ties_are_independent_of_candidate_order(self):
+        chroma = np.zeros(12)
+        chroma[[4, 6, 11]] = 1  # E, F-sharp, B: Esus2 and Bsus4 share all three notes.
+        candidates = [chords.parse_candidate_symbol(symbol) for symbol in ("Esus2", "Bsus4", "Emaj9", "F#7sus4")]
+        expected = [("Bsus4", 5.222), ("Esus2", 5.222), ("F#7sus4", 4.5763), ("Emaj9", 3.8603)]
+        for order in (candidates, candidates[::-1]):
+            with patch.object(chords, "generate_chord_candidates", return_value=(order, [])):
+                ranked, _ = chords.rank_chord_candidates(chroma, "E", None, None, None, np, {})
+            self.assertEqual([(item["chord"], item["raw_score"]) for item in ranked], expected)
+            self.assertEqual(ranked[0]["score"], ranked[1]["score"])
 
 
 if __name__ == "__main__":

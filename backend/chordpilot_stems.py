@@ -262,7 +262,8 @@ def _published_stem_slot(published: Path, cache_tag: str) -> tuple[Path, dict[st
     return repairs / str(int(generations[-1].name) + 1 if generations else 1), {}
 
 
-def _build_stems_payload(engine: str, stems_dir: Path, found: dict[str, Path]) -> dict[str, Any]:
+def _build_stems_payload(engine: str, stems_dir: Path, found: dict[str, Path], *,
+                         model_name: str | None = None, vocal_model: str | None = None) -> dict[str, Any]:
     if not _bundle_complete(found):
         raise RuntimeError("Incomplete stem bundle")
     payload: dict[str, Any] = {
@@ -271,6 +272,10 @@ def _build_stems_payload(engine: str, stems_dir: Path, found: dict[str, Path]) -
         "directory": str(stems_dir),
         "stems": [stem_info(name, found[name]) for name in STEM_NAMES],
     }
+    if model_name:
+        payload["model"] = model_name
+    if vocal_model:
+        payload["vocal_model"] = Path(vocal_model).name
     extra = [stem_info(name, found[name]) for name in AUX_STEM_NAMES if name in found]
     residual = found["other"].with_name("other_residual.wav")
     if extra and residual.is_file():
@@ -315,14 +320,14 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
     stems_dir, existing = _published_stem_slot(published, cache_tag)
     if _bundle_complete(existing):
         log(f"stems: using cached {cache_tag} stems")
-        return _build_stems_payload("demucs cached", stems_dir, existing)
+        return _build_stems_payload("demucs cached", stems_dir, existing, model_name=model_name, vocal_model=roformer_model)
 
     if stems_dir == published / cache_tag:
         legacy = cache_dir / cache_tag
         existing = find_existing_stems(legacy, include_aux=True)
         if (set(existing) == set(STEM_NAMES)
                 and not existing["other"].with_name("other_residual.wav").exists()):
-            return _build_stems_payload("demucs cached", legacy, existing)
+            return _build_stems_payload("demucs cached", legacy, existing, model_name=model_name)
     # Unversioned six-stem bundles may be ambiguous. Don't modify or guess
     # at them, and don't downgrade a damaged published bundle to legacy four.
     published.mkdir(parents=True, exist_ok=True)
@@ -348,7 +353,7 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
             except OSError:
                 next_slot, winner = _published_stem_slot(published, cache_tag)
                 if _bundle_complete(winner):
-                    return _build_stems_payload("demucs cached", next_slot, winner)
+                    return _build_stems_payload("demucs cached", next_slot, winner, model_name=model_name, vocal_model=roformer_model)
                 if next_slot == stems_dir:
                     raise  # The destination did not change: this is not a race.
                 stems_dir = next_slot
@@ -357,7 +362,7 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
                 break
 
     log("stems: separation complete")
-    return _build_stems_payload(engine, stems_dir, found)
+    return _build_stems_payload(engine, stems_dir, found, model_name=model_name, vocal_model=roformer_model)
 
 
 def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model: str | None,
@@ -560,7 +565,7 @@ def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs
 
     _merge_six_stem_accompaniment(written)
     log("stems: separation complete")
-    return _build_stems_payload(f"demucs {model_name} internal", stems_dir, written)
+    return _build_stems_payload(f"demucs {model_name} internal", stems_dir, written, model_name=model_name)
 
 def demucs_error_summary(stdout: str, stderr: str) -> str:
     lines = []

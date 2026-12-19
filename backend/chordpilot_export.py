@@ -120,10 +120,24 @@ def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: fl
     units = event_offset_quarters(chart, bar_start, event_start) / (4.0 / max(1, denominator))
     return f"{units:.3g}"
 
-def export_chart(chart_path: str, format_name: str, output_path: str) -> dict[str, Any]:
-    chart = json.loads(Path(chart_path).read_text(encoding="utf8"))
+def export_chart(chart_path: str, format_name: str, output_path: str, *,
+                 reviewed_melody_contour: str | None = None, midi_track: str = 'all') -> dict[str, Any]:
+    input_bytes = Path(chart_path).read_bytes()
+    chart = json.loads(input_bytes.decode("utf8"))
     destination = Path(output_path)
     format_key = format_name.lower()
+
+    contour = None
+    if reviewed_melody_contour is not None:
+        if format_key != 'midi' or midi_track not in ('all','melody'):
+            raise ValueError('Reviewed contour needs all tracks or melody MIDI.')
+        from chordpilot_melody_bends import load_melody_contour
+        if not isinstance(chart, dict) or not isinstance(chart.get('chart'), dict):
+            raise ValueError('Reviewed contour requires the original saved session.')
+        chart = {**chart['chart'], 'midi_track': midi_track}
+        contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
+        if destination.resolve() in (Path(chart_path).resolve(), Path(reviewed_melody_contour).resolve()):
+            raise ValueError('Write MIDI to a separate output file.')
 
     if format_key == "txt":
         destination.write_text(render_txt(chart), encoding="utf8")
@@ -134,7 +148,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str) -> dict[st
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
     elif format_key == "midi":
-        destination.write_bytes(render_midi(chart))
+        destination.write_bytes(render_midi(chart, reviewed_melody_contour=contour))
     else:
         raise ValueError(f"Unsupported export format: {format_name}")
 

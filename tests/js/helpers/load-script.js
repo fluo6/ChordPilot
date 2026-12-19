@@ -6,7 +6,9 @@ const root = path.resolve(__dirname, "..", "..", "..");
 
 function loadScript(relativePath, exportNames, globals = {}) {
   const filename = path.join(root, relativePath);
-  const source = fs.readFileSync(filename, "utf8");
+  const prelude = relativePath === "src/renderer/stems.js"
+    ? fs.readFileSync(path.join(root, "src/renderer/stem-manifest.js"), "utf8") + "\n" : "";
+  const source = prelude + fs.readFileSync(filename, "utf8");
   const context = vm.createContext({
     console,
     setTimeout,

@@ -1,9 +1,12 @@
-"""Dependency-free SMF type 1 export of existing ChordPilot detections."""
+"""SMF type 1 export of ChordPilot detections and optional generated accompaniment."""
 from bisect import bisect_right
 from math import isfinite
 from struct import pack
 
+from chordpilot_melody_bends import bend_messages
+
 PPQ = 960
+ACCOMPANIMENT_NAME = "Generated accompaniment (chart chords)"
 GM_DRUMS = {"kick": 36, "snare": 38, "hihat": 42, "tom": 47, "cymbal": 49}
 
 
@@ -63,7 +66,7 @@ def _notes(events, drum=False, reviewed_bass=False):
     return groups
 
 
-def _performance(groups, channel, name, program, to_tick):
+def _performance(groups, channel, name, program, to_tick, melody_contour=None):
     events = [(0, 0, _meta(3, name.encode("ascii")))]
     if program is not None:
         events.append((0, 0, bytes([192 | channel, program])))
@@ -91,6 +94,8 @@ def _performance(groups, channel, name, program, to_tick):
             # Rhythm confidence is not loudness, so velocity is intentionally neutral.
             events.extend([(left, 2, bytes([144 | channel, note, 80])),
                            (right, 1, bytes([128 | channel, note, 0]))])
+    if melody_contour:
+        events.extend(bend_messages(melody_contour, groups, channel, to_tick))
     return _track(events)
 
 
@@ -104,7 +109,7 @@ def _signature(value):
     return None
 
 
-def _clock(chart, bars):
+def _clock(chart, bars, name="Tempo"):
     bpm = chart.get("tempo")
     if not _number(bpm) or not 4 <= bpm <= 1000:
         bpm = 120
@@ -139,7 +144,7 @@ def _clock(chart, bars):
         segment = bisect_right(moments, seconds) - 1
         return ticks[segment] + round((seconds - moments[segment]) * PPQ * 1_000_000 / micros[segment])
 
-    events = [(0, 0, _meta(3, b"Tempo"))]
+    events = [(0, 0, _meta(3, name.encode("ascii")))]
     events.extend((tick, 0, _meta(81, us.to_bytes(3, "big"))) for tick, us in zip(ticks, micros))
     previous = None
     for second, (count, denominator) in sorted(marks.items()):
@@ -151,7 +156,57 @@ def _clock(chart, bars):
     return _track(events), tick_at
 
 
-def render_midi(chart):
+def _accompaniment(events):
+    """Block piano voicings from supported chart symbols, never inferred performance."""
+    import re
+    from chordpilot_chords import parse_candidate_symbol, CHORD_QUALITIES
+
+    def voicing(symbol):
+        if not isinstance(symbol, str):
+            return ()
+        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj")
+        parts = re.fullmatch(r"([A-Ga-g][#b]?)(.*?)(?:/([A-Ga-g][#b]?))?", clean)
+        if not parts:
+            return ()
+        _, suffix, _ = parts.groups()
+        # The recognition parser intentionally simplifies some unknown qualities.
+        # Gate it on named formulas and exact aliases, never a guess.
+        suffix = re.sub(r"\(([#b]\d+)\)$", r"\1", suffix)
+        suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13",
+                  "maj": "", "min": "m", "sus": "sus4",
+                  "69": "6/9", "m69": "m6/9"}.get(suffix, suffix)
+        if suffix not in CHORD_QUALITIES:
+            return ()
+        base, _, slash = parts.groups()
+        candidate = parse_candidate_symbol(base + suffix + (f"/{slash}" if slash else ""))
+        if candidate is None:
+            return ()
+        root, bass = candidate["root"], candidate["bass"]
+        lowest = root if bass is None else bass
+        return (48 + lowest, *(60 + root + interval for interval in CHORD_QUALITIES[suffix]["intervals"]
+                               if (root + interval) % 12 != lowest))
+
+    spans = []
+    for e in _list(events):
+        if not isinstance(e, dict):
+            continue
+        left, right = e.get("start"), e.get("end")
+        if not _number(left) or not _number(right) or not 0 <= left < right:
+            continue
+        spans.append((left, right, voicing(e.get("chord"))))
+    runs = []
+    for left, right, notes in sorted(spans):
+        if runs and left < runs[-1][1] - 1e-6:
+            raise ValueError("Generate accompaniment from non-overlapping chart chord events.")
+        if runs and notes == runs[-1][2] and abs(left - runs[-1][1]) <= 1e-6:
+            runs[-1] = (runs[-1][0], right, notes)
+        else:
+            runs.append((left, right, notes))
+    return _notes([{"start": left, "end": right, "midi": midi}
+                   for left, right, notes in runs for midi in notes])
+
+
+def render_midi(chart, *, reviewed_melody_contour=None):
     bars = [bar for bar in _list(chart.get("bars")) if isinstance(bar, dict)]
     bass = [event for bar in bars for event in _list(bar.get("bass_events"))]
     sources = {
@@ -160,12 +215,19 @@ def render_midi(chart):
         "melody": (_notes(_events(chart.get("melody"))), 1, "Lead melody", 53),
     }
     choice = chart.get("midi_track", "all")
-    if choice not in ("all", "bass", "drums", "melody"):
-        raise ValueError("Choose all tracks, bass, drums, or melody for MIDI export.")
+    if choice not in ("all", "bass", "drums", "melody", "accompaniment"):
+        raise ValueError("Choose all tracks, bass, drums, melody, or generated accompaniment for MIDI export.")
+    if choice == "accompaniment" or (choice == "all" and "accompaniment_events" in chart):
+        generated = _accompaniment(chart.get("accompaniment_events"))
+        if not generated:
+            raise ValueError("No supported chart chords to generate accompaniment.")
+        sources["accompaniment"] = (generated, 2, ACCOMPANIMENT_NAME, 0)
     chosen = sources.values() if choice == "all" else (sources[choice],)
     if not any(groups for groups, *_ in chosen):
         track = "bass, drum, or melody" if choice == "all" else choice
         raise ValueError(f"No detected {track} notes to export as MIDI.")
-    clock, to_tick = _clock(chart, bars)
-    parts = [_performance(*source, to_tick=to_tick) for source in chosen if source[0]]
+    clock, to_tick = _clock(chart, bars, ACCOMPANIMENT_NAME if choice == "accompaniment" else "Tempo")
+    parts = [_performance(*source, to_tick=to_tick,
+                          melody_contour=reviewed_melody_contour if source is sources["melody"] else None)
+             for source in chosen if source[0]]
     return b"MThd" + pack(">IHHH", 6, 1, len(parts) + 1, PPQ) + clock + b"".join(parts)

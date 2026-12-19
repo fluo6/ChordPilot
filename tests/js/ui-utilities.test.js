@@ -103,7 +103,7 @@ test("stem playback keeps source audible when stems cannot start", async () => {
     editorPanel: "analysis",
     soloStem: null,
     stemPlayers: [{
-      stem: { name: "vocals" },
+      stem: { name: "vocals", url: "vocals.wav" },
       audio: rejectedAudio,
       soloBtn: null,
       muteBtn: null,
@@ -128,14 +128,14 @@ test("an unreadable solo clears only the current solo and keeps the mix audible"
   const logs = [];
   const audioPlayer = { currentTime: 4, muted: false, paused: false };
   const piano = {
-    stem: { name: "piano" },
+    stem: { name: "piano", url: "piano.wav" },
     isExtra: true,
     audio: { currentTime: 4, error: { code: 4 }, pause() {}, play: () => new Promise((_res, reject) => { finishOld = reject; }) },
     soloBtn: { classList: { toggle: (_name, value) => { indicator = value; } } },
     muted: true
   };
   const guitar = {
-    stem: { name: "guitar" },
+    stem: { name: "guitar", url: "guitar.wav" },
     isExtra: true,
     audio: { currentTime: 4, pause() {}, play: () => Promise.resolve() },
     muted: true
@@ -167,7 +167,7 @@ test("stem volume slider updates live stem playback", async () => {
   let resolveStemPlay;
   let playCalls = 0;
   const player = {
-    stem: { name: "vocals" },
+    stem: { name: "vocals", url: "vocals.wav" },
     audio: {
       currentTime: 0,
       volume: 0.8,
