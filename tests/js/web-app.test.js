@@ -822,6 +822,33 @@ test("session import validates portable JSON before saving and removes the tempo
   assert.deepEqual(fs.readdirSync(path.join(runtime.root, "data", "tmp")), []);
 });
 
+test("large session round trip retains media and chart data through disk upload", async (t) => {
+  const runtime = await startTestServer(t);
+  const audio = await uploadFixture(runtime, "mix.wav", "MIX");
+  const notes = "音".repeat(4 * 1024 * 1024);
+  const session = { app: "ChordPilot", version: 1, audio, ui: { currentTime: 2 },
+    chart: { title: "Large chart", bars: [{ start: 0, chord: "C/E", notes }] } };
+  assert.equal((await postJson(runtime, "/api/sessions", session)).status, 413);
+  const imported = await importSessionFixture(runtime, session);
+  assert.equal(imported.status, 200);
+  const { id } = await imported.json();
+  const reopened = await (await fetch(`${runtime.url}/api/sessions/${id}`)).json();
+  assert.equal(reopened.session.audio.id, audio.id);
+  assert.equal(reopened.session.chart.bars[0].notes, notes);
+  assert.equal(reopened.session.ui.currentTime, 2);
+  assert.deepEqual(fs.readdirSync(path.join(runtime.root, "data", "tmp")), []);
+});
+
+test("session upload has a separate finite cap and removes an oversized temporary file", async (t) => {
+  const runtime = await startTestServer(t);
+  const form = new FormData();
+  form.append("session", new Blob([Buffer.alloc((32 * 1024 * 1024) + 1)]), "oversize.json");
+  const result = await fetch(`${runtime.url}/api/sessions/import`, { method: "POST", body: form });
+  assert.equal(result.status, 413);
+  assert.deepEqual(fs.readdirSync(path.join(runtime.root, "data", "tmp")), []);
+  assert.deepEqual(runtime.storage.listSessions(), []);
+});
+
 test("session save strips client filesystem paths while retaining opaque media references", async (t) => {
   const runtime = await startTestServer(t);
   const known = await uploadFixture(runtime, "known.wav", "KNOWN");

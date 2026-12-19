@@ -237,7 +237,14 @@
     },
 
     async saveSession(session) {
-      const result = await postJson("/api/sessions", session);
+      const json = JSON.stringify(session);
+      const file = new Blob([json], { type: "application/json" });
+      // Larger sessions use the existing bounded, disk-backed import path.
+      const result = file.size > 10 * 1024 * 1024
+        ? await uploadFile("/api/sessions/import", "session", file)
+        : await requestJson("/api/sessions", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: json
+        });
       await downloadFrom(result.downloadUrl, "chordpilot-session.chordpilot-session.json");
       return { path: result.id };
     },

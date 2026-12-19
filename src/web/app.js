@@ -13,7 +13,8 @@ const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "aif", "aiff", "flac", "m4a"]);
 const AUDIO_FORMAT_MESSAGE = "Upload an MP3, WAV, AIF, AIFF, FLAC, or M4A audio file.";
 const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi"]);
 const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
-const SESSION_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024;
+// The disk-backed session path can handle larger charts without raising the generic JSON limit.
+const SESSION_UPLOAD_LIMIT_BYTES = 32 * 1024 * 1024;
 
 function inlineFilename(name) {
   return path.basename(String(name || "media"))
