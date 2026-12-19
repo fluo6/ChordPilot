@@ -283,9 +283,15 @@ class StemTests(unittest.TestCase):
                  patch.object(stems, "run_demucs_internal", side_effect=fake_internal) as dem_mock, \
                  patch.object(stems, "dereverb_audio", return_value=dry_oth) as dry_mock, \
                  patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p)}):
-                res = stems.run_demucs(song, {"demucs_model": "htdemucs_6s", "vocal_separator": "roformer", "dereverb": True})
+                options = {"demucs_model": "htdemucs_6s", "vocal_separator": "roformer", "dereverb": True}
+                res = stems.run_demucs(song, options)
+                cached = stems.run_demucs(song, options)
 
             self.assertTrue(res["ok"])
+            self.assertEqual(res["model"], "htdemucs_6s")
+            selected_model = sep_mock.call_args.args[2]
+            self.assertEqual(res["vocal_model"], Path(selected_model).name)
+            self.assertEqual((cached["model"], cached["vocal_model"]), (res["model"], res["vocal_model"]))
             self.assertTrue(res["directory"].endswith("htdemucs_6s-roformer-dry"))
             self.assertEqual([s["name"] for s in res["extra_stems"]], ["piano", "other_residual"])
             sep_mock.assert_called_once()

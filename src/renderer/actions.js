@@ -685,6 +685,9 @@ function midiExportData(chart, track = 'all') {
   const events = (source, fields) => (Array.isArray(source) ? source : [])
     .filter(event => event && typeof event === 'object')
     .map(event => Object.fromEntries(fields.map(key => [key,event[key]])));
+  const withAccompaniment = ['accompaniment','all-with-accompaniment','all-reviewed-with-accompaniment'].includes(track);
+  if (track === 'all-with-accompaniment') track = 'all';
+  if (track === 'all-reviewed-with-accompaniment') track = 'all-reviewed';
   const allEdits = track === 'all-reviewed';
   const bassEdits = allEdits || track === 'bass-reviewed';
   const drumEdits = allEdits || track === 'drums-reviewed';
@@ -710,10 +713,16 @@ function midiExportData(chart, track = 'all') {
   const melodyEvents = melodyEdits && chart.melody?.ok ? reviewedMelodyTrack(chart) : chart.melody?.events;
   const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : melodyEdits ? 'melody' : track;
   const wants = name => selection === 'all' || selection === name;
-  const suffix = allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '';
+  const suffix = [allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '',
+    withAccompaniment ? 'generated accompaniment' : ''].filter(Boolean).join(' + ');
   return {
     title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
+    ...(withAccompaniment ? {accompaniment_events: chart.bars.flatMap((bar,index) =>
+      // Missing or empty means the displayed legacy summary. A populated list
+      // is authoritative for playback: do not fill silent spans between events.
+      events(Array.isArray(bar.chord_events) && bar.chord_events.length ? bar.chord_events : barChordEvents(bar,barEnd(index)),
+        ['start','end','chord']))} : {}),
     bars: chart.bars.map((bar, index) => {
       const end = barEnd(index);
       const bassReviewed = bassEdits && Array.isArray(bar.transcription_review?.bass?.events);

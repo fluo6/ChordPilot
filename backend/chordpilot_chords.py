@@ -600,7 +600,8 @@ def rank_chord_candidates(
         if target and best_score - target['raw_score'] <= bonus:
             target['raw_score'] = round(target['raw_score'] + bonus, 4)
             target['reasons'] = ['early chord retained: measured root fades while chord tones persist', *target['reasons']][:5]
-    scored.sort(key=lambda item: item["raw_score"], reverse=True)
+    # Equal evidence should not inherit the hash order of the candidate set.
+    scored.sort(key=lambda item: (-item["raw_score"], item["chord"]))
     best = float(scored[0]["raw_score"])
     worst = float(scored[min(len(scored) - 1, 8)]["raw_score"]) if len(scored) > 1 else best - 1.0
     spread = max(0.65, best - worst)

@@ -203,3 +203,57 @@ test('reviewed bass exports start and end provenance independently',()=>{
   assert.equal(gap.reviewed_end,true);
   assert.equal(JSON.stringify(midiExportData(chart,'bass')),raw);
 });
+
+test('generated accompaniment is explicitly opt-in and exports only chart symbol spans', () => {
+  const chordEvents=loadScript('src/renderer/chord-events.js',['barChordEvents']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],chordEvents);
+  const chart={title:'Song',duration:8,bars:[
+    {start:0,chord:'Wrong summary',chord_events:[{start:0,end:1,chord:'C/E',debug:{secret:5}},{start:2,end:4,chord:'N.C.'}]},
+    {start:4,chord:'F',bass_events:[{start:4,end:5,midi:36}]},
+    {start:6,chord:'Bad fallback',chord_events:[]}
+  ]};
+  const raw=plain(midiExportData(chart,'all'));
+  const generated=plain(midiExportData(chart,'accompaniment'));
+  assert.equal(raw.accompaniment_events,undefined);
+  assert.equal(generated.midi_track,'accompaniment');
+  assert.match(generated.title,/generated accompaniment/i);
+  assert.deepEqual(generated.bars[1].bass_events,[]);
+  assert.deepEqual(generated.accompaniment_events,[{start:0,end:1,chord:'C/E'},
+    {start:2,end:4,chord:'N.C.'},{start:4,end:6,chord:'F'},{start:6,end:8,chord:'Bad fallback'}]);
+  const combined=plain(midiExportData(chart,'all-with-accompaniment'));
+  assert.equal(combined.midi_track,'all');
+  assert.deepEqual(combined.bars,raw.bars);
+  assert.deepEqual(combined.accompaniment_events,generated.accompaniment_events);
+});
+
+test('generated accompaniment adds to edited exports without changing stale-review guards', () => {
+  const chords=loadScript('src/renderer/chord-events.js',['barChordEvents']);
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','reviewedDrumTrack','effectiveTranscriptionEvents']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],{...chords,...review});
+  const chart={title:'Song',duration:2,bars:[{start:0,chord:'C/E',bass_events:[{start:0,end:1,midi:31}]}],
+    drums:{ok:true,events:[{time:0,instrument:'kick'}]}};
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:0,end:1,midi:32}]);
+  const raw=plain(midiExportData(chart,'all-reviewed'));
+  const after=plain(midiExportData(chart,'all-reviewed-with-accompaniment'));
+  assert.deepEqual(after.bars,raw.bars);
+  assert.equal(after.bars[0].bass_events[0].midi,32);
+  assert.deepEqual(after.accompaniment_events,[{start:0,end:2,chord:'C/E'}]);
+  chart.drums.stale=true;
+  assert.throws(()=>midiExportData(chart,'all-reviewed-with-accompaniment'),/reanalyse drums/i);
+});
+
+
+test('empty event list uses the same legacy chord as the chart in every generated mode', () => {
+  const {barChordEvents} = loadScript('src/renderer/chord-events.js', ['barChordEvents']);
+  const {midiExportData} = loadScript('src/renderer/actions.js', ['midiExportData'], {barChordEvents});
+  const chart = {duration:4, bars:[{start:0, chord:'C/E', chord_events:[]}, {start:2, chord:'G7'}]};
+  const expected = [{start:0, end:2, chord:'C/E'}, {start:2, end:4, chord:'G7'}];
+  assert.deepEqual(plain(chart.bars.flatMap((bar,i) => barChordEvents(bar, chart.bars[i+1]?.start ?? 4))), expected);
+  const modes = ['accompaniment','all-with-accompaniment','all-reviewed-with-accompaniment'];
+  for (const mode of modes) assert.deepEqual(plain(midiExportData(chart,mode).accompaniment_events), expected);
+  // Editing a legacy summary does not materialize an event array.
+  chart.bars[0].chord = 'F/A';
+  chart.bars[0].manual = true;
+  for (const mode of modes) assert.equal(midiExportData(chart,mode).accompaniment_events[0].chord,'F/A');
+  assert.deepEqual(chart.bars[0].chord_events, []);
+});

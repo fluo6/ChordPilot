@@ -1,0 +1,60 @@
+import unittest
+from test_midi_export import parse_midi
+from chordpilot_midi import render_midi
+
+
+def note_events(track):
+    return [(t, status, pitch) for t, status, pitch, *_ in track if status in (146, 130)]
+
+
+class AccompanimentTests(unittest.TestCase):
+    def test_changes_inversions_and_unknown_symbols_silence(self):
+        chart = {"midi_track":"accompaniment","tempo":120,"accompaniment_events":[
+            {"start":0, "end":1,"chord":"C/E"},
+            {"start":1, "end":2,"chord":"N.C."},
+            {"start":2, "end":3,"chord":"F7unsupported"},
+            {"start":3, "end":4,"chord":"D♭m7"},
+            {"start":4, "end":5,"chord":"Dbm7"},
+            {"start":5, "end":6,"chord":"G6/9/F#"},
+        ]}
+        _, (_, keys) = parse_midi(render_midi(chart))
+        self.assertEqual(keys[0],(0,255,3,b"Generated accompaniment (chart chords)"))
+        notes=note_events(keys)
+        self.assertEqual([p for t,s,p in notes if (t,s)==(0,146)],[52,60,67])
+        self.assertFalse(any(1920<t<5760 for t,_,_ in notes))
+        self.assertFalse(any(t==7680 for t,_,_ in notes))  # same chord continues without barline reattack
+        self.assertEqual(min(p for t,s,p in notes if (t,s)==(9600,146)),54)  # explicit slash bass, not 6/9
+        self.assertEqual([s for t,s,p in notes if (t,p)==(9600,71)],[130,146])
+
+    def test_opt_in_track_appended_and_existing_tracks_unchanged(self):
+        data={"tempo":120,"beat_times":[.1,.6,1.2,1.7],
+              "bars":[{"start":.1,"bass_events":[{"start":.4,"end":1.1,"midi":29}]}],
+              "drums":{"ok":True,"events":[{"time":.6,"instrument":"kick"}]},
+              "melody":{"ok":True,"events":[{"start":.6,"end":1.2,"midi":65}]}}
+        chord=[{"start":.6,"end":1.2,"chord":"C"}]
+        _, old=parse_midi(render_midi(data))
+        _, combined=parse_midi(render_midi({**data,"accompaniment_events":chord}))
+        _, single=parse_midi(render_midi({**data,"midi_track":"accompaniment","accompaniment_events":chord}))
+        self.assertEqual(combined[:-1],old)
+        # REAPER collapses the standalone file into one track and uses its
+        # first track name. Only the opted-in name may differ from the conductor.
+        self.assertEqual(single[0][0], (0, 255, 3, b"Generated accompaniment (chart chords)"))
+        self.assertEqual(single[0][1:], old[0][1:])
+        self.assertEqual(single[1], combined[-1])
+        self.assertIn((1152,146,48),note_events(single[-1]))
+        self.assertIn((2112,130,48),note_events(single[-1]))
+        self.assertEqual(render_midi({**data,"midi_track":"bass"}),render_midi({**data,"midi_track":"bass","accompaniment_events":chord}))
+
+    def test_nothing_to_generate_is_explicit(self):
+        with self.assertRaisesRegex(ValueError,"No supported chart chords"):
+            render_midi({"midi_track":"accompaniment","accompaniment_events":[{"start":0,"end":1,"chord":"C7oops"}]})
+
+    def test_explicit_gap_and_overlap_are_not_turned_into_generated_harmony(self):
+        one = {"start":0,"end":1,"chord":"C"}
+        two = {"start":2,"end":3,"chord":"C"}
+        make = lambda events: {"midi_track":"accompaniment","tempo":120,"accompaniment_events":events}
+        _, (_, keys) = parse_midi(render_midi(make([one,two])))
+        self.assertEqual([(t,s) for t,s,p in note_events(keys) if p==48],
+                         [(0,146),(1920,130),(3840,146),(5760,130)])
+        with self.assertRaisesRegex(ValueError,"non-overlapping"):
+            render_midi(make([one,{**two,"start":.5}]))

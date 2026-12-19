@@ -60,6 +60,8 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     return false;
   }
 
+  const lanes = new Map((StemManifest.withStemManifest(stemsResult).manifest?.lanes || [])
+    .map(lane => [lane.id, lane]));
   const stems = Array.isArray(stemsResult.stems) ? stemsResult.stems : [];
   const previewStems = previewStemByName();
   if (!hasCompletePreviewStems(stems, previewStems)) {
@@ -67,7 +69,10 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     return false;
   }
 
+  const seen = new Set();
   stems.forEach((sourceStem) => {
+    if (!sourceStem?.url || !StemManifest.usable(sourceStem) || seen.has(sourceStem.name)) return;
+    seen.add(sourceStem.name);
     const previewStem = previewStems.get(sourceStem.name);
     const stem = previewStem ? { ...sourceStem, ...previewStem } : sourceStem;
     const previous = previousMix.players.get(stem.name);
@@ -76,6 +81,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     const player = {
       stem,
       audio,
+      lane: lanes.get(stem.name),
       soloBtn: null,
       muteBtn: null,
       muted: previous?.muted || false,
@@ -85,7 +91,9 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   });
   const extraStems = Array.isArray(stemsResult.extra_stems) ? stemsResult.extra_stems : [];
   extraStems.forEach((sourceStem) => {
-    if (!sourceStem?.url || !hasCompletePreviewStems([sourceStem], previewStems)) return;
+    if (!sourceStem?.url || !StemManifest.usable(sourceStem) || seen.has(sourceStem.name)
+        || !hasCompletePreviewStems([sourceStem], previewStems)) return;
+    seen.add(sourceStem.name);
     const previewStem = previewStems.get(sourceStem.name);
     const stem = previewStem ? { ...sourceStem, ...previewStem } : sourceStem;
     const previous = previousMix.players.get(stem.name);
@@ -95,6 +103,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
       stem,
       audio,
       isExtra: true,
+      lane: lanes.get(stem.name),
       soloBtn: null,
       muteBtn: null,
       muted: previous ? previous.muted : true,
@@ -199,9 +208,7 @@ function setStemVolume(player, value) {
 }
 
 function isStemAudible(player) {
-  const solo = state.soloStem;
-  if (player.isExtra && solo === player.stem.name) return true;
-  return (!solo || player.stem.name === solo) && !player.muted;
+  return StemManifest.mixStemPlayers(state.stemPlayers, state.soloStem).includes(player);
 }
 
 function applyStemMix() {
@@ -219,18 +226,15 @@ function applyStemMix() {
     return;
   }
 
-  const audiblePlayers = [];
+  const audiblePlayers = StemManifest.mixStemPlayers(state.stemPlayers, solo);
+  const playing = new Set(audiblePlayers);
   state.stemPlayers.forEach((player) => {
-    const audible = isStemAudible(player);
+    const audible = playing.has(player);
     player.audio.muted = !audible;
     player.soloBtn?.classList.toggle("active-control", player.stem.name === solo);
     player.muteBtn?.classList.toggle("active-control", player.muted);
 
-    if (!audible) {
-      player.audio.pause();
-    } else {
-      audiblePlayers.push(player);
-    }
+    if (!audible) player.audio.pause();
   });
 
   if (elements.audioPlayer.paused) {

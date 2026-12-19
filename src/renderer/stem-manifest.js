@@ -1,0 +1,76 @@
+// The manifest carries metadata only. Audio references remain where older
+// sessions expect them: stems / extra_stems, bound by stable lane name.
+const StemManifest = (() => {
+  const cleanId = value => typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value) ? value : "";
+  const cleanModel = value => typeof value === "string" && /^[a-z0-9_. -]{1,100}$/i.test(value) ? value : "";
+  const rows = value => Array.isArray(value) ? value : [];
+  const inferredRoles = new Map([
+    ["other", "accompaniment"], ["other_residual", "residual_accompaniment"],
+    ["vocals", "vocals"], ["drums", "drums"], ["bass", "bass"], ["piano", "keys"], ["guitar", "guitar"]
+  ]);
+  const parts = new Set(["piano", "guitar", "other_residual"]);
+  const usable = stem => stem && stem.exists !== false && (stem.id || stem.path || stem.url);
+
+  function withStemManifest(bundle) {
+    if (!bundle?.ok || (!Array.isArray(bundle.stems) && !Array.isArray(bundle.extra_stems))) return bundle;
+    const inferredModel = typeof bundle.engine === "string" ? bundle.engine.match(/^demucs ([\w.-]+)(?: |$)/i)?.[1] : "";
+    const model = cleanModel(bundle.model) || (inferredModel !== "cached" ? cleanModel(inferredModel) : "") || "unknown";
+    const candidates = new Map();
+    for (const [stemRows, isExtra] of [[rows(bundle.stems), false], [rows(bundle.extra_stems), true]]) {
+      for (const stem of stemRows) {
+        const id = cleanId(stem?.name);
+        if (id && !candidates.has(id)) candidates.set(id, { isExtra, stem });
+      }
+    }
+    const overrides = new Map();
+    if (bundle.manifest?.version === 1) {
+      for (const lane of rows(bundle.manifest.lanes)) {
+        const id = cleanId(lane?.id);
+        if (id && !overrides.has(id)) {
+          overrides.set(id, lane);
+          if (!candidates.has(id)) candidates.set(id, { isExtra: true });
+        }
+      }
+    }
+    const lanes = [...candidates].map(([id, { isExtra, stem }]) => {
+      const old = overrides.get(id);
+      const role = cleanId(old?.role) || cleanId(stem?.role) || inferredRoles.get(id) || "other_instrument";
+      const laneModel = cleanModel(old?.model) || cleanModel(stem?.model)
+        || (id === "vocals" ? cleanModel(bundle.vocal_model) : "") || model;
+      const knownPart = isExtra && parts.has(id);
+      const parent = cleanId(old?.parent) || (knownPart ? "other" : "");
+      return { id, role, model: laneModel,
+        mode: old?.mode === "solo" || old?.mode === "component" ? old.mode : isExtra ? (knownPart ? "component" : "solo") : "base",
+        ...(parent && parent !== id ? { parent } : {})
+      };
+    });
+    // Components describe a disjoint decomposition of a base lane. Unknown,
+    // chained or malformed derivatives stay solo-only instead of double summing.
+    const bases = new Set(lanes.filter(lane => lane.mode === "base" && !lane.parent).map(lane => lane.id));
+    for (const lane of lanes) {
+      if (!bases.has(lane.id) && !(lane.mode === "component" && bases.has(lane.parent))) lane.mode = "solo";
+    }
+    return { ...bundle, manifest: { version: 1, lanes } };
+  }
+
+  function mixStemPlayers(players, solo) {
+    const available = players.filter(p => usable(p.stem));
+    if (solo) {
+      const player = available.find(p => p.stem.name === solo);
+      return player && (!player.muted || player.isExtra || (player.lane && player.lane.mode !== "base")) ? [player] : [];
+    }
+    const selected = available.filter(p => !p.muted && p.lane?.mode !== "solo");
+    const decomposed = new Set(selected.filter(p => p.lane?.mode === "component").map(p => p.lane.parent));
+    const seen = new Set();
+    return selected.filter(p => {
+      if (decomposed.has(p.lane?.id)) return false;
+      const key = p.stem.path || p.stem.id || p.stem.url;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  return { withStemManifest, mixStemPlayers, usable };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

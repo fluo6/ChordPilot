@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
+const { withStemManifest } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
@@ -682,9 +683,11 @@ function createChordPilotServices({
       if (Array.isArray(payload.stems.extra_stems)) {
         payload.stems.extra_stems = payload.stems.extra_stems.map((stem) => ({
           ...stem,
+          ...(stem.path ? { exists: fs.existsSync(stem.path) } : {}),
           url: stem.path ? makeUrl(stem.path) : "",
         }));
       }
+      payload.stems = withStemManifest(payload.stems);
     }
     return payload;
   }
@@ -886,7 +889,10 @@ function createChordPilotServices({
   async function writeSessionFile(sessionPath, session) {
     const temporaryPath = `${sessionPath}.${crypto.randomUUID()}.part`;
     try {
-      fs.writeFileSync(temporaryPath, JSON.stringify(session, null, 2), { encoding: "utf8", flag: "wx" });
+      const payload = session?.chart?.stems ? {
+        ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
+      } : session;
+      fs.writeFileSync(temporaryPath, JSON.stringify(payload, null, 2), { encoding: "utf8", flag: "wx" });
       fs.renameSync(temporaryPath, sessionPath);
     } finally {
       if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);

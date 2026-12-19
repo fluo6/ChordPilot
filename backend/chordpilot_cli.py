@@ -38,6 +38,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     export_parser.add_argument("chart_path")
     export_parser.add_argument("format")
     export_parser.add_argument("output_path")
+    export_parser.add_argument('--reviewed-melody-contour',
+                               help='Opt in using an independently reviewed sidecar and its original saved session.')
+    export_parser.add_argument('--midi-track', choices=['all','melody'], default='all',
+                               help='Track selection for reviewed contour export only.')
 
     drums_parser = subparsers.add_parser("analyze-drums")
     drums_parser.add_argument("stem_path")
@@ -70,7 +74,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         elif args.command == "analyze-range":
             respond(analyze_range(args.audio_path, json.loads(args.sources), args.start, args.end, json.loads(args.options)))
         elif args.command == "export":
-            respond(export_chart(args.chart_path, args.format, args.output_path))
+            if args.midi_track != 'all' and not args.reviewed_melody_contour:
+                raise ValueError('--midi-track here requires --reviewed-melody-contour.')
+            respond(export_chart(args.chart_path, args.format, args.output_path,
+                                 reviewed_melody_contour=args.reviewed_melody_contour, midi_track=args.midi_track))
         elif args.command == "analyze-drums":
             from chordpilot_drums import analyze_drums
             respond(analyze_drums(args.stem_path, args.force))
