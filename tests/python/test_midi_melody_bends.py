@@ -103,3 +103,113 @@ class MelodyBendsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'separate output'):
                 export_chart(str(s),'midi',str(s),reviewed_melody_contour=str(c))
             self.assertEqual(s.read_bytes(),self.raw)
+
+    def test_projected_edits_keep_only_exact_bound_contour_notes(self):
+        with tempfile.TemporaryDirectory() as t:
+            s,c,p,m = (Path(t,k) for k in ('source.json','contour.json','projection.json','out.mid'))
+            s.write_bytes(self.raw)
+            c.write_text(json.dumps(self.contour))
+            melody = dict(self.chart['melody'], events=[
+                self.chart['melody']['events'][0],
+                dict(start=.5,end=.94,midi=66),
+                dict(start=1.02,end=1.4,midi=67),
+            ])
+            edited = dict(self.chart, melody=melody, bars=[dict(bass_events=[dict(start=0,end=2,midi=43)])])
+            p.write_text(json.dumps(edited))
+            outcome = export_chart(str(s),'midi',str(m), reviewed_melody_contour=str(c), edited_midi_projection=str(p))
+            self.assertEqual(outcome['matched_contours'],1)
+            self.assertEqual(outcome['unmatched_contours'],1)
+            _,raw = parse_midi(render_midi(edited))
+            _,actual = parse_midi(m.read_bytes())
+            self.assertEqual(actual[:-1],raw[:-1])
+            filter_notes = lambda track:[e for e in track if e[1] in (0x81,0x91)]
+            self.assertEqual(filter_notes(actual[-1]),filter_notes(raw[-1]))
+            self.assertTrue(any(event[1]==0xe1 for event in actual[-1]))
+            first_end = filter_notes(actual[-1])[1][0]
+            self.assertTrue(all(event[0]<=first_end for event in actual[-1] if event[1]==0xe1))
+
+    def test_reject_other_grid_or_melody_identity_before_output(self):
+        with tempfile.TemporaryDirectory() as t:
+            s,c,p,m = (Path(t,k) for k in ('source.json','contour.json','projection.json','out.mid'))
+            s.write_bytes(self.raw)
+            c.write_text(json.dumps(self.contour))
+            m.write_bytes(b'preserve existing output')
+            for modified in [dict(self.chart, tempo=121),dict(self.chart,melody=dict(self.chart['melody'],fingerprint='other'))]:
+                p.write_text(json.dumps(modified))
+                with self.assertRaisesRegex(ValueError,'clock|fingerprint'):
+                    export_chart(str(s),'midi',str(m), reviewed_melody_contour=str(c), edited_midi_projection=str(p))
+                self.assertEqual(m.read_bytes(),b'preserve existing output')
+
+    def test_isolated_lead_sidecar_is_explicit_and_same_source_for_edits(self):
+        melody = self.chart['melody']
+        melody['source'] = 'vocals_lead'
+        self.raw = json.dumps(dict(chart=self.chart)).encode()
+        self.contour['session_sha256'] = hashlib.sha256(self.raw).hexdigest()
+        self.contour['melody_source'] = 'vocals_lead'
+        _, tracks = parse_midi(self.export('melody'))
+        self.assertTrue(any(e[1] == 0xe1 for e in tracks[-1]))
+        for wrong in ('vocals', 'vocals_backing', None):
+            if wrong is None:
+                self.contour.pop('melody_source', None)
+            else:
+                self.contour['melody_source'] = wrong
+            with self.assertRaisesRegex(ValueError, 'source'):
+                self.export()
+        self.contour['melody_source'] = 'vocals_lead'
+        with tempfile.TemporaryDirectory() as t:
+            session, contour, projection, target = (Path(t, k) for k in ('source.json','review.json','edited.json','out.mid'))
+            session.write_bytes(self.raw)
+            contour.write_text(json.dumps(self.contour))
+            projection.write_text(json.dumps(self.chart))
+            result = export_chart(str(session),'midi',str(target),reviewed_melody_contour=str(contour),edited_midi_projection=str(projection))
+            self.assertEqual(result['matched_contours'],2)
+            projection.write_text(json.dumps(dict(self.chart, melody=dict(melody, source='vocals'))))
+            before = target.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'vocal source'):
+                export_chart(str(session),'midi',str(target),reviewed_melody_contour=str(contour),edited_midi_projection=str(projection))
+            self.assertEqual(target.read_bytes(), before)
+
+    def test_cli_combines_reviewed_drums_bends_and_generated_comp_without_retiming(self):
+        import subprocess
+        import sys
+        from chordpilot_drum_velocity import reviewed_drum_midi
+
+        self.chart['duration'] = 2
+        self.chart['bars'][0].update(start=0,chord='Wrong summary',chord_events=[
+            dict(start=0,end=.5,chord='C/E'), dict(start=1,end=2,chord='G7')])
+        self.raw = json.dumps(dict(chart=self.chart)).encode()
+        self.contour['session_sha256'] = hashlib.sha256(self.raw).hexdigest()
+        drum = dict(schema=1,session_sha256=self.contour['session_sha256'],
+                    hits=[dict(index=0,time=.42,instrument='kick',velocity=101)])
+        with tempfile.TemporaryDirectory() as t:
+            saved, contour, drums, result = (Path(t,k) for k in ('saved.json','contour.json','drum.json','out.mid'))
+            saved.write_bytes(self.raw)
+            contour.write_text(json.dumps(self.contour))
+            drums.write_text(json.dumps(drum))
+            cli = Path(__file__).resolve().parents[2] / 'backend/chordpilot.py'
+            cmd = [sys.executable, str(cli), 'export', str(saved), 'midi', str(result),
+                   '--reviewed-melody-contour', str(contour), '--reviewed-drum-velocities', str(drums),
+                   '--generated-accompaniment']
+            run = subprocess.run(cmd,capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stdout + run.stderr)
+            self.assertEqual(json.loads(run.stdout)['reviewed_attacks'],1)
+            resolution, union = parse_midi(result.read_bytes())
+            _, bend_only = parse_midi(self.export())
+            _, drum_only = parse_midi(reviewed_drum_midi(self.raw,drum)[0])
+            self.assertEqual(resolution,960)
+            self.assertEqual(len(union),5)
+            self.assertEqual(union[:4], [*drum_only[:3], bend_only[3]])
+            _, expected = parse_midi(render_midi({**self.chart,
+                'accompaniment_events':self.chart['bars'][0]['chord_events']}))
+            self.assertEqual(union[4],expected[4])
+            self.assertEqual(saved.read_bytes(), self.raw)
+            self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
+            old_result=result.read_bytes()
+            result.unlink()
+            drum['session_sha256']='0'*64
+            drums.write_text(json.dumps(drum))
+            stale = subprocess.run(cmd,capture_output=True,text=True)
+            self.assertNotEqual(stale.returncode,0)
+            self.assertIn('different saved session',stale.stdout+stale.stderr)
+            self.assertFalse(result.exists())
+            self.assertTrue(old_result.startswith(b'MThd'))

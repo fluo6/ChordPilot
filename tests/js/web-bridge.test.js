@@ -593,3 +593,11 @@ test("session dialog disables cache actions while busy and never exposes mutatio
   elements.webSessionCancel.click();
   await choosing;
 });
+
+test('melody bridge forwards only the canonical isolated lead choice (not a path)',async()=>{
+  const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return response({result:{ok:true,events:[]}});}});
+  await runtime.bridge.analyzeMelody({audioPath:'media-id',melodySource:'vocals_lead',sourcePaths:{vocals_lead:'private.wav'}});
+  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:'media-id',force:false,melodySource:'vocals_lead'});
+  await runtime.bridge.analyzeMelody({audioPath:'media-id',melodySource:'private.wav'});
+  assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:'media-id',force:false});
+});

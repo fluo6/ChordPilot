@@ -1,4 +1,8 @@
+from contextlib import redirect_stderr
+import io
+import os
 import sys
+import wave
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +26,24 @@ class AnalysisUtilityTests(unittest.TestCase):
         self.assertEqual(result['structure']['analysis']['status'],'unavailable')
         self.assertIn('feature extraction failed',result['structure']['analysis']['diagnostics'])
         self.assertEqual(result['structure']['analysis'].get('source_hash'),'current-content')
+
+    def test_cache_disabled_decodes_a_present_source_without_a_missing_file_warning(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"CHORDPILOT_CACHE_DIR": directory}
+        ):
+            source = Path(directory) / "present.wav"
+            with wave.open(str(source), "wb") as sound:
+                sound.setparams((1, 2, 22050, 0, "NONE", "not compressed"))
+                sound.writeframes(b"\x00\x00" * 44100)
+            live_log, missing_log = io.StringIO(), io.StringIO()
+            with redirect_stderr(live_log):
+                decoded = analysis.analyze(str(source), "fast", {"use_cache": False})
+            with redirect_stderr(missing_log):
+                missing = analysis.analyze(str(source.with_name("missing.wav")), "fast", {"use_cache": False})
+            self.assertEqual(decoded["analysis_engine"]["duration"], "decoded audio")
+            self.assertEqual(missing["analysis_engine"]["duration"], "fallback")
+            self.assertIn("source file not found", missing_log.getvalue())
+            self.assertNotIn("source file not found", live_log.getvalue())
 
     def test_parse_beats_per_bar(self):
         self.assertEqual(analysis.parse_beats_per_bar("7/8"), 7)

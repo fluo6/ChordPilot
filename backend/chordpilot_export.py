@@ -121,13 +121,32 @@ def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: fl
     return f"{units:.3g}"
 
 def export_chart(chart_path: str, format_name: str, output_path: str, *,
-                 reviewed_melody_contour: str | None = None, midi_track: str = 'all') -> dict[str, Any]:
+                 reviewed_melody_contour: str | None = None, midi_track: str = 'all',
+                 edited_midi_projection: str | None = None,
+                 reviewed_drum_velocities: str | None = None,
+                 generated_accompaniment: bool = False) -> dict[str, Any]:
     input_bytes = Path(chart_path).read_bytes()
     chart = json.loads(input_bytes.decode("utf8"))
     destination = Path(output_path)
     format_key = format_name.lower()
 
-    contour = None
+    contour, velocities = None, None
+    result = {}
+    if generated_accompaniment and reviewed_drum_velocities is None:
+        raise ValueError('Generated accompaniment here requires the combined reviewed export.')
+    if reviewed_drum_velocities is not None:
+        if (format_key != 'midi' or destination.suffix.lower() != '.mid' or midi_track != 'all'
+                or edited_midi_projection is not None or reviewed_melody_contour is None):
+            raise ValueError('Combined reviewed drums and bends require all tracks from the unedited saved session and a new .mid file.')
+        from chordpilot_drum_velocity import match_reviewed_drums
+        with Path(reviewed_drum_velocities).open('rb') as handle:
+            evidence = handle.read(8 * 1024 * 1024 + 1)
+        if len(evidence) > 8 * 1024 * 1024:
+            raise ValueError('Reviewed drum velocities exceed 8 MiB.')
+        _, velocities = match_reviewed_drums(input_bytes, json.loads(evidence))
+        result['reviewed_attacks'] = len(velocities)
+    if edited_midi_projection is not None and reviewed_melody_contour is None:
+        raise ValueError("An edited MIDI projection requires a reviewed contour.")
     if reviewed_melody_contour is not None:
         if format_key != 'midi' or midi_track not in ('all','melody'):
             raise ValueError('Reviewed contour needs all tracks or melody MIDI.')
@@ -136,8 +155,37 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
             raise ValueError('Reviewed contour requires the original saved session.')
         chart = {**chart['chart'], 'midi_track': midi_track}
         contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
-        if destination.resolve() in (Path(chart_path).resolve(), Path(reviewed_melody_contour).resolve()):
-            raise ValueError('Write MIDI to a separate output file.')
+        inputs = [chart_path, reviewed_melody_contour]
+        if edited_midi_projection is not None:
+            inputs.append(edited_midi_projection)
+            projection = json.loads(Path(edited_midi_projection).read_bytes())
+            def grid(value):
+                return (value.get('tempo'), value.get('time_signature'), value.get('beat_times', []),
+                        [(bar.get('start'), bar.get('time_signature')) for bar in value.get('bars', [])])
+            if not isinstance(projection, dict) or grid(projection) != grid(chart):
+                raise ValueError('The edited chart clock differs from the saved contour session. Save and review a fresh contour.')
+            melody, source = projection.get('melody'), chart['melody']
+            if (not isinstance(melody, dict) or not melody.get('ok') or melody.get('stale')
+                    or not source.get('fingerprint') or melody.get('fingerprint') != source['fingerprint']):
+                raise ValueError('The edited chart melody fingerprint differs from the saved contour session.')
+            if melody.get('source', 'vocals') != source['source']:
+                raise ValueError('The edited chart vocal source differs from the saved contour session.')
+            # Never bend an inserted, retimed, repitched or ambiguous note.
+            identities = {}
+            for index, event in enumerate(melody.get('events', [])):
+                key = (event.get('start'), event.get('end'), event.get('midi'))
+                identities[key] = None if key in identities else index
+            matching = []
+            for note in contour:
+                index = identities.get((note['start'], note['end'], note['midi']))
+                if index is not None:
+                    matching.append({**note, 'index': index})
+            result = {'matched_contours': len(matching), 'unmatched_contours': len(contour) - len(matching)}
+            contour = sorted(matching,key=lambda note: note['index'])
+            chart = {**projection, 'midi_track': midi_track}
+        for input_path in map(Path, inputs):
+            if destination.resolve() == input_path.resolve() or (destination.exists() and destination.samefile(input_path)):
+                raise ValueError('Write MIDI to a separate output file.')
 
     if format_key == "txt":
         destination.write_text(render_txt(chart), encoding="utf8")
@@ -148,11 +196,24 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
     elif format_key == "midi":
-        destination.write_bytes(render_midi(chart, reviewed_melody_contour=contour))
+        if generated_accompaniment:
+            # A nonempty saved list is authoritative, even when it leaves silent gaps.
+            # Use the legacy bar summary only when there is no stored list.
+            bars = chart.get("bars", [])
+            chart["accompaniment_events"] = [
+                event for index, bar in enumerate(bars)
+                for event in (bar.get("chord_events") or bar_chord_events(chart, index))
+            ]
+        midi = render_midi(chart, reviewed_melody_contour=contour, reviewed_drum_velocities=velocities)
+        if velocities is not None:
+            with destination.open('xb') as handle:
+                handle.write(midi)
+        else:
+            destination.write_bytes(midi)
     else:
         raise ValueError(f"Unsupported export format: {format_name}")
 
-    return {"ok": True, "path": str(destination), "format": format_key}
+    return {"ok": True, "path": str(destination), "format": format_key, **result}
 
 def render_txt(chart: dict[str, Any]) -> str:
     project_sections(chart)

@@ -875,6 +875,13 @@ fresh power(f, t) = max(0, current power(f, t)
           <strong>Edit</strong>
         </div>
         <div class="collapsible-content toolbar-content">
+          <div class="export-actions" id="savedClickTools" hidden>
+            <select id="savedClickGrouping" aria-label="Click guide grouping">
+              <option value="saved">Use saved pulses</option>
+              <option value="dotted-quarter">6/8 dotted-quarter</option>
+            </select>
+            <button id="savedClickExport" type="button" title="Choose a saved session and export a separate click guide at original audio time">Click WAV</button>
+          </div>
           <button id="addBarBtn" type="button" disabled>Add Bar</button>
           <button id="duplicateBarBtn" type="button" disabled>Duplicate</button>
           <button id="splitBarBtn" type="button" disabled>Split</button>
@@ -901,6 +908,7 @@ fresh power(f, t) = max(0, current power(f, t)
               <option value="melody-reviewed">Lead melody (with edits)</option>
             </select>
             <button data-export="midi" type="button" title="Export detected or edited MIDI, or add piano generated from chart chords. Unsupported chord symbols are silent." disabled>MIDI</button>
+            <button id="reviewedDrumVelocityExport" type="button" hidden title="Apply a matching drum velocity review JSON to an original saved session; current edits are not used">MIDI + Drum Velocity Review</button>
           </div>
         </div>
       </section>

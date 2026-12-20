@@ -77,3 +77,20 @@ class GridAudit(unittest.TestCase):
         found = predicted()
         found["downbeats"] = []
         self.assertIsNone(grid.audit(ref, found, [.07])["downbeat"]["point_scores"]["70ms"]["f1"])
+
+    def test_explicit_unsupported_downbeats_are_not_scored_as_failed(self):
+        ref, found = control(), {**predicted(), "downbeats":[]}
+        ordinary = grid.audit(ref, found, [.07])
+        self.assertEqual(ordinary["downbeat"]["point_scores"]["70ms"]["f1"], 0.)
+        marked = grid.audit(ref, {**found, "downbeats_available":False}, [.07])
+        self.assertEqual(marked["beat"], ordinary["beat"])
+        self.assertEqual(marked["downbeat"].get("scoring_status"), "unsupported")
+        self.assertEqual(marked["downbeat"].get("reference_count"), 4)
+        self.assertNotIn("point_scores", marked["downbeat"])
+        self.assertNotIn("no_pulse_false_outputs", marked["downbeat"])
+
+    def test_timing_capability_must_be_boolean_and_consistent_with_outputs(self):
+        for change in ({"downbeats_available":False}, {"downbeats_available":"false"},
+                       {"beats_available":False}, {"beats_available":3}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "timing output"):
+                grid.audit(control(), {**predicted(),**change}, [.07])

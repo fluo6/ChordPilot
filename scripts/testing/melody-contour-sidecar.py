@@ -84,7 +84,7 @@ def main():
     data = args.session.read_bytes()
     chart = json.loads(data)['chart']
     melody = chart['melody']
-    if not (melody.get('ok') and melody.get('source') == 'vocals'
+    if not (melody.get('ok') and melody.get('source') in ('vocals', 'vocals_lead')
             and isinstance(melody.get('events'), list) and args.alignment_evidence.strip()):
         parser.error('Expected a saved successful vocal melody and explicit alignment evidence.')
     offset = args.stem_zero_in_session
@@ -115,6 +115,7 @@ def main():
                           declared_alignment_evidence=args.alignment_evidence,
                           alignment_independently_verified=False, melody_model=melody.get('model'),
                           melody_fingerprint=melody.get('fingerprint'),
+                          melody_source=melody['source'],
                           estimator='librosa pYIN', estimator_version=librosa.__version__,
                           parameters=dict(sample_rate=SAMPLE_RATE, frame_samples=FRAME, hop_samples=HOP,
                                           fmin=FMIN,fmax=FMAX,confidence_floor=THRESHOLD,center=False),

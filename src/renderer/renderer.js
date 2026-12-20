@@ -1,3 +1,13 @@
+// Desktop requires explicit selection of a saved session and its reviewed sidecar.
+const midiTrackPicker = document.getElementById("midiExportTrack");
+if (midiTrackPicker && typeof window.chordPilot.exportReviewedMelodyMidi === "function") {
+  midiTrackPicker.add(new Option("Saved lead melody + reviewed pitch bends", "melody-with-contour"));
+  midiTrackPicker.add(new Option("Saved detected tracks + reviewed pitch bends", "all-with-contour"));
+  midiTrackPicker.add(new Option("Lead with edits + bends on unchanged notes", "melody-edited-with-contour"));
+  midiTrackPicker.add(new Option("Tracks with edits + bends on unchanged notes", "all-edited-with-contour"));
+  midiTrackPicker.add(new Option("Saved tracks + reviewed bends and drum velocity", "all-with-contour-and-drum-velocity"));
+  midiTrackPicker.add(new Option("Saved tracks + reviewed bends, drum velocity and chart piano", "all-with-contour-and-drum-velocity-piano"));
+}
 initializeChordDisplay();
 initializeStudy();
 elements.chooseBtn.addEventListener("click", chooseAudio);
@@ -95,6 +105,7 @@ window.addEventListener("click", (event) => {
 });
 elements.audioPlayer.addEventListener("pause", () => {
   pauseStems();
+  applyStemMix();
   stopMetronome();
   updateTimelineTransportInfo();
 });
@@ -117,6 +128,40 @@ elements.resetAudioPreviewBtn.addEventListener("click", resetAudioPreview);
 elements.exportButtons.forEach((button) => {
   button.addEventListener("click", () => exportChart(button.dataset.export));
 });
+
+const savedClickTools = document.getElementById("savedClickTools");
+if (savedClickTools && typeof window.chordPilot.exportSavedClick === "function") {
+  savedClickTools.hidden = false;
+  document.getElementById("savedClickExport").addEventListener("click", async () => {
+    const finish = beginLoading("Exporting saved click guide...");
+    try {
+      const result = await window.chordPilot.exportSavedClick(document.getElementById("savedClickGrouping").value);
+      setStatus(result ? "Exported click WAV. Import it at source time zero." : "Click export cancelled");
+    } catch (error) {
+      setStatus(error.message);
+      showErrorDialog("Click export error", error.message);
+    } finally { finish(); }
+  });
+}
+
+const drumVelocityExport = document.getElementById("reviewedDrumVelocityExport");
+if (drumVelocityExport && typeof window.chordPilot.exportReviewedDrumVelocity === "function") {
+  drumVelocityExport.hidden = false;
+  drumVelocityExport.addEventListener("click", async () => {
+    drumVelocityExport.disabled = true;
+    const finish = beginLoading("Exporting reviewed drum velocities...");
+    try {
+      const result = await window.chordPilot.exportReviewedDrumVelocity();
+      setStatus(result ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum hits.` : "Drum velocity export cancelled");
+    } catch (error) {
+      setStatus(error.message);
+      showErrorDialog("Drum velocity export error", error.message);
+    } finally {
+      drumVelocityExport.disabled = false;
+      finish();
+    }
+  });
+}
 
 [elements.titleInput, elements.tempoInput, elements.timeInput].forEach((input) => {
   input.addEventListener("input", () => {
@@ -220,7 +265,6 @@ function loadBuildInfo() {
       .catch(() => {});
   }
 }
-loadBuildInfo();
 
 function checkInitialQueueState() {
   if (typeof fetch === "function") {
@@ -235,7 +279,11 @@ function checkInitialQueueState() {
       .catch(() => {});
   }
 }
-checkInitialQueueState();
+// Electron loads this renderer from a file; these endpoints belong to the web server.
+if (location.protocol === "http:" || location.protocol === "https:") {
+  loadBuildInfo();
+  checkInitialQueueState();
+}
 
 window.chordPilot.onBackendLog((message) => {
   appendLog(message);

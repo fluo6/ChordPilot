@@ -1,0 +1,46 @@
+import io
+import struct
+import unittest
+import wave
+
+from chordpilot_saved_click import render_saved_click, saved_click_events
+
+
+def chart(beats, starts, meters, duration):
+    return {"beat_times": beats, "bars": [
+        {"start": start, "time_signature": meter}
+        for start, meter in zip(starts, meters)
+    ], "duration": duration, "time_signature": meters[0]}
+
+
+class SavedClickTests(unittest.TestCase):
+    def test_pickup_stays_at_source_time_and_new_meter_marks_actual_downbeat(self):
+        c = chart([.30, 1.02, 1.70, 2.40, 3.10, 3.78, 4.44, 5.10, 5.76, 6.44],
+                  [.30, 2.40, 5.10], ['4/4','4/4','3/4'], 7.10)
+        self.assertEqual(saved_click_events(c, 'saved')[:4], [(.30,True),(1.02,False),(1.70,False),(2.40,True)])
+        self.assertEqual([s for s,a in saved_click_events(c,'saved') if a], [.30,2.40,5.10])
+        with wave.open(io.BytesIO(render_saved_click(c,'saved'))) as w:
+            self.assertEqual((w.getframerate(),w.getnchannels(),w.getnframes()),(48000,1,340800))
+            pcm=struct.unpack('<340800h',w.readframes(w.getnframes()))
+        self.assertFalse(any(pcm[:14400]))
+        self.assertTrue(all(pcm[round(s*48000)] for s in c['beat_times']))
+        self.assertGreater(max(pcm[115200:115350]),max(pcm[48960:49110]))
+
+    def test_irregular_compound_pulses_are_selected_not_averaged(self):
+        c=chart([0,.21,.42,.63,.86,1.09,1.32,1.54,1.75,1.97,2.22,2.47],
+                 [0,1.32],['6/8','6/8'],2.72)
+        self.assertEqual(saved_click_events(c,'dotted-quarter'),[(0,True),(.63,False),(1.32,True),(1.97,False)])
+        two=chart([0,.63,1.32,1.97],[0,1.32],['6/8','6/8'],2.72)
+        self.assertEqual(saved_click_events(two,'dotted-quarter'),saved_click_events(c,'dotted-quarter'))
+        with self.assertRaisesRegex(ValueError,'6/8'):
+            saved_click_events(chart([0,.21,.42,1.32,1.54,1.97],[0,1.32],['6/8','6/8'],2.72),'dotted-quarter')
+
+    def test_missing_or_inconsistent_grid_is_not_invented(self):
+        for beats in ([],[0,1,.5],[0,float('nan'),1],[0,1,1]):
+            with self.subTest(beats=beats),self.assertRaises(ValueError):
+                saved_click_events(chart(beats,[0],['4/4'],2),'saved')
+        with self.assertRaisesRegex(ValueError,'anchor'):
+            saved_click_events(chart([.1,.6,1.1],[.2],['4/4'],2),'saved')
+
+if __name__ == '__main__':
+    unittest.main()

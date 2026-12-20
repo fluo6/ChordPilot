@@ -2,7 +2,7 @@ function hasVocalStem(chart=state.chart) {
   return Boolean(chart?.stems?.ok&&chart.stems.stems?.some(stem=>stem.name==='vocals'&&(stem.path||stem.id)&&stem.status!=='missing'));
 }
 
-async function runMelodyJob(prepare=false,force=false) {
+async function runMelodyJob(prepare=false,force=false,source='vocals') {
   if(state.melodyBusy||state.drumBusy||state.isAnalyzing||state.study?.busy||!state.audio?.path||!hasChart())return;
   const chart=state.chart,audioPath=state.audio.path,current=()=>state.chart===chart&&state.audio?.path===audioPath;
   const label=prepare?'Preparing vocal stem':'Analysing vocal melody';
@@ -13,25 +13,26 @@ async function runMelodyJob(prepare=false,force=false) {
       chart.stems=stems;if(chart.melody)chart.melody={...chart.melody,stale:true};if(chart.drums)chart.drums={...chart.drums,stale:true};
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
-      const result=await window.chordPilot.analyzeMelody({audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto'});
+      const result=await window.chordPilot.analyzeMelody({audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})});
       if(!result?.ok||!Array.isArray(result.events))throw Error(result?.error || 'Melody analysis returned no result.');
       if(!current())return;
       if(chart.melody?.previous_reviews)result.previous_reviews=chart.melody.previous_reviews;
       if(chart.melody?.voice_review?.melody_fingerprint===result.fingerprint&&JSON.stringify(chart.melody.events)===JSON.stringify(result.events))
         result.voice_review=chart.melody.voice_review;
-      chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}`);
+      chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':result.source==='vocals_lead'?' · isolated lead':''}`);
     }
     addJob(`${label} complete`,'done');
   }catch(error){appendLog(`melody: ${error.message}`);addJob(`${label} failed: ${error.message}`,'error');
     if(current()){state.melodyError={chart,message:error.message};setStatus(error.message);showErrorDialog('Melody Analysis',error.message);}
   }finally{state.melodyBusy=false;setAnalysisActive(false);updateButtons();renderBars();renderHome();}
 }
-async function analyzeMelody(force=false){return runMelodyJob(false,force);}
+async function analyzeMelody(force=false,source='vocals'){return runMelodyJob(false,force,source);}
 async function prepareMelodyStems(){return runMelodyJob(true);}
 
 function preserveMelodyAnalysis(chart,previousChart) {
   if(!previousChart?.melody?.ok)return;
-  const vocal=value=>value?.stems?.stems?.find(stem=>stem.name==='vocals');
+  const isolated=previousChart.melody.source==='vocals_lead';
+  const vocal=value=>isolated?value?.stems?.extra_stems?.find(stem=>stem.name==='vocals_lead'&&stem.exists!==false&&stem.status!=='missing'):value?.stems?.stems?.find(stem=>stem.name==='vocals');
   const before=vocal(previousChart),after=vocal(chart);
   const same=before&&after&&(before.id||before.path)===(after.id||after.path);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};

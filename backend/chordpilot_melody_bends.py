@@ -12,7 +12,7 @@ def _number(value):
 
 
 def load_melody_contour(path, session_bytes, melody):
-    if not isinstance(melody, dict) or not melody.get('ok') or melody.get('stale') or melody.get('source') != 'vocals':
+    if not isinstance(melody, dict) or not melody.get('ok') or melody.get('stale') or melody.get('source') not in ('vocals', 'vocals_lead'):
         raise ValueError('Contour export requires current saved vocal melody.')
     with Path(path).open('rb') as handle:
         raw = handle.read(_LIMIT + 1)
@@ -25,6 +25,8 @@ def load_melody_contour(path, session_bytes, melody):
     if (data.get('session_sha256') != sha256(session_bytes).hexdigest()
             or data.get('melody_fingerprint') != melody.get('fingerprint')):
         raise ValueError('The contour does not match this saved session.')
+    if data.get('melody_source', 'vocals') != melody['source']:
+        raise ValueError('The contour does not identify this saved vocal source.')
     notes = data.get('notes')
     events = melody.get('events')
     if not isinstance(notes, list) or not isinstance(events, list):

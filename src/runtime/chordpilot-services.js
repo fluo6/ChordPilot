@@ -2,8 +2,16 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
-const { withStemManifest } = require("../renderer/stem-manifest");
+const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
+
+function usableLeadFile(lead, vocals) {
+  if (typeof lead !== "string" || !lead || (vocals && path.resolve(lead) === path.resolve(vocals))) return false;
+  try {
+    const file = fs.lstatSync(lead);
+    return file.isFile() && file.size > 0;
+  } catch { return false; }
+}
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
 
@@ -759,12 +767,18 @@ function createChordPilotServices({
         child.on("close", (code) => {
           if (settled) return;
           settled = true;
+          if (code !== 0 && args[0] === "export-saved-click") {
+            let failure;
+            try { failure = JSON.parse(stdout); } catch (_) { /* Fall back on interpreter startup failure. */ }
+            if (failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
+          }
           if (code !== 0) {
             // Structured backend errors are actionable (e.g. optional model missing).
             // Retrying another interpreter would hide the error and repeat expensive work.
             try {
               const failure = JSON.parse(stdout);
-              if (['analyze-drums','analyze-melody','analyze-structure','prepare-stems'].includes(args[0]) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
+              const reviewedContourExport = args[0] === "export" && args[4] === "--reviewed-melody-contour";
+              if ((reviewedContourExport || ['analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
             } catch (_) { /* Interpreter startup failures still try the next candidate. */ }
             const message = `${candidate.command}: ${stderr || `exited with code ${code}`}`;
             errors.push(message);
@@ -822,7 +836,10 @@ function createChordPilotServices({
   function rememberStudySources(audioPath, chart) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
-    studySourcePaths.set(path.resolve(audioPath), Object.fromEntries(stems.filter((stem) => stem?.path).map((stem) => [stem.name, stem.path])));
+    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead').map((stem) => [stem.name, stem.path]));
+    const lead = isolatedLeadLane(chart?.stems);
+    if (lead?.path) paths.vocals_lead = lead.path;
+    studySourcePaths.set(path.resolve(audioPath), paths);
   }
 
   function resolveStudySourcePaths(audioPath, sources) {
@@ -864,13 +881,19 @@ function createChordPilotServices({
     return result;
   }
 
-  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto'} = {}) {
-    const sources=sourcePaths || resolveStudySourcePaths(audioPath,['vocals']);
-    if(!sources.vocals || !fs.existsSync(sources.vocals))throw new Error('Vocal stem is unavailable. Prepare stems first.');
+  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource} = {}) {
+    const requestLead=melodySource==='vocals_lead';
+    const registered=sourcePaths || (requestLead
+      ? (typeof audioPath==='string' && studySourcePaths.get(path.resolve(audioPath))) || {}
+      : resolveStudySourcePaths(audioPath,['vocals']));
+    const lead=requestLead && usableLeadFile(registered.vocals_lead,registered.vocals);
+    const source=lead?'vocals_lead':'vocals';
+    const file=lead?registered.vocals_lead:registered.vocals;
+    if(!file || !fs.existsSync(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');
     const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
-    const result=await runBackend(['analyze-melody',sources.vocals,'--language',selectedLanguage,...(force?['--force']:[])]);
+    const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])]);
     if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
-    return result;
+    return requestLead?{...result,source,...(!lead?{source_fallback:'vocals_lead'}:{})}:result;
   }
 
   async function exportChart({ chart, format, outputPath } = {}) {
@@ -884,6 +907,44 @@ function createChordPilotServices({
     } finally {
       fs.rmSync(inputPath, { force: true });
     }
+  }
+
+  async function exportReviewedMelodyMidi({ sessionPath, contourPath, outputPath, track, editedProjection,
+    drumReviewPath, generatedAccompaniment } = {}) {
+    if (!["melody", "all"].includes(track)) throw Error("Choose lead melody or all detected tracks.");
+    if (![sessionPath, contourPath, outputPath].every(value => typeof value === "string" && path.isAbsolute(value))) {
+      throw Error("Choose a saved session, its reviewed contour, and a MIDI output.");
+    }
+    // The backend verifies the exact original session bytes and the matching note edges.
+    const args = ["export", sessionPath, "midi", outputPath,
+      "--reviewed-melody-contour", contourPath, "--midi-track", track];
+    if (drumReviewPath != null) {
+      if (typeof drumReviewPath !== "string" || !path.isAbsolute(drumReviewPath) || track !== "all" || editedProjection) {
+        throw Error("Combined review needs all tracks and a matching drum review for the unedited saved session.");
+      }
+      args.push("--reviewed-drum-velocities", drumReviewPath);
+      if (generatedAccompaniment === true) args.push("--generated-accompaniment");
+    }
+    if (!editedProjection) return runBackend(args);
+    const staging = fs.mkdtempSync(path.join(tempDir, "chordpilot-edited-midi-"));
+    const projectionPath = path.join(staging, "tracks.json");
+    try {
+      fs.writeFileSync(projectionPath, JSON.stringify(editedProjection), { encoding: "utf8", mode: 0o600 });
+      return await runBackend([...args, "--edited-midi-projection", projectionPath]);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  async function exportSavedClick({ sessionPath, outputPath, grouping } = {}) {
+    if (!["saved", "dotted-quarter"].includes(grouping)) throw new Error("Select a click grouping.");
+    if (typeof sessionPath !== "string" || !fs.existsSync(sessionPath)) throw new Error("Select an existing saved session.");
+    if (typeof outputPath !== "string" || path.extname(outputPath).toLowerCase() !== ".wav") throw new Error("Choose a new WAV file.");
+    return runBackend(["export-saved-click", sessionPath, outputPath, "--grouping", grouping]);
+  }
+
+  function exportReviewedDrumVelocity({ sessionPath, reviewPath, outputPath }) {
+    return runBackend(["export-reviewed-drum-velocity", sessionPath, reviewPath, outputPath]);
   }
 
   async function writeSessionFile(sessionPath, session) {
@@ -928,6 +989,7 @@ function createChordPilotServices({
 
   return {
     buildAudioPayload,
+    exportSavedClick,
     downloadYoutubeAudio,
     lookupAudioMetadata,
     processAudioPreview,
@@ -940,6 +1002,8 @@ function createChordPilotServices({
     prepareStems,
     resolveStudySourcePaths,
     exportChart,
+    exportReviewedMelodyMidi,
+    exportReviewedDrumVelocity,
     readSessionFile,
     writeSessionFile,
     enrichChartPayload,

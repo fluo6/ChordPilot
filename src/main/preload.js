@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("chordPilot", {
+  exportSavedClick: (grouping) => ipcRenderer.invoke("chart:exportSavedClick", grouping),
   chooseAudio: () => ipcRenderer.invoke("audio:choose"),
   downloadYoutubeAudio: (url) => ipcRenderer.invoke("audio:downloadYoutube", url),
   lookupMetadata: (audio) => ipcRenderer.invoke("audio:lookupMetadata", audio),
@@ -14,7 +15,9 @@ contextBridge.exposeInMainWorld("chordPilot", {
   analyzeMelody: (payload) => ipcRenderer.invoke("melody:analyze", payload),
   prepareStems: (audioPath, options) => ipcRenderer.invoke("audio:prepareStems", options ? { audioPath, options } : audioPath),
   copySpreadsheetChart: (payload) => ipcRenderer.invoke("clipboard:spreadsheetChart", payload),
+  exportReviewedDrumVelocity: () => ipcRenderer.invoke("chart:exportReviewedDrumVelocity"),
   exportChart: (chart, format) => ipcRenderer.invoke("chart:export", { chart, format }),
+  exportReviewedMelodyMidi: (track, editedProjection, combinedMode) => ipcRenderer.invoke("chart:exportReviewedMelodyMidi", track, editedProjection, combinedMode),
   saveSession: (session, options) => ipcRenderer.invoke("session:save", session, options),
   openSession: () => ipcRenderer.invoke("session:open"),
   openSessionPath: (sessionPath) => ipcRenderer.invoke("session:openPath", sessionPath),

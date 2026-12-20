@@ -152,7 +152,7 @@
     },
 
     async analyzeMelody(payload = {}) {
-      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,...(payload.language?{language:payload.language}:{})});
+      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
       return result;
     },
     async prepareStems(audioPath, options) {

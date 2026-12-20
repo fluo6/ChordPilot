@@ -72,3 +72,9 @@ python scripts/testing/audit-melody-voice.py 'C:/path/song.chordpilot-session.js
 ```
 
 A reviewed report may be attached as `chart.melody.voice_review`. The renderer accepts it only for its matching melody fingerprint; reanalysis retains it only when the fingerprint and original notes are unchanged. Model code/weights and song-derived artifacts are not included in the application package.
+
+### Optional registered isolated lead
+
+**Analyse Melody** and **Reanalyse Melody** still use the ordinary combined vocals stem. If the current song has a prepared, registered extra stem named `vocals_lead`, the melody controls also offer **Analyse Isolated Lead**. That action uses the registered lead file, not a renderer-supplied path. If the registered lead is unavailable by the time analysis starts, ChordPilot uses the ordinary vocals stem when available and reports that fallback. A model or decode failure stays visible and does not replace a previously saved result.
+
+This only selects an existing stem. It does not run a lead/backing separator, create a separate harmony or choir part, or change the default playback mix.

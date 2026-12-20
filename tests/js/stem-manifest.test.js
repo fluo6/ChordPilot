@@ -95,3 +95,19 @@ test("active parts replace the combined layer but do not add a second copy or le
   assert.deepEqual(mixStemPlayers(lanes, "unknown_take").map(p => p.lane.id), ["unknown_take"]);
   assert.deepEqual(mixStemPlayers(lanes, "voice_choir"), []);
 });
+
+test("an explicitly missing lane cannot displace combined accompaniment or solo from a stale path", () => {
+  const source = expanded("/original");
+  const piano = source.extra_stems.find(stem => stem.name === "piano");
+  piano.status = "missing";
+  const manifest = withStemManifest(source);
+  const byId = new Map([...source.stems, ...source.extra_stems].map(stem => [stem.name, stem]));
+  const players = manifest.manifest.lanes.map(lane => ({
+    lane, stem: byId.get(lane.id), muted: lane.mode !== "base" && lane.id !== "piano"
+  }));
+
+  assert.deepEqual(mixStemPlayers(players, null).map(player => player.lane.id), base);
+  assert.deepEqual(mixStemPlayers(players, "piano"), []);
+  assert.equal(piano.path, item("/original", "piano").path);
+  assert.ok(manifest.manifest.lanes.some(lane => lane.id === "piano"));
+});

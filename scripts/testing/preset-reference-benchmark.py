@@ -56,6 +56,8 @@ PRESETS = {
                          tail_reduction=.2, tail_half_life=.5, overtone_weighting=0),
     "piano": dict(chord_timing="auto", chord_grid="half_beat", chord_stability="sustained",
                   tail_reduction=.2, tail_half_life=.5, overtone_weighting=0),
+    "rhythmic_keys": dict(chord_timing="auto", chord_grid="beat", chord_stability="balanced",
+                          tail_reduction=.2, tail_half_life=.5, overtone_weighting=.5),
     "reverb_fx": dict(chord_timing="auto", chord_grid="half_beat", chord_stability="balanced",
                       tail_reduction=.2, tail_half_life=.8, overtone_weighting=.5),
     "fast_changes": dict(chord_timing="auto", chord_grid="half_beat", chord_stability="detailed",

@@ -40,12 +40,26 @@ def main(argv: Iterable[str] | None = None) -> int:
     export_parser.add_argument("output_path")
     export_parser.add_argument('--reviewed-melody-contour',
                                help='Opt in using an independently reviewed sidecar and its original saved session.')
+    export_parser.add_argument('--edited-midi-projection', help='Edited track payload from the desktop renderer.')
+    export_parser.add_argument('--reviewed-drum-velocities', help='Optional reviewed drum JSON for the same saved session in a combined contour MIDI.')
     export_parser.add_argument('--midi-track', choices=['all','melody'], default='all',
                                help='Track selection for reviewed contour export only.')
+
+    export_parser.add_argument('--generated-accompaniment', action='store_true', help='Add saved chord symbols as generated piano in the combined reviewed MIDI.')
+
+    velocity_parser = subparsers.add_parser("export-reviewed-drum-velocity", help="Apply separately reviewed velocities to a saved session.")
+    velocity_parser.add_argument("session_path")
+    velocity_parser.add_argument("review_path")
+    velocity_parser.add_argument("output_path")
 
     drums_parser = subparsers.add_parser("analyze-drums")
     drums_parser.add_argument("stem_path")
     drums_parser.add_argument("--force", action="store_true")
+    click_parser = subparsers.add_parser("export-saved-click", help="Separate source-time click WAV from a saved session.")
+    click_parser.add_argument("session_path")
+    click_parser.add_argument("output_path")
+    click_parser.add_argument("--grouping", choices=["saved", "dotted-quarter"], required=True)
+
     melody_parser = subparsers.add_parser('analyze-melody')
     melody_parser.add_argument('stem_path')
     melody_parser.add_argument('--force', action='store_true')
@@ -77,7 +91,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             if args.midi_track != 'all' and not args.reviewed_melody_contour:
                 raise ValueError('--midi-track here requires --reviewed-melody-contour.')
             respond(export_chart(args.chart_path, args.format, args.output_path,
-                                 reviewed_melody_contour=args.reviewed_melody_contour, midi_track=args.midi_track))
+                                 reviewed_melody_contour=args.reviewed_melody_contour, midi_track=args.midi_track,
+                                 edited_midi_projection=args.edited_midi_projection,
+                                 reviewed_drum_velocities=args.reviewed_drum_velocities,
+                                 generated_accompaniment=args.generated_accompaniment))
         elif args.command == "analyze-drums":
             from chordpilot_drums import analyze_drums
             respond(analyze_drums(args.stem_path, args.force))
@@ -94,6 +111,27 @@ def main(argv: Iterable[str] | None = None) -> int:
         elif args.command == 'analyze-melody':
             from chordpilot_melody import analyze_melody
             respond(analyze_melody(args.stem_path, args.force, args.language))
+        elif args.command == "export-reviewed-drum-velocity":
+            from chordpilot_drum_velocity import reviewed_drum_midi
+            source, evidence, output = map(Path, (args.session_path, args.review_path, args.output_path))
+            if output.suffix.lower() != ".mid":
+                raise ValueError("Choose a new .mid output file.")
+            payload, count = reviewed_drum_midi(source.read_bytes(), json.loads(evidence.read_text(encoding="utf8")))
+            with output.open("xb") as handle:
+                handle.write(payload)
+            respond({"ok": True, "output": str(output), "reviewed_attacks": count})
+        elif args.command == "export-saved-click":
+            from chordpilot_saved_click import render_saved_click
+            source, output = Path(args.session_path), Path(args.output_path)
+            if output.suffix.lower() != ".wav":
+                raise ValueError("Click guide output must be a new .wav file.")
+            session = json.loads(source.read_text(encoding="utf-8-sig"))
+            if not isinstance(session, dict) or not isinstance(session.get("chart"), dict):
+                raise ValueError("A ChordPilot saved session with a chart is required.")
+            payload = render_saved_click(session["chart"], args.grouping)
+            with output.open("xb") as f:
+                f.write(payload)
+            respond({"ok": True, "output": str(output), "grouping": args.grouping})
         else:
             parser.print_help(sys.stderr)
             return 2
