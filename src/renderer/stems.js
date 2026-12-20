@@ -1,4 +1,34 @@
 let stemPlaybackRequest = 0;
+let stemSeekTimer = null;
+
+function stopStemSeekCheck() {
+  clearInterval(stemSeekTimer);
+  stemSeekTimer = null;
+}
+
+function settleStemSeek() {
+  stopStemSeekCheck();
+  const master = elements.audioPlayer;
+  if (master.paused || !state.stemPlayers.length || isSourcePlaybackMode()) {
+    syncStemTimes({ isSeek: true });
+    return;
+  }
+  // On Windows a decoder can report "seeked" and then hold its clock
+  // for several hundred ms. Check actual progress until playback settles.
+  const until = Date.now() + 1600;
+  stemSeekTimer = setInterval(() => {
+    if (master.paused || master.seeking || isSourcePlaybackMode() || Date.now() >= until) {
+      stopStemSeekCheck();
+      return;
+    }
+    for (const { audio } of state.stemPlayers) {
+      if (audio.paused || audio.muted || audio.seeking || audio.error) continue;
+      if (Math.abs(audio.currentTime - master.currentTime) > 0.095) {
+        audio.currentTime = master.currentTime;
+      }
+    }
+  }, 40);
+}
 
 const stemRoleLabels = new Map([
   ["lead_vocal", "Lead vocal"], ["backing_vocal", "Backing vocals"], ["backing_choir", "Choir"],
@@ -12,6 +42,7 @@ function stemLaneLabel(name, hasIsolatedAccompaniment = false, role) {
 }
 
 function clearStems() {
+  stopStemSeekCheck();
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
     item.audio.pause();
@@ -377,6 +408,8 @@ function syncStemTime(player, { isSeek = false } = {}) {
 }
 
 function syncStemTimes({ isSeek = false } = {}) {
+  if (isSeek) stopStemSeekCheck();
+  else if (stemSeekTimer !== null || elements.audioPlayer?.seeking) return;
   if (!state.stemPlayers.length) {
     return;
   }
@@ -401,6 +434,7 @@ function playStems() {
 }
 
 function pauseStems() {
+  stopStemSeekCheck();
   state.stemPlayers.forEach((player) => {
     player.audio.pause();
     setPlayerPlaybackRate(player, Number(state.playbackRate) || 1);

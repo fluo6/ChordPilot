@@ -12,7 +12,7 @@ test("reviewed drum desktop service uses real backend without modifying input or
   const appRoot = path.resolve(__dirname, "../..");
   const svc = createChordPilotServices({
     appRoot, tempDir: root, backendScript: path.join(appRoot, "backend/chordpilot.py"),
-    pythonCandidates: [{ command: process.env.CHORDPILOT_PYTHON || "python3" }],
+    pythonCandidates: [{ command: process.env.CHORDPILOT_PYTHON || (process.platform === "win32" ? "python" : "python3") }],
   });
   const sessionPath = path.join(root, "song.chordpilot-session.json");
   const reviewPath = path.join(root, "review.json");

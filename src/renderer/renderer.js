@@ -68,8 +68,8 @@ elements.audioPlayer.addEventListener("timeupdate", () => {
   updatePlayhead();
 });
 elements.audioPlayer.addEventListener("seeked", () => {
+  settleStemSeek();
   updateActiveBarFromPlayback();
-  syncStemTimes({ isSeek: true });
   updatePlayhead();
   resetMetronomeSchedule();
 });

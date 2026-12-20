@@ -1,5 +1,4 @@
 """Attach a validated offline vocal pair to a new desktop session copy."""
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -7,18 +6,13 @@ import shutil
 import numpy as np
 from scipy.io import wavfile
 
-from chordpilot_vocal_pair_io import LIMIT, RATE, read_prepared_source
+from chordpilot_vocal_pair_io import LIMIT, RATE, read_prepared_source, sha
 
 ROLES = ("vocals_lead", "vocals_backing")
 
 
 class VocalGenerationCancelled(Exception):
     """The local generation job stopped before publishing a session."""
-
-
-def sha(path):
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def require_new_folder(output):

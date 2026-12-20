@@ -8,7 +8,7 @@ import numpy as np
 from scipy import fft
 from scipy.io import wavfile
 
-from chordpilot_vocal_pair_io import RATE, read_prepared_source
+from chordpilot_vocal_pair_io import RATE, read_prepared_source, sha
 FFT_SIZE, HOP, FRAMES, BINS = 5120, 1024, 256, 2048
 TRIM = FFT_SIZE // 2
 CHUNK = HOP * (FRAMES - 1)
@@ -17,11 +17,6 @@ GENERATION = CHUNK - 2 * TRIM
 WINDOW = np.hanning(FFT_SIZE + 1)[:-1].astype("float32")
 MODEL_SHA256 = "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4"
 MODEL_BYTES = 52_786_726
-
-
-def sha(path):
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def verified_model(path):

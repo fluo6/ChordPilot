@@ -9,6 +9,14 @@ RATE = 44100
 LIMIT = 180_000_000
 
 
+def sha(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def read_prepared_source(source):
     if not source.is_file() or source.suffix.lower() != ".wav" or source.stat().st_size > LIMIT:
         raise ValueError("Choose a locally prepared combined-vocal WAV, up to eight minutes.")

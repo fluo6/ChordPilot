@@ -285,6 +285,20 @@ Use `npm run test:unit` for the Electron/renderer tests or `npm run test:python`
 
 ## MIDI import and pickups
 
+Use **Click WAV** on desktop to export the saved pulse times. Import this file at time zero without stretching, then disable the DAW click to hear the guide alone. Choose dotted-quarter grouping only for confirmed 6/8 with two or six saved pulses per bar. The guide leaves MIDI and the DAW ruler unchanged.
+
+In I Love You 3000 the pickup starts at 0.300 s. The first full bar starts at 2.400 s (tick 3280). A regular 4/4 ruler can place it at tick 3840 instead. In REAPER, allow a partial measure and place meter markers at the saved pickup and first full bar. Verify the guide against the imported notes.
+
+See [reviewed melody bends and drum velocities](docs/reviewed-melody-bends.md) for optional desktop and CLI exports.
+
+### Optional lead and backing estimates
+
+**Generate Vocal Pair (Local)** needs a saved session with a registered 44.1 kHz mono or stereo combined-vocals WAV up to eight minutes, NumPy, SciPy, CPU ONNX Runtime and the supported local Karaoke 2 ONNX file. ChordPilot checks the model fingerprint and downloads nothing. Select a new folder and open the resulting session copy. **Import Prepared Vocal Pair** accepts an existing pair folder containing the generated `stems` directory and manifest.
+
+Audition both lanes before choosing **Analyse Lead Estimate**. Backing voices can remain in the lead estimate even when there is no lead singer. **Analyse Melody** continues to use combined vocals.
+
+### Checking the host ruler
+
 In **Edit**, choose the detected or corrected tracks you want, then select **MIDI**. For a first import, use an empty DAW project. Import the tempo map and put the matching audio and MIDI at the same project start. Compare note onsets against the audio and compare the DAW's first full bar and click against the saved chart separately.
 
 A DAW can align notes to the audio but still put a pickup barline or meter change in the wrong place. For instance, REAPER can move a time-signature change to a regular barline on import. Do not drag the audio or MIDI to make the ruler line up. In a copy of the REAPER project, the [tempo/time-signature marker controls](https://dlx.reaper.fm/userguide/) let you set the saved meter at the first full downbeat and allow a partial measure before it. After changing the ruler, recheck the click, note onsets, and audio alignment before using the project. This is a host-side adjustment, not an automatic MIDI export option. A 6/8 click can also need host-side grouping into two dotted-quarter pulses.

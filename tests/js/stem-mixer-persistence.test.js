@@ -9,11 +9,12 @@ function fixture(extra = []) {
     ...(extra.length ? { extra_stems: extra } : {})
   };
 }
-function renderer() {
+function renderer(overrides = {}) {
   const state = { stemPlayers: [], audioPreview: null };
   const elements = { audioPlayer: { muted: false, paused: true, currentTime: 8 } };
   const api = loadScript("src/renderer/stems.js",
-    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume"], {
+    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems"], {
+      ...overrides,
       state, elements, window: {}, appendLog() {}, applyMasterVolume() {},
       Audio: class FakeAudio {
         constructor(url) { this.src = url; this.paused = true; this.currentTime = 0; }
@@ -24,6 +25,32 @@ function renderer() {
   return { api, state, elements };
 }
 const get = (state, name) => state.stemPlayers.find(p => p.stem.name === name);
+test("after master seek, recover a late decoder without disturbing paused or muted lanes", async () => {
+  let tick;
+  const {api, state, elements} = renderer({
+    setInterval(fn) { tick = fn; return 1; },
+    clearInterval() { tick = null; }
+  });
+  api.createStemPlayers(fixture());
+  state.soloStem = "other";
+  elements.audioPlayer.paused = false;
+  await api.applyStemMix();
+  const stem = get(state, "other").audio;
+  stem.seeking = true;
+  api.settleStemSeek();
+  elements.audioPlayer.currentTime = 8.28;
+  tick();
+  assert.equal(stem.currentTime, 8);
+  stem.seeking = false;
+  tick();
+  assert.equal(stem.currentTime, 8.28);
+  assert.equal(get(state, "bass").audio.currentTime, 0);
+  elements.audioPlayer.currentTime = 8.32;
+  tick();
+  assert.equal(stem.currentTime, 8.28);
+  api.pauseStems();
+  assert.equal(tick, null);
+});
 test("session settings round-trip independent volume, mute and solo on four/six/expanded lanes",()=>{
   for(const more of [[], [stem("piano"),stem("guitar"),stem("other_residual")], [stem("voice_lead"),stem("brass"),stem("strings"),stem("choir",false)]]){
     const session=fixture(more), before=renderer(), reopened=renderer();
