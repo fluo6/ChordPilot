@@ -144,20 +144,80 @@ if (savedClickTools && typeof window.chordPilot.exportSavedClick === "function")
   });
 }
 
-const drumVelocityExport = document.getElementById("reviewedDrumVelocityExport");
-if (drumVelocityExport && typeof window.chordPilot.exportReviewedDrumVelocity === "function") {
-  drumVelocityExport.hidden = false;
-  drumVelocityExport.addEventListener("click", async () => {
-    drumVelocityExport.disabled = true;
-    const finish = beginLoading("Exporting reviewed drum velocities...");
+const cancelVocalGeneration = document.getElementById("cancelVocalGeneration");
+let vocalGenerationAttempt = 0;
+if (cancelVocalGeneration && typeof window.chordPilot.cancelVocalGeneration === "function") {
+  cancelVocalGeneration.addEventListener("click", async () => {
+    cancelVocalGeneration.disabled = true;
+    const attempt = vocalGenerationAttempt;
+    const stillWorking = () => attempt === vocalGenerationAttempt && !cancelVocalGeneration.hidden;
     try {
-      const result = await window.chordPilot.exportReviewedDrumVelocity();
-      setStatus(result ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum hits.` : "Drum velocity export cancelled");
+      if (await window.chordPilot.cancelVocalGeneration()) {
+        if (stillWorking()) elements.loadingText.textContent = "Stopping after the current processing step...";
+      } else if (stillWorking()) cancelVocalGeneration.disabled = false;
+    } catch (error) {
+      if (stillWorking()) {
+        elements.loadingText.textContent = `Could not request cancellation: ${error.message}`;
+        cancelVocalGeneration.disabled = false;
+      }
+    }
+  });
+}
+const vocalPairControls = [
+  ["importVocalPair", "Verifying and copying the prepared vocal pair..."],
+  ["generateVocalPair", "Separating vocals offline on CPU. This can take a few minutes..."],
+].map(([method, message]) => ({ method, message, button: document.getElementById(method) }))
+  .filter(({ method, button }) => button && typeof window.chordPilot[method] === "function");
+for (const { method, message, button } of vocalPairControls) {
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    for (const control of vocalPairControls) control.button.disabled = true;
+    const finish = beginLoading(message);
+    const cancelButton = method === "generateVocalPair" && typeof window.chordPilot.cancelVocalGeneration === "function"
+      ? cancelVocalGeneration : null;
+    if (cancelButton) {
+      vocalGenerationAttempt += 1;
+      cancelButton.hidden = false;
+      cancelButton.disabled = false;
+    }
+    try {
+      const result = await window.chordPilot[method]();
+      setStatus(result ? `Session copy saved: ${result.path}. Open that copy to use the isolated vocals.` : method === "importVocalPair" ? "Vocal pair import cancelled" : "Vocal pair generation cancelled");
     } catch (error) {
       setStatus(error.message);
-      showErrorDialog("Drum velocity export error", error.message);
+      showErrorDialog("Vocal pair error", error.message);
     } finally {
-      drumVelocityExport.disabled = false;
+      if (cancelButton) cancelButton.hidden = true;
+      for (const control of vocalPairControls) control.button.disabled = false;
+      finish();
+    }
+  });
+}
+
+const drumVelocityControls = [
+  ["prepareDrumVelocityReview", "prepareDrumVelocityReview", "Preparing drum review template..."],
+  ["reviewedDrumVelocityExport", "exportReviewedDrumVelocity", "Exporting reviewed drum velocities..."],
+].map(([id,method,message]) => ({button:document.getElementById(id),method,message}))
+ .filter(({button,method}) => button && typeof window.chordPilot[method] === "function");
+for (const {button,method,message} of drumVelocityControls) {
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    for (const control of drumVelocityControls) control.button.disabled = true;
+    const finish = beginLoading(message);
+    const preparing = method === "prepareDrumVelocityReview";
+    try {
+      const result = await window.chordPilot[method]();
+      if (preparing) {
+        setStatus(result ? `Saved review template with ${result.eligible_attacks} drum hits. Fill in reviewed values; leave the rest as null.`
+          : "Drum review template cancelled");
+      } else {
+        setStatus(result ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum hits.` : "Drum velocity export cancelled");
+      }
+    } catch (error) {
+      setStatus(error.message);
+      showErrorDialog(preparing ? "Drum review template error" : "Drum velocity export error", error.message);
+    } finally {
+      for (const control of drumVelocityControls) control.button.disabled = false;
       finish();
     }
   });

@@ -369,3 +369,68 @@ test('optional isolated melody uses an explicitly requested registered lead and 
   assert.equal(fallback.source,'vocals');assert.equal(fallback.source_fallback,'vocals_lead');assert.ok(calls.at(-1).includes(vocals));
   assert.throws(()=>services.resolveStudySourcePaths(audioPath,['vocals_lead']),/available audio source/);
 });
+
+test('vocal pair source mismatch is shown instead of retrying Python', async (t) => {
+  const calls=[];
+  const {root,services}=makeServices(t,{
+    pythonCandidates:[{command:'python'},{command:'should-not-retry'}],
+    spawnImpl(command,args){
+      calls.push([command,...args.slice(-4)]);
+      return fakeChild({code:1,stdout:JSON.stringify({ok:false,error:'Does not match the registered combined vocals.'})});
+    }
+  });
+  const sessionPath=path.join(root,'saved.json');
+  const pairDirectory=path.join(root,'prepared');
+  const newDirectory=path.join(root,'new');
+  await assert.rejects(services.importVocalPair({sessionPath,pairDirectory,newDirectory}),/registered combined vocals/);
+  assert.deepEqual(calls,[['python','import-vocal-pair',sessionPath,pairDirectory,newDirectory]]);
+});
+
+test('local vocal-pair generation passes only the selected saved file, weights, and new folder', async (t) => {
+  const calls=[];
+  const {root,services}=makeServices(t,{
+    pythonCandidates:[{command:'python'},{command:'not-needed'}],
+    spawnImpl(command,args){
+      calls.push([command,...args.slice(-4)]);
+      return fakeChild({code:1,stdout:JSON.stringify({ok:false,error:'Local weights did not match.'})});
+    }
+  });
+  const sessionPath=path.join(root,'saved.json');
+  const checkpointPath=path.join(root,'local.onnx');
+  const newDirectory=path.join(root,'new');
+  await assert.rejects(services.generateVocalPair({sessionPath,checkpointPath,newDirectory}),/Local weights did not match/);
+  assert.deepEqual(calls,[['python','generate-vocal-pair',sessionPath,checkpointPath,newDirectory]]);
+});
+
+test("vocal cancellation is a normal backend result, scoped by an explicit local token", async (t) => {
+  const calls = [];
+  const { root, services } = makeServices(t, {
+    pythonCandidates: [{ command: "python" }, { command: "not-needed" }],
+    spawnImpl(command, args) {
+      calls.push([command, ...args.slice(-6)]);
+      return fakeChild({ code: 0, stdout: JSON.stringify({ ok: true, cancelled: true }) });
+    },
+  });
+  const sessionPath = path.join(root, "old.json");
+  const checkpointPath = path.join(root, "model.onnx");
+  const newDirectory = path.join(root, "new");
+  const cancelFile = path.join(root, "job", "cancel");
+  assert.deepEqual(await services.generateVocalPair({ sessionPath, checkpointPath, newDirectory, cancelFile }),
+    { ok: true, cancelled: true });
+  assert.deepEqual(calls, [["python", "generate-vocal-pair", sessionPath, checkpointPath, newDirectory, "--cancel-file", cancelFile]]);
+});
+
+test("drum velocity template binds the chosen saved source and reports actionable failures", async (t) => {
+  const calls = [];
+  const { root, services } = makeServices(t, {
+    pythonCandidates: [{ command: "python" }, { command: "should-not-retry" }],
+    spawnImpl(command,args) {
+      calls.push([command, ...args.slice(-3)]);
+      return fakeChild({ code: 1, stdout: JSON.stringify({ ok: false, error: "Needs current drum analysis." }) });
+    },
+  });
+  const sessionPath=path.join(root,"saved.json");
+  const outputPath=path.join(root,"template.json");
+  await assert.rejects(async () => services.prepareDrumVelocityReview({ sessionPath, outputPath }), /Needs current drum analysis/);
+  assert.deepEqual(calls,[["python","prepare-drum-velocity-review",sessionPath,outputPath]]);
+});

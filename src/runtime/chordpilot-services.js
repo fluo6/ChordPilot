@@ -778,7 +778,7 @@ function createChordPilotServices({
             try {
               const failure = JSON.parse(stdout);
               const reviewedContourExport = args[0] === "export" && args[4] === "--reviewed-melody-contour";
-              if ((reviewedContourExport || ['analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
+              if ((reviewedContourExport || ['analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity','prepare-drum-velocity-review','import-vocal-pair','generate-vocal-pair'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
             } catch (_) { /* Interpreter startup failures still try the next candidate. */ }
             const message = `${candidate.command}: ${stderr || `exited with code ${code}`}`;
             errors.push(message);
@@ -943,6 +943,19 @@ function createChordPilotServices({
     return runBackend(["export-saved-click", sessionPath, outputPath, "--grouping", grouping]);
   }
 
+  function importVocalPair({ sessionPath, pairDirectory, newDirectory }) {
+    return runBackend(["import-vocal-pair", sessionPath, pairDirectory, newDirectory]);
+  }
+
+  function generateVocalPair({ sessionPath, checkpointPath, newDirectory, cancelFile }) {
+    return runBackend(["generate-vocal-pair", sessionPath, checkpointPath, newDirectory,
+      ...(cancelFile ? ["--cancel-file", cancelFile] : [])]);
+  }
+
+  function prepareDrumVelocityReview({ sessionPath, outputPath }) {
+    return runBackend(["prepare-drum-velocity-review", sessionPath, outputPath]);
+  }
+
   function exportReviewedDrumVelocity({ sessionPath, reviewPath, outputPath }) {
     return runBackend(["export-reviewed-drum-velocity", sessionPath, reviewPath, outputPath]);
   }
@@ -1004,6 +1017,9 @@ function createChordPilotServices({
     exportChart,
     exportReviewedMelodyMidi,
     exportReviewedDrumVelocity,
+    prepareDrumVelocityReview,
+    importVocalPair,
+    generateVocalPair,
     readSessionFile,
     writeSessionFile,
     enrichChartPayload,

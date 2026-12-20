@@ -6,12 +6,7 @@ import json
 from chordpilot_midi import GM_DRUMS, _clock, _events, _number, render_midi
 
 
-def match_reviewed_drums(raw_session, evidence):
-    if (not isinstance(evidence, dict) or type(evidence.get("schema")) is not int
-            or evidence["schema"] != 1 or not isinstance(evidence.get("hits"), list)):
-        raise ValueError("A version-1 reviewed drum velocity sidecar is required.")
-    if evidence.get("session_sha256") != hashlib.sha256(raw_session).hexdigest():
-        raise ValueError("Reviewed drum velocities belong to a different saved session.")
+def _saved_drum_review_context(raw_session):
     session = json.loads(raw_session)
     chart = session.get("chart") if isinstance(session, dict) else None
     if not isinstance(chart, dict):
@@ -29,6 +24,38 @@ def match_reviewed_drums(raw_session, evidence):
             return None
         return tick_at(t), GM_DRUMS[name]
     counts = Counter(coordinate(hit) for hit in drums)
+
+    return chart, drums, coordinate, counts
+
+
+def make_drum_velocity_template(raw_session):
+    chart, drums, coordinate, counts = _saved_drum_review_context(raw_session)
+    if not drums or chart["drums"].get("stale"):
+        raise ValueError("A saved session with current drum analysis is required.")
+    rows, ambiguous = [], 0
+    for i, hit in enumerate(drums):
+        key = coordinate(hit)
+        if key is None:
+            continue
+        if counts[key] != 1:
+            ambiguous += 1
+            continue
+        rows.append({"index": i, "time": hit["time"], "instrument": hit["instrument"], "velocity": None})
+    if not rows:
+        raise ValueError("No unambiguous saved drum attacks are available to review.")
+    return {"schema": 1, "session_sha256": hashlib.sha256(raw_session).hexdigest(),
+            "allow_blank_velocities": True, "excluded_ambiguous_attacks": ambiguous,
+            "instructions": "Replace null only with independently reviewed MIDI velocity (1 to 127). Leave other velocities null. Use this with the same unmodified saved session.",
+            "hits": rows}
+
+
+def match_reviewed_drums(raw_session, evidence):
+    if (not isinstance(evidence, dict) or type(evidence.get("schema")) is not int
+            or evidence["schema"] != 1 or not isinstance(evidence.get("hits"), list)):
+        raise ValueError("A version-1 reviewed drum velocity sidecar is required.")
+    if evidence.get("session_sha256") != hashlib.sha256(raw_session).hexdigest():
+        raise ValueError("Reviewed drum velocities belong to a different saved session.")
+    chart, drums, coordinate, counts = _saved_drum_review_context(raw_session)
     accepted = {}
     seen = set()
     for reviewed in evidence["hits"]:
@@ -37,7 +64,8 @@ def match_reviewed_drums(raw_session, evidence):
         i, velocity = reviewed.get("index"), reviewed.get("velocity")
         if type(i) is not int or not 0 <= i < len(drums) or i in seen:
             raise ValueError("Reviewed drum entries require valid, unique saved indices.")
-        if type(velocity) is not int or not 1 <= velocity <= 127:
+        blank = evidence.get("allow_blank_velocities") is True and "velocity" in reviewed and velocity is None
+        if not blank and (type(velocity) is not int or not 1 <= velocity <= 127):
             raise ValueError("Reviewed MIDI velocity must be an integer from 1 to 127.")
         hit = drums[i]
         key = coordinate(hit)
@@ -48,7 +76,8 @@ def match_reviewed_drums(raw_session, evidence):
         if counts[key] != 1:
             raise ValueError("Reviewed drum attack is ambiguous after MIDI tick rounding.")
         seen.add(i)
-        accepted[key] = velocity
+        if not blank:
+            accepted[key] = velocity
     return chart, accepted
 
 

@@ -52,6 +52,19 @@ def main(argv: Iterable[str] | None = None) -> int:
     velocity_parser.add_argument("review_path")
     velocity_parser.add_argument("output_path")
 
+    template_parser = subparsers.add_parser("prepare-drum-velocity-review", help="Prepare a blank review for saved drum attacks.")
+    template_parser.add_argument("session_path")
+    template_parser.add_argument("output_path")
+
+    pair_parser = subparsers.add_parser("import-vocal-pair", help="Copy a saved session with a verified local vocal pair.")
+    for field in ("session_path", "pair_root", "new_directory"):
+        pair_parser.add_argument(field)
+
+    generate_pair_parser = subparsers.add_parser("generate-vocal-pair", help="Create an experimental session copy using local Karaoke 2 weights.")
+    for field in ("session_path", "checkpoint_path", "new_directory"):
+        generate_pair_parser.add_argument(field)
+    generate_pair_parser.add_argument("--cancel-file", type=Path, help=argparse.SUPPRESS)
+
     drums_parser = subparsers.add_parser("analyze-drums")
     drums_parser.add_argument("stem_path")
     drums_parser.add_argument("--force", action="store_true")
@@ -95,6 +108,20 @@ def main(argv: Iterable[str] | None = None) -> int:
                                  edited_midi_projection=args.edited_midi_projection,
                                  reviewed_drum_velocities=args.reviewed_drum_velocities,
                                  generated_accompaniment=args.generated_accompaniment))
+        elif args.command == "import-vocal-pair":
+            from chordpilot_vocal_pair import import_pair
+            source, pair, output = map(Path, (args.session_path, args.pair_root, args.new_directory))
+            saved = import_pair(source.resolve(), pair.resolve(), output.absolute())
+            respond({"ok": True, "path": str(saved)})
+        elif args.command == "generate-vocal-pair":
+            from chordpilot_vocal_pair import VocalGenerationCancelled, generate_pair_for_session
+            source, model, output = map(Path, (args.session_path, args.checkpoint_path, args.new_directory))
+            try:
+                saved = generate_pair_for_session(source.resolve(), model.resolve(), output.absolute(), cancel_file=args.cancel_file)
+            except VocalGenerationCancelled:
+                respond({"ok": True, "cancelled": True})
+            else:
+                respond({"ok": True, "path": str(saved)})
         elif args.command == "analyze-drums":
             from chordpilot_drums import analyze_drums
             respond(analyze_drums(args.stem_path, args.force))
@@ -111,6 +138,16 @@ def main(argv: Iterable[str] | None = None) -> int:
         elif args.command == 'analyze-melody':
             from chordpilot_melody import analyze_melody
             respond(analyze_melody(args.stem_path, args.force, args.language))
+        elif args.command == "prepare-drum-velocity-review":
+            from chordpilot_drum_velocity import make_drum_velocity_template
+            session, output = Path(args.session_path), Path(args.output_path)
+            if output.suffix.lower() != ".json":
+                raise ValueError("Choose a new .json review template file.")
+            template = make_drum_velocity_template(session.read_bytes())
+            with output.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(template, indent=2) + "\n")
+            respond({"ok": True, "output": str(output), "eligible_attacks": len(template["hits"]),
+                     "excluded_ambiguous_attacks": template["excluded_ambiguous_attacks"]})
         elif args.command == "export-reviewed-drum-velocity":
             from chordpilot_drum_velocity import reviewed_drum_midi
             source, evidence, output = map(Path, (args.session_path, args.review_path, args.output_path))

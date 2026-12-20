@@ -169,3 +169,29 @@ test('instrumental classifier evidence flags review without discarding quiet not
   assert.equal(notes.length,1);assert.equal(notes[0].midi,60);
   assert.deepEqual(plain(melodyQualityDiagnostics(model,notes,{intervals:[{start:0,end:3,singing:.2,instruments:.4}]})),[]);
 });
+
+test("generated vocal estimates have an honest lead label without changing the route", () => {
+  const StemManifest=require("../../src/renderer/stem-manifest");
+  const make=(t)=>({tagName:t,children:[],append(...items){this.children.push(...items);},setAttribute(){}});
+  const leads=[{name:"vocals_lead",path:"generated.wav",model:"Karaoke 2 estimate"},
+               {name:"vocals_lead",path:"independent.wav",model:"independent registered source"},null];
+  const captured=[];
+  for (const stem of leads) {
+    const state={chart:{stems:{ok:true,extra_stems:stem?[stem]:[]}}};
+    const {melodyControls}=loadScript("src/renderer/melody-view.js",["melodyControls"],{
+      document:{createElement:make,createTextNode:String},state,
+      StemManifest,hasVocalStem:()=>true,analyzeMelody:(...args)=>captured.push(args)
+    });
+    const host=make("div");
+    melodyControls(host);
+    const buttons=host.children[0].children.filter(x=>x.tagName==="button");
+    assert.equal(buttons[0].textContent,"Analyse Melody");
+    if(stem?.model==="Karaoke 2 estimate") {
+      assert.equal(buttons[1].textContent,"Analyse Lead Estimate");
+      assert.match(buttons[1].title,/can contain backing voices/);
+    } else if(stem) assert.equal(buttons[1].textContent,"Analyse Isolated Lead");
+    else assert.equal(buttons.length,1);
+    if(stem) buttons[1].onclick();
+  }
+  assert.deepEqual(captured,[[false,"vocals_lead"],[false,"vocals_lead"]]);
+});
