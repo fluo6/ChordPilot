@@ -875,6 +875,13 @@ fresh power(f, t) = max(0, current power(f, t)
           <strong>Edit</strong>
         </div>
         <div class="collapsible-content toolbar-content">
+          <div class="export-actions" id="savedClickTools" hidden>
+            <select id="savedClickGrouping" aria-label="Click guide grouping">
+              <option value="saved">Use saved pulses</option>
+              <option value="dotted-quarter">6/8 dotted-quarter</option>
+            </select>
+            <button id="savedClickExport" type="button" title="Choose a saved session and export a separate click guide at original audio time">Click WAV</button>
+          </div>
           <button id="addBarBtn" type="button" disabled>Add Bar</button>
           <button id="duplicateBarBtn" type="button" disabled>Duplicate</button>
           <button id="splitBarBtn" type="button" disabled>Split</button>
@@ -901,6 +908,10 @@ fresh power(f, t) = max(0, current power(f, t)
               <option value="melody-reviewed">Lead melody (with edits)</option>
             </select>
             <button data-export="midi" type="button" title="Export detected or edited MIDI, or add piano generated from chart chords. Unsupported chord symbols are silent." disabled>MIDI</button>
+            <button id="generateVocalPair" type="button" hidden title="Experimental. Use existing local Karaoke 2 weights to make a new session copy; no download or default change">Generate Vocal Pair (Local)</button>
+            <button id="importVocalPair" type="button" hidden title="Attach an existing prepared vocal pair to a new copy of a saved session">Import Prepared Vocal Pair</button>
+            <button id="prepareDrumVelocityReview" type="button" hidden title="Create a blank review for the exact saved drum hits. No automatic velocities are assigned.">Prepare Drum Review</button>
+            <button id="reviewedDrumVelocityExport" type="button" hidden title="Apply a matching drum velocity review JSON to an original saved session; current edits are not used">MIDI + Drum Velocity Review</button>
           </div>
         </div>
       </section>
@@ -1264,6 +1275,7 @@ fresh power(f, t) = max(0, current power(f, t)
       <div class="loading-panel">
         <div class="loading-spinner"></div>
         <strong id="loadingText">Working...</strong>
+        <button type="button" id="cancelVocalGeneration" hidden>Cancel vocal generation</button>
       </div>
     </div>
     <dialog id="webSessionDialog" class="web-session-dialog" aria-labelledby="webSessionDialogTitle">

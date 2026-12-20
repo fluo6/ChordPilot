@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { withStemManifest } = require("../renderer/stem-manifest");
+const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
@@ -406,7 +406,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return publicRecord(readMedia(id));
   }
 
-  function associateStudyStems(mediaId, stems) {
+  function associateStudyStems(mediaId, stems, extraStems) {
     const source = readMedia(mediaId);
     if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
@@ -419,7 +419,32 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       }
       associations[stem.name] = media.id;
     }
+    delete associations.vocals_lead;
+    const lead = isolatedLeadLane({ ok: true, extra_stems: extraStems });
+    if (lead?.id) {
+      const media = readMedia(lead.id);
+      if (media?.kind === 'stem' && media.size > 0 && media.id !== associations.vocals) associations.vocals_lead = media.id;
+    }
     writeMetadata("media", { ...record, study_stems: associations });
+  }
+
+  function resolveMelodySources(mediaId, requested) {
+    if (requested !== 'vocals_lead') return resolveStudySources(mediaId, ['vocals']);
+    const source = readMedia(mediaId);
+    if (!source || source.kind !== 'source') throw new StorageError('INVALID_STUDY', 'Original audio is unavailable.');
+    const metadataPath = path.join(ensureDirectory('media'), `${source.id}.json`);
+    const ids = JSON.parse(fs.readFileSync(metadataPath, 'utf8')).study_stems || {};
+    // Only inspect server-owned associations; no client file paths or identifiers.
+    function readOptional(id) {
+      try { return id ? readMedia(id) : null; }
+      catch (error) { if (!(error instanceof StorageError)) throw error; return null; }
+    }
+    const lead = readOptional(ids.vocals_lead);
+    if (lead?.kind === 'stem' && lead.size > 0 && lead.id !== ids.vocals) {
+      const vocals = readOptional(ids.vocals);
+      return { ...(vocals?.kind === 'stem' ? { vocals: vocals.path } : {}), vocals_lead: lead.path };
+    }
+    return resolveStudySources(mediaId, ['vocals']);
   }
 
   function resolveStudySources(mediaId, names) {
@@ -789,6 +814,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     publicMedia,
     associateStudyStems,
     resolveStudySources,
+    resolveMelodySources,
     normalizeMedia,
     normalizeChart,
     normalizeSessionForStorage,

@@ -97,7 +97,11 @@ def evaluate(reference,prediction):
         raise ValueError('Recording content hashes must match; do not compare different recordings.')
     reference_status=reference.get('annotation_status','unspecified')
     original=prediction.get('chart',prediction)
-    bar_starts=reference.get('bar_starts') or [bar.get('start') for bar in original.get('bars',[])]
+    if 'bar_starts' in reference:
+        bar_starts, grid_source = reference['bar_starts'], 'reference'
+    else:
+        bar_starts = [bar.get('start') for bar in original.get('bars',[])]
+        grid_source = 'prediction' if bar_starts else 'unavailable'
     reference,prediction = _document(reference),_document(prediction)
     duration = reference.get('duration')
     if prediction.get('duration') != duration:raise ValueError('Recording durations must match; do not silently rescale references.')
@@ -108,7 +112,9 @@ def evaluate(reference,prediction):
     boundaries=lambda rows: [row['start'] for row in rows]+([duration] if rows else [])
     baseline=[{'start':0,'end':duration,'group':'A'}] if duration else []
     legacy=None
-    if bar_starts and all(isinstance(value,(int,float)) for value in bar_starts):
+    if (isinstance(bar_starts,list) and bar_starts
+            and all(type(value) in (int,float) and 0 <= value < duration for value in bar_starts)
+            and all(a < b for a,b in zip(bar_starts,bar_starts[1:]))):
         # Historical baseline exists only in the evaluator, never in inference.
         index=0;cuts=[0.];lengths=(4,8,8,8,8,8,8,4)
         while index<len(bar_starts):
@@ -117,12 +123,15 @@ def evaluate(reference,prediction):
                 if index<len(bar_starts) and 0<bar_starts[index]<duration:cuts.append(bar_starts[index])
         cuts.append(duration)
         legacy={str(t):boundary_metrics(boundaries(ref),cuts,t) for t in (.5,3.)}
+    elif grid_source != 'unavailable':
+        grid_source = 'invalid ' + grid_source
     return {'duration':duration,'segments':{'reference':len(ref),'predicted':len(pred)},
             'boundaries':{str(t):boundary_metrics(boundaries(ref),boundaries(pred),t) for t in (.5,3.)},
             'groups':group_metrics(ref,pred),'one_group_baseline':group_metrics(ref,baseline),
             'roles':role_metrics(ref,pred),'reference_status':reference_status,
             'recording_identity':'content hash matched' if ref_hash and pred_hash else 'not verified by both content hashes',
-            'legacy_template_boundaries':legacy if legacy is not None else 'Unavailable: no bar grid supplied.'}
+            'legacy_template_grid_source':grid_source,
+            'legacy_template_boundaries':legacy if legacy is not None else 'Unavailable: no valid bar grid supplied.'}
 
 
 def process_resources():

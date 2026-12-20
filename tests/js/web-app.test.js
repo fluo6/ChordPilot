@@ -1417,3 +1417,27 @@ test("shutdown cancels queued work and blocks delayed active work from spawning 
   assert.equal(spawnCount, 0);
   assert.deepEqual(runtime.queue.state(), { active: 0, queued: 0, closing: true });
 });
+
+test('melody endpoint selects only a registered canonical lead on opt-in, and falls back after the lead disappears',async t=>{
+  let runtime;const calls=[];
+  runtime=await startTestServer(t,{services:{
+    async prepareStems(){
+      const vocals=path.join(runtime.root,'vocals-source.wav'),lead=path.join(runtime.root,'lead-source.wav');
+      fs.writeFileSync(vocals,studyWav([220]));fs.writeFileSync(lead,studyWav([440]));
+      return {ok:true,stems:[{name:'vocals',path:vocals}],extra_stems:[{name:'vocals_lead',path:lead},{name:'unrelated',path:lead}]};
+    },
+    async analyzeMelody(payload){calls.push(payload);return {ok:true,events:[]};}
+  }});
+  const song=await uploadFixture(runtime,'source.wav',studyWav([80]));
+  const stems=await postJson(runtime,'/api/prepare-stems',{mediaId:song.id});
+  assert.equal(stems.status,200);
+  const lead=stems.body.stems.extra_stems[0],registered=runtime.storage.resolveMedia(lead.id).path;
+  const old=await postJson(runtime,'/api/analyze-melody',{mediaId:song.id});
+  assert.equal(old.status,200);assert.deepEqual(Object.keys(calls.at(-1).sourcePaths),['vocals']);
+  const requested=await postJson(runtime,'/api/analyze-melody',{mediaId:song.id,melodySource:'vocals_lead',sourcePaths:{vocals_lead:'unregistered.wav'}});
+  assert.equal(requested.status,200);assert.equal(calls.at(-1).melodySource,'vocals_lead');
+  assert.equal(calls.at(-1).sourcePaths.vocals_lead,registered);assert.ok(calls.at(-1).sourcePaths.vocals);
+  fs.unlinkSync(registered);
+  const fallback=await postJson(runtime,'/api/analyze-melody',{mediaId:song.id,melodySource:'vocals_lead'});
+  assert.equal(fallback.status,200);assert.deepEqual(Object.keys(calls.at(-1).sourcePaths),['vocals']);
+});

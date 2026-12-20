@@ -66,10 +66,11 @@ def _notes(events, drum=False, reviewed_bass=False):
     return groups
 
 
-def _performance(groups, channel, name, program, to_tick, melody_contour=None):
+def _performance(groups, channel, name, program, to_tick, melody_contour=None, *, drum_velocities=None):
     events = [(0, 0, _meta(3, name.encode("ascii")))]
     if program is not None:
         events.append((0, 0, bytes([192 | channel, program])))
+    applied_drum_attacks = set() if drum_velocities else None
     for note, raw in groups.items():
         spans = []
         for start, end, attack, reviewed_start, reviewed_end in sorted(raw, key=lambda item: (item[0], item[1])):
@@ -91,9 +92,15 @@ def _performance(groups, channel, name, program, to_tick, melody_contour=None):
             spans.append([left, right, attack, reviewed_end])
         for left, right, _, _ in spans:
             # End same-pitch notes before any new attack at the same tick.
-            # Rhythm confidence is not loudness, so velocity is intentionally neutral.
-            events.extend([(left, 2, bytes([144 | channel, note, 80])),
+            # Detector confidence is not loudness. Neutral is the default.
+            key = (left, note)
+            if applied_drum_attacks is not None and key in drum_velocities:
+                applied_drum_attacks.add(key)
+            velocity = drum_velocities.get(key, 80) if drum_velocities else 80
+            events.extend([(left, 2, bytes([144 | channel, note, velocity])),
                            (right, 1, bytes([128 | channel, note, 0]))])
+    if applied_drum_attacks is not None and applied_drum_attacks != set(drum_velocities):
+        raise ValueError("A reviewed drum attack collapses into an earlier exported note.")
     if melody_contour:
         events.extend(bend_messages(melody_contour, groups, channel, to_tick))
     return _track(events)
@@ -206,7 +213,7 @@ def _accompaniment(events):
                    for left, right, notes in runs for midi in notes])
 
 
-def render_midi(chart, *, reviewed_melody_contour=None):
+def render_midi(chart, *, reviewed_melody_contour=None, reviewed_drum_velocities=None):
     bars = [bar for bar in _list(chart.get("bars")) if isinstance(bar, dict)]
     bass = [event for bar in bars for event in _list(bar.get("bass_events"))]
     sources = {
@@ -228,6 +235,7 @@ def render_midi(chart, *, reviewed_melody_contour=None):
         raise ValueError(f"No detected {track} notes to export as MIDI.")
     clock, to_tick = _clock(chart, bars, ACCOMPANIMENT_NAME if choice == "accompaniment" else "Tempo")
     parts = [_performance(*source, to_tick=to_tick,
-                          melody_contour=reviewed_melody_contour if source is sources["melody"] else None)
+                          melody_contour=reviewed_melody_contour if source is sources["melody"] else None,
+                          drum_velocities=reviewed_drum_velocities if source[1] == 9 else None)
              for source in chosen if source[0]]
     return b"MThd" + pack(">IHHH", 6, 1, len(parts) + 1, PPQ) + clock + b"".join(parts)

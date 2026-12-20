@@ -1444,12 +1444,9 @@ function showChordSuggestion(index, anchor) {
     button.title = `${item.source}: ${item.chord} (${score})`;
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      target.chord = item.chord;
-      if (Number.isFinite(item.score)) {
-        target.confidence = Math.max(0, Math.min(0.95, item.score));
-      }
-      if (target !== bar) syncBarChordSummary(bar);
       hideChordSuggestion();
+      if (index !== state.selectedIndex || selectedChordTarget() !== target || item.chord === target.chord) return;
+      applySelectedChordCorrection("chord", item.chord);
       renderBars();
     });
     elements.chordSuggestion.appendChild(button);

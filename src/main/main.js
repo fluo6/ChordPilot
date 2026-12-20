@@ -14,6 +14,24 @@ const appIconPath = path.join(appRoot, "src", "assets", "icon.png");
 let mainWindow;
 let services;
 
+ipcMain.handle("chart:exportSavedClick", async (_event, grouping) => {
+  if (!["saved", "dotted-quarter"].includes(grouping)) throw new Error("Select a click grouping.");
+  const input = await dialog.showOpenDialog(mainWindow, {
+    title: "Choose the saved ChordPilot session for this click guide",
+    filters: [{ name: "ChordPilot sessions", extensions: ["json"] }],
+    properties: ["openFile"]
+  });
+  if (input.canceled || !input.filePaths?.[0]) return null;
+  const sessionPath = input.filePaths[0];
+  const output = await dialog.showSaveDialog(mainWindow, {
+    title: "Save click guide alongside your MIDI",
+    defaultPath: path.join(path.dirname(sessionPath), path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "") + " - Click.wav"),
+    filters: [{ name: "WAV", extensions: ["wav"] }]
+  });
+  if (output.canceled || !output.filePath) return null;
+  return services.exportSavedClick({ sessionPath, outputPath: output.filePath, grouping });
+});
+
 function createWindow() {
   nativeTheme.themeSource = "dark";
   Menu.setApplicationMenu(null);
@@ -196,7 +214,7 @@ ipcMain.handle("study:analyzeRange", async (_event, payload) => {
 });
 
 ipcMain.handle('drums:analyze', async (_event, payload) => services.analyzeDrums({audioPath:payload?.audioPath,force:payload?.force === true}));
-ipcMain.handle('melody:analyze', async (_event,payload)=>services.analyzeMelody({audioPath:payload?.audioPath,force:payload?.force===true,language:payload?.language}));
+ipcMain.handle('melody:analyze', async (_event,payload)=>services.analyzeMelody({audioPath:payload?.audioPath,force:payload?.force===true,language:payload?.language,melodySource:payload?.melodySource}));
 ipcMain.handle('structure:analyze',async(_event,payload)=>services.analyzeStructure({audioPath:payload?.audioPath,grid:payload?.grid}));
 ipcMain.handle('audio:prepareStems', async (_event, payload) => {
   if (typeof payload === 'string') return services.prepareStems({audioPath: payload});
@@ -230,6 +248,128 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     return { ok: true, path: result.filePath, format };
   }
   return services.exportChart({ chart, format, outputPath: result.filePath });
+});
+
+async function chooseVocalPairInputs(generate) {
+  const source = await dialog.showOpenDialog(mainWindow, {
+    title: "Choose the original saved session with the prepared vocals",
+    properties: ["openFile"],
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  if (source.canceled || !source.filePaths?.length) return null;
+  const pair = await dialog.showOpenDialog(mainWindow, generate ? {
+    title: "Choose the existing local Karaoke 2 ONNX file (no download)",
+    properties: ["openFile"],
+    filters: [{ name: "ONNX", extensions: ["onnx"] }],
+  } : {
+    title: "Choose the prepared vocal pair folder (the parent of stems)",
+    properties: ["openDirectory"],
+  });
+  if (pair.canceled || !pair.filePaths?.length) return null;
+  const sessionPath = source.filePaths[0];
+  const safe = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
+  const folder = await dialog.showSaveDialog(mainWindow, {
+    title: "Name a new folder for the session copy",
+    buttonLabel: "Create copy",
+    defaultPath: path.join(path.dirname(sessionPath), safe + " - Isolated Vocals"),
+  });
+  if (folder.canceled || !folder.filePath) return null;
+  return { sessionPath, pairPath: pair.filePaths[0], newDirectory: folder.filePath };
+}
+
+let vocalGeneration;
+ipcMain.handle("session:importVocalPair", async (event, localGeneration) => {
+  if (localGeneration !== true) {
+    const input = await chooseVocalPairInputs(false);
+    return input ? services.importVocalPair({ sessionPath: input.sessionPath,
+      pairDirectory: input.pairPath, newDirectory: input.newDirectory }) : null;
+  }
+  if (vocalGeneration) throw new Error("A vocal pair generation is already running.");
+  const job = { sender: event.sender, cancelled: false };
+  vocalGeneration = job;
+  let directory;
+  try {
+    const input = await chooseVocalPairInputs(true);
+    if (!input || job.cancelled) return null;
+    directory = await fs.promises.mkdtemp(path.join(app.getPath("temp"), "chordpilot-vocal-job-"));
+    if (job.cancelled) return null;
+    job.cancelFile = path.join(directory, "cancel");
+    const result = await services.generateVocalPair({ sessionPath: input.sessionPath,
+      checkpointPath: input.pairPath, newDirectory: input.newDirectory, cancelFile: job.cancelFile });
+    return result?.cancelled ? null : result;
+  } finally {
+    vocalGeneration = null;
+    if (directory) await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+ipcMain.handle("session:cancelVocalGeneration", (event) => {
+  const job = vocalGeneration;
+  if (!job || job.sender !== event.sender) return false;
+  // The marker belongs to this job, not the renderer or the output folder.
+  if (job.cancelFile) fs.writeFileSync(job.cancelFile, "");
+  job.cancelled = true;
+  return true;
+});
+
+ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplate) => {
+  async function chooseJson(title) {
+    const selection = await dialog.showOpenDialog(mainWindow, {
+      title,
+      properties: ["openFile"],
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    return selection.canceled ? null : selection.filePaths[0];
+  }
+  const sessionPath = await chooseJson("Choose the original saved ChordPilot session");
+  if (!sessionPath) return null;
+  const title = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
+  if (prepareTemplate === true) {
+    const output = await dialog.showSaveDialog(mainWindow, {
+      title: "Save a new drum velocity review template",
+      defaultPath: path.join(path.dirname(sessionPath), title + " - Drum Velocity Review.json"),
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (output.canceled || !output.filePath) return null;
+    return services.prepareDrumVelocityReview({ sessionPath, outputPath: output.filePath });
+  }
+  const reviewPath = await chooseJson("Choose the matching drum velocity review JSON");
+  if (!reviewPath) return null;
+  const output = await dialog.showSaveDialog(mainWindow, {
+    title: "Save a new MIDI with reviewed drum velocities",
+    defaultPath: path.join(path.dirname(sessionPath), title + " - Reviewed Drum Velocity.mid"),
+    filters: [{ name: "MIDI", extensions: ["mid"] }],
+  });
+  if (output.canceled || !output.filePath) return null;
+  return services.exportReviewedDrumVelocity({ sessionPath, reviewPath, outputPath: output.filePath });
+});
+
+ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedProjection, combinedMode) => {
+  if (!["melody", "all"].includes(track)) throw Error("Choose lead melody or all detected tracks.");
+  if (combinedMode != null && (!["tracks", "with-accompaniment"].includes(combinedMode) || track !== "all" || editedProjection)) {
+    throw Error("Combined review needs all tracks from the unedited saved session.");
+  }
+  const chooseJson = async (title) => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title, properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }]
+    });
+    return result.canceled ? undefined : result.filePaths[0];
+  };
+  const sessionPath = await chooseJson(editedProjection ? "Choose the saved session that the contour was reviewed against" : "Choose the original saved ChordPilot session");
+  if (!sessionPath) return null;
+  const contourPath = await chooseJson("Choose the reviewed pitch-bend contour for that session");
+  if (!contourPath) return null;
+  const drumReviewPath = combinedMode ? await chooseJson("Choose the reviewed drum velocities for that same session") : undefined;
+  if (combinedMode && !drumReviewPath) return null;
+  const base = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: combinedMode ? "Export MIDI with reviewed bends and drum velocities" : "Export MIDI with reviewed pitch bends",
+    defaultPath: path.join(path.dirname(sessionPath), base + (combinedMode ? " - combined reviews.mid" : " - reviewed bends.mid")),
+    filters: [{ name: "MIDI", extensions: combinedMode ? ["mid"] : ["mid", "midi"] }]
+  });
+  if (result.canceled || !result.filePath) return null;
+  return services.exportReviewedMelodyMidi({ sessionPath, contourPath, outputPath: result.filePath, track, editedProjection,
+    ...(combinedMode ? { drumReviewPath, generatedAccompaniment: combinedMode === "with-accompaniment" } : {}) });
 });
 
 const sessionFiles = createSessionFiles({

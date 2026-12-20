@@ -71,3 +71,33 @@ class StructureBenchmarkTests(unittest.TestCase):
         prediction={**reference,'bars':[{'start':i} for i in range(12)]}
         result=benchmark.evaluate(reference,prediction)
         self.assertEqual(result.get('legacy_template_boundaries',{}).get('0.5',{}).get('f1'),1.)
+
+    def test_legacy_comparison_distinguishes_reference_and_prediction_grid(self):
+        reference={'duration':12,'segments':[{'start':0,'end':4,'group':'A'},{'start':4,'end':12,'group':'B'}]}
+        prediction={**reference,'bars':[{'start':i*.75} for i in range(12)]}
+        estimated=benchmark.evaluate(reference,prediction)
+        reviewed=benchmark.evaluate({**reference,'bar_starts':list(range(12))},prediction)
+
+        self.assertEqual(estimated.get('legacy_template_grid_source'),'prediction')
+        self.assertEqual(reviewed.get('legacy_template_grid_source'),'reference')
+        self.assertEqual(reviewed['legacy_template_boundaries']['0.5']['f1'],1.)
+        self.assertEqual(estimated['legacy_template_boundaries']['0.5']['f1'],0.)
+        self.assertEqual(estimated['groups'],reviewed['groups'])
+
+    def test_invalid_explicit_reference_clock_never_silently_borrows_predictions(self):
+        reference={'duration':12,'segments':[{'start':0,'end':12,'group':'A'}]}
+        prediction={**reference,'bars':[{'start':i} for i in range(12)]}
+        for invalid in ([], [0,1,1,3,4], [0,2,1,3,4], [0,True], [-1,2,3], [0,12], [0,float('inf')], 'invalid'):
+            with self.subTest(invalid=invalid):
+                result=benchmark.evaluate({**reference,'bar_starts':invalid},prediction)
+                self.assertIsInstance(result['legacy_template_boundaries'],str)
+                self.assertEqual(result.get('legacy_template_grid_source'),'invalid reference')
+                self.assertEqual(result['groups']['f1'],1.)
+
+    def test_no_grid_or_invalid_predicted_clock_is_not_a_valid_legacy_result(self):
+        reference={'duration':4,'segments':[{'start':0,'end':4}]}
+        for prediction,source in ((reference,'unavailable'),({**reference,'bars':[{'start':0},{'start':float('nan')}]},'invalid prediction')):
+            with self.subTest(source=source):
+                result=benchmark.evaluate(reference,prediction)
+                self.assertIsInstance(result['legacy_template_boundaries'],str)
+                self.assertEqual(result.get('legacy_template_grid_source'),source)

@@ -779,7 +779,9 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     log(f"analyze: {path}")
     log(f"mode: {normalized_mode}")
     log(f"options: {json.dumps(options, sort_keys=True)}")
-    if path.exists() and options.get("use_cache", True):
+    if not path.exists():
+        log("analyze: source file not found; using fallback draft")
+    elif options.get("use_cache", True):
         cached = read_analysis_cache(path, cache_mode)
         if cached:
             cached_lyrics = cached.get("lyrics") if isinstance(cached.get("lyrics"), dict) else None
@@ -790,8 +792,6 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
             else:
                 append_history(cached)
                 return cached
-    else:
-        log("analyze: source file not found; using fallback draft")
 
     librosa_result: dict[str, Any] = {}
     time_signature = "4/4"

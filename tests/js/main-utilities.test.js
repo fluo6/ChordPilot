@@ -12,13 +12,14 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0 } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate } = {}) {
   const handlers = new Map();
   const exportCalls = [];
   const prompts = [];
   let serviceOptions;
   const services = {
     cleanup() {},
+    generateVocalPair: generate,
     async downloadYoutubeAudio() {
       return serviceOptions.ensureYoutubeTools();
     },
@@ -39,7 +40,7 @@ function loadElectronExportHandler({ confirmResponse = 0 } = {}) {
   const electron = {
     app: {
       isPackaged: false,
-      getPath: () => "/tmp/chordpilot-main-test",
+      getPath: () => root,
       whenReady: () => ({ then(callback) { callback(); } }),
       on() {},
       quit() {}
@@ -52,10 +53,10 @@ function loadElectronExportHandler({ confirmResponse = 0 } = {}) {
         return { response: confirmResponse };
       },
       async showSaveDialog() {
-        return { canceled: false, filePath: "/tmp/chordpilot-main-test/export.wav" };
+        return { canceled: false, filePath: path.join(root, "export.wav") };
       },
       async showOpenDialog() {
-        return { canceled: true, filePaths: [] };
+        return selections.length ? { canceled: false, filePaths: [selections.shift()] } : { canceled: true, filePaths: [] };
       }
     },
     ipcMain: { handle(name, handler) { handlers.set(name, handler); } },
@@ -84,7 +85,7 @@ function loadElectronExportHandler({ confirmResponse = 0 } = {}) {
     setTimeout,
     clearTimeout
   }, { filename });
-  return { handler: handlers.get("audio:exportTrack"), exportCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts };
+  return { handler: handlers.get("audio:exportTrack"), exportCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers };
 }
 
 test("Electron asks for download/install confirmation and forwards cancellation", async () => {
@@ -126,4 +127,51 @@ test("Electron audio export forwards renderer path aliases and preserves sourceP
 
   assert.equal(exportCalls[0].sourcePath, "opaque-renderer-source");
   assert.equal(exportCalls[1].sourcePath, "legacy-source.wav");
+});
+
+test("only the active renderer cancels its local vocal job; completion is reported truthfully", async (t) => {
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cp-cancel-main-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const starting = [];
+  const { handlers } = loadElectronExportHandler({
+    root, selections: ["old.json", "model.onnx", "old.json", "model.onnx"],
+    generate(payload) {
+      return new Promise((resolve) => starting.push({ payload, resolve }));
+    },
+  });
+  const launch = handlers.get("session:importVocalPair");
+  const cancel = handlers.get("session:cancelVocalGeneration");
+  assert.equal(typeof cancel, "function");
+  const owner = { sender: {} };
+  const rival = { sender: {} };
+  const waitForRun = async (n) => {
+    for (let i = 0; starting.length < n && i < 80; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(starting.length, n);
+    return starting[n - 1];
+  };
+  assert.equal(await cancel(owner), false);
+  const first = launch(owner, true);
+  const run = await waitForRun(1);
+  const marker = run.payload.cancelFile;
+  assert.ok(marker.startsWith(root + path.sep));
+  assert.notEqual(path.dirname(marker), root);
+  assert.equal(fs.existsSync(marker), false);
+  await assert.rejects(launch(rival, true), /already running/);
+  assert.equal(await cancel(rival), false);
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(await cancel(owner), true);
+  assert.equal(fs.existsSync(marker), true);
+  run.resolve({ ok: true, cancelled: true });
+  assert.equal(await first, null);
+  assert.equal(fs.existsSync(path.dirname(marker)), false);
+  assert.equal(await cancel(owner), false);
+
+  const second = launch(owner, true);
+  const secondRun = await waitForRun(2);
+  assert.notEqual(secondRun.payload.cancelFile, marker);
+  assert.equal(fs.existsSync(secondRun.payload.cancelFile), false);
+  assert.equal(await cancel(owner), true);
+  secondRun.resolve({ ok: true, path: "already-committed.json" });
+  assert.equal((await second).path, "already-committed.json");
+  assert.equal(fs.existsSync(path.dirname(secondRun.payload.cancelFile)), false);
 });

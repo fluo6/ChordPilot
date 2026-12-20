@@ -359,7 +359,7 @@ function createWebApp({
     const stems = await queue.enqueue('Prepare stems', async () => {
       const result = await services.prepareStems({audioPath:media.path, options:req.body?.options || {}});
       const chart = await storage.normalizeChart({stems:result},{copy:true});
-      storage.associateStudyStems(media.id,chart.stems.stems);
+      storage.associateStudyStems(media.id,chart.stems.stems,chart.stems.extra_stems);
       return chart.stems;
     });
     res.json({stems});
@@ -390,10 +390,11 @@ function createWebApp({
 
   app.post('/api/analyze-melody',asyncRoute(async(req,res)=>{
     const media=await resolveMedia(req.body?.mediaId);
-    storage.resolveStudySources(media.id,['vocals']);
+    const melodySource=req.body?.melodySource==='vocals_lead'?'vocals_lead':undefined;
+    storage.resolveMelodySources(media.id,melodySource);
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
-      const sourcePaths=storage.resolveStudySources(media.id,['vocals']);
-      try{return await services.analyzeMelody({audioPath:media.path,sourcePaths,force:req.body?.force===true,language:req.body?.language});}
+      const sourcePaths=storage.resolveMelodySources(media.id,melodySource);
+      try{return await services.analyzeMelody({audioPath:media.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource});}
       catch(error){throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });
     res.json({result:redactLocationMetadata(result)});
@@ -420,7 +421,7 @@ function createWebApp({
             options: req.body?.options || {}
           });
           const normalizedChart = await storage.normalizeChart(result, { copy: true });
-          if (normalizedChart?.stems?.ok) storage.associateStudyStems(media.id, normalizedChart.stems.stems);
+          if (normalizedChart?.stems?.ok) storage.associateStudyStems(media.id, normalizedChart.stems.stems, normalizedChart.stems.extra_stems);
           return normalizedChart;
         } finally {
           clearInterval(progressTimer);

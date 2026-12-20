@@ -71,6 +71,13 @@ def audit(reference, prediction, tolerances):
             raise ValueError("point outside exhaustive scoring windows")
         if any(inside(t, interval) for t in expected for interval in no_pulse):
             raise ValueError("confident point contradicts no-pulse interval")
+        available = prediction.get(kind + "s_available", True)
+        if not isinstance(available, bool) or (not available and found):
+            raise ValueError(f"{kind} timing output capability contradicts prediction data")
+        if not available:
+            # Preserve the existing capability flag in official onset-only diagnostics.
+            result[kind] = dict(scoring_status="unsupported", reference_count=len(expected))
+            continue
         # Do not match across boundaries even when a prediction is within tolerance.
         parts = [
             ([t for t in expected if inside(t, w)], [t for t in found if inside(t, w)])

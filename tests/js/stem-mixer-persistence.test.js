@@ -1,0 +1,154 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadScript, plain } = require("./helpers/load-script");
+
+const stem = (name, exists = true) => ({ name, path: name + ".wav", url: "file:///" + name + ".wav", exists });
+function fixture(extra = []) {
+  return {
+    ok: true, stems: ["vocals", "bass", "drums", "other"].map(name => stem(name)),
+    ...(extra.length ? { extra_stems: extra } : {})
+  };
+}
+function renderer(overrides = {}) {
+  const state = { stemPlayers: [], audioPreview: null };
+  const elements = { audioPlayer: { muted: false, paused: true, currentTime: 8 } };
+  const api = loadScript("src/renderer/stems.js",
+    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems"], {
+      ...overrides,
+      state, elements, window: {}, appendLog() {}, applyMasterVolume() {},
+      Audio: class FakeAudio {
+        constructor(url) { this.src = url; this.paused = true; this.currentTime = 0; }
+        pause() { this.paused = true; }
+        play() { this.paused = false; return Promise.resolve(); }
+      }
+    });
+  return { api, state, elements };
+}
+const get = (state, name) => state.stemPlayers.find(p => p.stem.name === name);
+test("after master seek, recover a late decoder without disturbing paused or muted lanes", async () => {
+  let tick;
+  const {api, state, elements} = renderer({
+    setInterval(fn) { tick = fn; return 1; },
+    clearInterval() { tick = null; }
+  });
+  api.createStemPlayers(fixture());
+  state.soloStem = "other";
+  elements.audioPlayer.paused = false;
+  await api.applyStemMix();
+  const stem = get(state, "other").audio;
+  stem.seeking = true;
+  api.settleStemSeek();
+  elements.audioPlayer.currentTime = 8.28;
+  tick();
+  assert.equal(stem.currentTime, 8);
+  stem.seeking = false;
+  tick();
+  assert.equal(stem.currentTime, 8.28);
+  assert.equal(get(state, "bass").audio.currentTime, 0);
+  elements.audioPlayer.currentTime = 8.32;
+  tick();
+  assert.equal(stem.currentTime, 8.28);
+  api.pauseStems();
+  assert.equal(tick, null);
+});
+test("session settings round-trip independent volume, mute and solo on four/six/expanded lanes",()=>{
+  for(const more of [[], [stem("piano"),stem("guitar"),stem("other_residual")], [stem("voice_lead"),stem("brass"),stem("strings"),stem("choir",false)]]){
+    const session=fixture(more), before=renderer(), reopened=renderer();
+    before.api.createStemPlayers(session);
+    get(before.state,"vocals").volume=.47;
+    get(before.state,"bass").muted=true;
+    const solo=more[0]?.name||"drums";
+    before.state.soloStem=solo;before.state.useStemMixPlayback=true;
+    const json=JSON.parse(JSON.stringify(before.api.stemMixerSettings(session)));
+    reopened.api.restoreStemMixer(json,session);
+    reopened.api.createStemPlayers(session);
+    assert.equal(get(reopened.state,"vocals").volume,.47);
+    assert.equal(get(reopened.state,"bass").muted,true);
+    assert.equal(reopened.state.soloStem,solo);
+    assert.equal(reopened.state.useStemMixPlayback,true);
+    assert.equal(get(reopened.state,"choir"),undefined);
+    assert.deepEqual(plain(reopened.api.stemMixerSettings(session)),json);
+  }
+});
+test("incomplete transformed mix falls back to source and remembers controls for the next rebuild",()=>{
+  const session=fixture([stem("piano")]), {api,state}=renderer();
+  api.createStemPlayers(session);
+  state.soloStem="piano";state.useStemMixPlayback=true;
+  get(state,"piano").volume=.26;
+  state.audioPreview={stems:{ok:true,stems:[stem("bass")]}};
+  assert.equal(api.createStemPlayers(session),false);
+  assert.equal(state.stemPlayers.length,0);
+  assert.equal(state.soloStem,null);
+  assert.equal(plain(api.stemMixerSettings(session)).lanes.find(l=>l.id==="piano").volume,.26);
+  state.audioPreview=null;
+  assert.equal(api.createStemPlayers(session),true);
+  assert.equal(state.soloStem,"piano");
+  assert.equal(get(state,"piano").volume,.26);
+});
+test("paused stem mix arms its clock silently before native playback begins", async () => {
+  const {api,state,elements}=renderer();
+  state.currentView="song";
+  state.editorPanel="analysis";
+  api.createStemPlayers(fixture([stem("piano")]));
+  state.soloStem="piano";
+  await api.applyStemMix();
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused));
+
+  state.editorPanel="arrange";
+  state.useStemMixPlayback=false;
+  await api.applyStemMix();
+  assert.equal(elements.audioPlayer.muted,false);
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused));
+
+  await api.setStemVolume(get(state,"piano"),.37);
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused));
+
+  api.clearStems();
+  assert.equal(elements.audioPlayer.muted,false);
+});
+
+test("transformed playback uses only transformed audio; missing optional solo does not mute source",async()=>{
+  const session=fixture([stem("piano")]), {api,state,elements}=renderer();
+  api.restoreStemMixer({version:1,active:true,solo:"piano",lanes:[{id:"piano",volume:0.4,muted:false}]},session);
+  state.audioPreview={stems:{ok:true,stems:session.stems.map(s=>({...s,path:"shifted-"+s.path,url:"shifted-"+s.url}))}};
+  assert.equal(api.createStemPlayers(session),true);
+  assert.equal(get(state,"piano"),undefined);
+  assert.equal(state.soloStem,null);
+  assert.ok(state.stemPlayers.every(p=>p.audio.src.startsWith("shifted-")));
+  api.syncStemTimes({isSeek:true});assert.ok(state.stemPlayers.every(p=>p.audio.currentTime===8));
+  elements.audioPlayer.paused=false;
+  assert.equal(await api.applyStemMix(),true);
+  api.clearStems();
+  assert.equal(elements.audioPlayer.muted,false);
+  assert.equal(api.stemMixerSettings(session).solo,null);
+});
+
+test("solo-only lane restores its gain and solo but never saves an ineffective legacy mute", () => {
+  const session = fixture([stem("piano"), stem("horn")]);
+  for (const legacyMuted of [true, false, undefined]) {
+    const {api,state} = renderer();
+    api.restoreStemMixer({version:1,active:true,solo:"horn",lanes:[
+      {id:"horn",volume:.37,muted:legacyMuted}, {id:"piano",volume:.52,muted:true},
+      {id:"other",volume:.61,muted:false}
+    ]},session);
+    api.createStemPlayers(session);
+    const saved = plain(api.stemMixerSettings(session));
+    assert.equal(state.soloStem,"horn");
+    assert.deepEqual(saved.lanes.find(l=>l.id==="horn"),{id:"horn",volume:.37});
+    assert.deepEqual(saved.lanes.find(l=>l.id==="piano"),{id:"piano",muted:true,volume:.52});
+    assert.deepEqual(saved.lanes.find(l=>l.id==="other"),{id:"other",muted:false,volume:.61});
+  }
+});
+test("a preview without optional solo media never plays its original but can restore its audition", () => {
+  const session=fixture([stem("horn")]), {api,state}=renderer();
+  api.createStemPlayers(session); state.soloStem="horn"; state.useStemMixPlayback=true;
+  state.audioPreview={stems:{ok:true,stems:session.stems.map(s=>({...s,url:"shifted-"+s.url}))}};
+  api.createStemPlayers(session);
+  assert.equal(state.soloStem,null);
+  assert.equal(get(state,"horn"),undefined);
+  assert.equal(api.stemMixerSettings(session).solo,"horn","saved original audition survives temporary missing media");
+  state.audioPreview=null; api.createStemPlayers(session);
+  assert.equal(state.soloStem,"horn");
+});

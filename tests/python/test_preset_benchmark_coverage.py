@@ -1,5 +1,7 @@
 """Regression gates for the benchmark report, not changes to recognition."""
+import ast
 import importlib.util
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -20,6 +22,17 @@ def load_benchmark():
 
 
 class PresetReportTests(unittest.TestCase):
+    def test_every_renderer_preset_has_identical_benchmark_settings(self):
+        renderer = Path(__file__).resolve().parents[2] / 'src/renderer/shell.js'
+        table = renderer.read_text(encoding='utf-8').split('const ANALYSIS_PRESETS = {', 1)[1].split('\n};', 1)[0]
+        rows = re.findall(r'^  (\w+): \{\n.*?^    options: (\{[^{}]*\})', table, flags=re.M | re.S)
+        self.assertTrue(rows, 'Renderer preset source format changed')
+        expected = {
+            name: ast.literal_eval(re.sub(r'\b([a-z_]+)(?=\s*:)', r"'\1'", literal))
+            for name, literal in rows
+        }
+        self.assertEqual(load_benchmark().PRESETS, expected)
+
     def test_full_timeline_reports_processed_vs_scored_duration_and_uncovered_gaps(self):
         m = load_benchmark()
         result = {'tempo': 120, 'key': 'C', 'duration': 9, 'bars': [{'chord_events': [

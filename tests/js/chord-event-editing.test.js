@@ -121,3 +121,46 @@ test("selected chord edits affect one stored event and leave analysis evidence i
   assert.equal(bar.notes, "bar note");
   assert.deepEqual(plain(bar.chord_events[1].evidence), { detected_notes: [{ note: "G" }] });
 });
+
+test("accepting a timeline alternative uses the manual correction path and keeps the old estimate", () => {
+  const node = () => ({
+    children: [], listeners: {}, style: {},
+    set innerHTML(_) { this.children = []; },
+    classList: {add() {}, remove() {}},
+    append(...children){ this.children.push(...children); },
+    appendChild(child){ this.children.push(child); },
+    addEventListener(name, callback){ this.listeners[name] = callback; },
+  });
+  const host=node(), base={start:0,end:2,chord:"C",confidence:.91,chord_confidence:.87,
+    alternatives:[{chord:"Am",score:.54}],evidence:{detected_notes:[{note:"E"}]}};
+  const second={start:2,end:4,chord:"G",confidence:.82,chord_confidence:.8};
+  const bar={number:1,start:0,chord:"C",chord_events:[base,second],confidence:.91,chord_confidence:.87};
+  const clock=[base.start,base.end,second.start,second.end];
+  const state={chart:{duration:4,bars:[bar]},selectedIndex:0,selectedChordEventIndex:0};
+  const env=loadScript("src/renderer/bars.js",["showChordSuggestion"],{
+    ...helpers,state,barEndTime:()=>4,hasChart:()=>true,getSelectedBar:()=>bar,renderBars(){},
+    elements:{chordSuggestion:host},
+    document:{createElement:node},window:{innerWidth:600,innerHeight:600},
+    displayChordSymbol:x=>x,formatChordScore:x=>Number.isFinite(x)?x.toFixed(2):"-",
+    captureDetectedChords(row){
+      row.savedOriginal=JSON.parse(JSON.stringify(row.chord_events));
+    }
+  });
+  env.context.chordEvidenceText=()=>"";
+  env.context.renderBars=()=>{};
+  env.context.createPianoEvidence=node;
+  env.showChordSuggestion(0,{getBoundingClientRect:()=>({left:50,bottom:100})});
+  const pick=host.children.filter(el=>el.className?.startsWith("suggestion-option"))[1];
+  assert.ok(pick);
+  pick.listeners.click({stopPropagation(){}});
+  assert.equal(base.chord,"Am");
+  assert.equal(base.manual,true);
+  assert.equal(base.evidence_stale,true);
+  assert.equal(base.chord_confidence,undefined);
+  assert.equal(base.confidence,undefined);
+  assert.deepEqual(plain(base.evidence),{detected_notes:[{note:"E"}]});
+  assert.deepEqual([base.start,base.end,second.start,second.end],clock);
+  assert.equal(second.chord,"G");
+  assert.equal(bar.savedOriginal[0].chord,"C");
+  assert.equal(bar.savedOriginal[0].chord_confidence,.87);
+});

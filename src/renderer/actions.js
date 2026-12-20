@@ -167,7 +167,7 @@ function audioPreviewStemSources(chart = state.chart) {
   if (!chart?.stems?.ok) return [];
   const { stems, extra_stems: extraStems } = chart.stems;
   return [...(Array.isArray(stems) ? stems : []), ...(Array.isArray(extraStems) ? extraStems : [])]
-    .filter((stem) => stem?.path)
+    .filter((stem) => stem?.path && StemManifest.usable(stem))
     .map((stem) => ({ ...stem }));
 }
 
@@ -768,8 +768,31 @@ async function exportChart(format) {
       await prepareChartPrint();
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
-    const result = await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, document.getElementById('midiExportTrack')?.value) : state.chart, format);
-    setStatus(result ? `Exported ${format.toUpperCase()}` : "Export cancelled");
+    const track = format === 'midi' ? document.getElementById('midiExportTrack')?.value : undefined;
+    const editedBendMode = track === 'all-edited-with-contour' ? 'all-reviewed'
+      : track === 'melody-edited-with-contour' ? 'melody-reviewed' : null;
+    const combinedMode = track === 'all-with-contour-and-drum-velocity-piano' ? 'with-accompaniment'
+      : track === 'all-with-contour-and-drum-velocity' ? 'tracks' : undefined;
+    const reviewedBendTrack = ['melody-with-contour','melody-edited-with-contour'].includes(track) ? 'melody'
+      : ['all-with-contour','all-edited-with-contour'].includes(track) ? 'all' : null;
+    const editedProjection = editedBendMode ? midiExportData(state.chart, editedBendMode) : undefined;
+    if (editedProjection) {
+      if (!['vocals', 'vocals_lead'].includes(state.chart.melody?.source) || !state.chart.melody?.fingerprint || state.chart.melody?.stale) {
+        throw Error('Reanalyse Vocal Melody before matching a reviewed contour to edits.');
+      }
+      editedProjection.melody.fingerprint = state.chart.melody.fingerprint;
+      editedProjection.melody.source = state.chart.melody.source;
+    }
+    const result = combinedMode
+      ? await window.chordPilot.exportReviewedMelodyMidi('all', null, combinedMode)
+      : reviewedBendTrack
+      ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
+      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format);
+    setStatus(result ? (combinedMode
+      ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks and the saved vocal contour.`
+      : editedProjection
+      ? `Exported MIDI. Contours matched: ${result.matched_contours}; skipped on changed notes: ${result.unmatched_contours}.`
+      : `Exported ${format.toUpperCase()}`) : "Export cancelled");
   } catch (error) {
     setStatus(error.message);
     showErrorDialog("Export Error", error.message);
@@ -818,6 +841,7 @@ function buildSessionPayload() {
       activeIndex: state.activeIndex,
       editorPanel: state.editorPanel,
       masterVolume: state.masterVolume,
+      ...(typeof stemMixerSettings === "function" ? { stemMixer: stemMixerSettings(state.chart?.stems) } : {}),
       playbackRate: state.playbackRate,
       metronomeEnabled: state.metronomeEnabled,
       metronomeRate: state.metronomeRate,
@@ -920,6 +944,7 @@ function restoreSessionPayload(session) {
   applyAnalysisOptions(session.analysis?.options || state.chart?.analysis_engine?.options || {}, { legacyDefaults: true });
 
   clearStems();
+  if (typeof restoreStemMixer === "function") restoreStemMixer(session.ui?.stemMixer, state.chart?.stems);
   if (state.audio?.url && state.audio.exists !== false) {
     elements.audioPlayer.src = state.audio.url;
     elements.analyzeBtn.disabled = false;

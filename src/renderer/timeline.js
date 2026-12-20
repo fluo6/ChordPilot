@@ -42,10 +42,15 @@ function renderTimeline() {
   buildLane(fullMixLane, { name: "Full Mix", waveform: state.chart.waveform || [], type: "waveform" });
   elements.visualStemLanes.appendChild(fullMixLane);
 
+  const descriptions = typeof StemManifest === "undefined" ? [] : StemManifest.withStemManifest(state.chart.stems)?.manifest?.lanes || [];
+  const roles = new Map(descriptions.map(lane => [lane.id, lane.role]));
+  const seen = new Set();
   [...stems, ...extraStems].forEach((stem) => {
+    if (!stem?.name || seen.has(stem.name)) return;
+    seen.add(stem.name);
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
-    const displayName = stemLaneLabel(stem.name, extraStems.length > 0);
+    const displayName = stemLaneLabel(stem.name, extraStems.length > 0, roles.get(stem.name));
     buildLane(lane, { name: stem.name, displayName, waveform: stem.waveform || [], type: "waveform" });
     elements.visualStemLanes.appendChild(lane);
   });
@@ -95,6 +100,7 @@ function buildLane(lane, options) {
       soloBtn.addEventListener("click", () => {
         enableStemMixPlayback();
         state.soloStem = state.soloStem === options.name ? null : options.name;
+        if (state.stemMixMemory) state.stemMixMemory.previewOmittedSolo = false;
         applyStemMix();
       });
 

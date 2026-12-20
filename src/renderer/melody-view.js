@@ -161,6 +161,15 @@ function melodyControls(container) {
   button.onclick=()=>ready?analyzeMelody():prepareMelodyStems();controls.append(button);
   if(ready&&state.chart?.melody?.ok){const refresh=document.createElement('button');refresh.type='button';refresh.textContent='Reanalyse Melody';
     refresh.disabled=button.disabled;refresh.onclick=()=>analyzeMelody(true);controls.append(refresh);}
+  const leadLane=StemManifest.isolatedLeadLane(state.chart?.stems);
+  if (leadLane) {
+    const estimated=leadLane.model==='Karaoke 2 estimate';
+    const lead=document.createElement('button');lead.type='button';
+    lead.textContent=estimated?'Analyse Lead Estimate':'Analyse Isolated Lead';
+    lead.title=estimated?'Use the generated estimate, which can contain backing voices. Fall back to combined vocals if unavailable.'
+      :'Use the registered isolated lead stem; fall back to combined vocals if unavailable.';
+    lead.disabled=button.disabled;lead.onclick=()=>analyzeMelody(false,'vocals_lead');controls.append(lead);
+  }
   const settings=melodyNotationSettings(state.melodyNotation),rhythm=document.createElement('label'),select=document.createElement('select');
   rhythm.append(document.createTextNode('Rhythm '));select.setAttribute('aria-label','Lead sheet rhythm grid');
   [16,32].forEach(value=>{const option=document.createElement('option');option.value=String(value);option.textContent=`1/${value} notes`;select.append(option);});

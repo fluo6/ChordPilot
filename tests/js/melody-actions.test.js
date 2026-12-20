@@ -38,3 +38,17 @@ test('chord reanalysis retains matching melody reviews and archives changed bar 
   assert.equal(changed.melody.previous_reviews.length,1);assert.equal(changed.melody.previous_reviews[0].start,0);
   assert.equal(changed.bars[0].transcription_review,undefined);
 });
+
+test('isolated melody request is explicit and preservation follows actual analyzed lane',async()=>{
+  const calls=[];const api=setup(async p=>{calls.push(p);return {ok:true,events:[],source:p.melodySource||'vocals'};});
+  const stems={ok:true,stems:[{name:'vocals',path:'v'}],extra_stems:[{name:'vocals_lead',path:'lead'}]};
+  api.state.chart.stems=stems;
+  await api.analyzeMelody();assert.equal(calls.at(-1).melodySource,undefined);
+  await api.analyzeMelody(true,'vocals_lead');assert.equal(calls.at(-1).melodySource,'vocals_lead');
+  const old=api.state.chart;
+  const changed={stems:{...stems,extra_stems:[{name:'vocals_lead',path:'second-lead'}]}};
+  api.preserveMelodyAnalysis(changed,old);
+  assert.equal(changed.melody.stale,true);
+  const same={stems:{...stems,stems:[{name:'vocals',path:'new-combined'}]}};
+  api.preserveMelodyAnalysis(same,old);assert.equal(same.melody.stale,false);
+});

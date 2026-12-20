@@ -6,10 +6,15 @@ const StemManifest = (() => {
   const rows = value => Array.isArray(value) ? value : [];
   const inferredRoles = new Map([
     ["other", "accompaniment"], ["other_residual", "residual_accompaniment"],
-    ["vocals", "vocals"], ["drums", "drums"], ["bass", "bass"], ["piano", "keys"], ["guitar", "guitar"]
+    ["vocals", "vocals"], ["vocals_lead", "lead_vocal"], ["drums", "drums"], ["bass", "bass"], ["piano", "keys"], ["guitar", "guitar"]
   ]);
   const parts = new Set(["piano", "guitar", "other_residual"]);
-  const usable = stem => stem && stem.exists !== false && (stem.id || stem.path || stem.url);
+  const usable = stem => stem && stem.exists !== false && stem.status !== "missing" && (stem.id || stem.path || stem.url);
+
+  function isolatedLeadLane(bundle) {
+    if (!bundle?.ok) return undefined;
+    return rows(bundle.extra_stems).find(stem => stem?.name === 'vocals_lead' && stem.status !== 'missing' && usable(stem));
+  }
 
   function withStemManifest(bundle) {
     if (!bundle?.ok || (!Array.isArray(bundle.stems) && !Array.isArray(bundle.extra_stems))) return bundle;
@@ -71,6 +76,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable };
+  return { withStemManifest, mixStemPlayers, usable, isolatedLeadLane };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

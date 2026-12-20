@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
+const StemManifest = require("../../src/renderer/stem-manifest");
 
 test("keyboard typing-target detection covers editable controls", () => {
   const { isTypingTarget, isSpaceTypingTarget } = loadScript(
@@ -452,6 +453,7 @@ test("automatic transpose never opens the audio picker for a missing source", as
   let pickerCalls = 0;
   let dialogs = 0;
   const { applyAudioPreview } = loadScript("src/renderer/actions.js", ["applyAudioPreview"], {
+    StemManifest,
     state,
     elements,
     window: {
@@ -563,6 +565,7 @@ test("manual audio preview relinks missing source and retries", async () => {
   };
   let renderedStems = null;
   const { applyAudioPreview } = loadScript("src/renderer/actions.js", ["applyAudioPreview"], {
+    StemManifest,
     state,
     elements,
     window: {
@@ -643,6 +646,7 @@ test("apply audio preview keeps transposed stem controls available", async () =>
   };
   let renderedStems = null;
   const { applyAudioPreview } = loadScript("src/renderer/actions.js", ["applyAudioPreview"], {
+    StemManifest,
     state,
     elements,
     window: {
@@ -731,6 +735,7 @@ test("isolated accompaniment lanes start muted and replace the combined lane on 
 test("audio preview renders optional lanes and retains ready lanes if one render fails", async () => {
   const calls = [];
   const api = loadScript("src/renderer/actions.js", ["audioPreviewStemSources", "processAudioPreviewBundle"], {
+    StemManifest,
     state: { chart: { stems: { ok: true, stems: [{ name: "vocals", path: "source-v.wav" }],
       extra_stems: [{ name: "piano", path: "source-p.wav" }, { name: "guitar", path: "source-g.wav" }] } } },
     window: { chordPilot: { async processAudio({ audioPath, semitones, tempoRate }) {
@@ -745,6 +750,26 @@ test("audio preview renders optional lanes and retains ready lanes if one render
   assert.deepEqual(plain(preview.stems.stems.map(s => [s.name, s.path])), [
     ["vocals", "preview-source-v.wav"], ["piano", "preview-source-p.wav"]
   ]);
+});
+
+test("audio preview does not read unavailable paths retained in a saved stem manifest", async () => {
+  const missing = { name: "piano", status: "missing", path: "stale-piano.wav" };
+  const removed = { name: "guitar", exists: false, path: "stale-guitar.wav" };
+  const stems = { ok: true, stems: [{ name: "other", path: "other.wav" }], extra_stems: [missing, removed] };
+  const processed = [];
+  const api = loadScript("src/renderer/actions.js", ["audioPreviewStemSources", "processAudioPreviewBundle"], {
+    StemManifest,
+    state: { chart: { stems } },
+    window: { chordPilot: { async processAudio({ audioPath }) {
+      processed.push(audioPath);
+      return { path: `preview-${audioPath}` };
+    } } }
+  });
+
+  const result = await api.processAudioPreviewBundle("mix.wav", api.audioPreviewStemSources(), 2, 1);
+  assert.deepEqual(processed, ["mix.wav", "other.wav"]);
+  assert.deepEqual(plain(result.stems.stems.map(s => s.name)), ["other"]);
+  assert.deepEqual(stems.extra_stems, [missing, removed]);
 });
 
 test("optional lanes never play unshifted originals under a transformed mix, and solo follows seeking", () => {

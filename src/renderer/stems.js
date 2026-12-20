@@ -1,12 +1,48 @@
 let stemPlaybackRequest = 0;
+let stemSeekTimer = null;
 
-function stemLaneLabel(name, hasIsolatedAccompaniment = false) {
+function stopStemSeekCheck() {
+  clearInterval(stemSeekTimer);
+  stemSeekTimer = null;
+}
+
+function settleStemSeek() {
+  stopStemSeekCheck();
+  const master = elements.audioPlayer;
+  if (master.paused || !state.stemPlayers.length || isSourcePlaybackMode()) {
+    syncStemTimes({ isSeek: true });
+    return;
+  }
+  // On Windows a decoder can report "seeked" and then hold its clock
+  // for several hundred ms. Check actual progress until playback settles.
+  const until = Date.now() + 1600;
+  stemSeekTimer = setInterval(() => {
+    if (master.paused || master.seeking || isSourcePlaybackMode() || Date.now() >= until) {
+      stopStemSeekCheck();
+      return;
+    }
+    for (const { audio } of state.stemPlayers) {
+      if (audio.paused || audio.muted || audio.seeking || audio.error) continue;
+      if (Math.abs(audio.currentTime - master.currentTime) > 0.095) {
+        audio.currentTime = master.currentTime;
+      }
+    }
+  }, 40);
+}
+
+const stemRoleLabels = new Map([
+  ["lead_vocal", "Lead vocal"], ["backing_vocal", "Backing vocals"], ["backing_choir", "Choir"],
+  ["winds", "Winds"], ["brass", "Brass"], ["strings", "Strings"],
+  ["acoustic_guitar", "Acoustic guitar"], ["electric_guitar", "Electric guitar"]
+]);
+function stemLaneLabel(name, hasIsolatedAccompaniment = false, role) {
   if (name === "other_residual") return "Remaining accompaniment";
   if (name === "other" && hasIsolatedAccompaniment) return "Other (combined)";
-  return name;
+  return stemRoleLabels.get(role) || name;
 }
 
 function clearStems() {
+  stopStemSeekCheck();
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
     item.audio.pause();
@@ -15,6 +51,7 @@ function clearStems() {
   state.stemPlayers = [];
   state.soloStem = null;
   state.useStemMixPlayback = false;
+  state.stemMixMemory = null;
   elements.audioPlayer.muted = false;
   renderTableStemMixer();
 }
@@ -24,13 +61,49 @@ function enableStemMixPlayback() {
 }
 
 function stemMixSnapshot() {
+  const memory = state.stemMixMemory;
+  const live = state.stemPlayers.length > 0;
+  const players = new Map(memory?.players || []);
+  for (const player of state.stemPlayers) {
+    players.set(player.stem.name, { muted: player.muted, volume: player.volume });
+  }
+  // A transformed set can omit an optional audition lane. Remember the choice
+  // for the original while playing only the media available in this preview.
+  const unavailableSolo = memory?.previewOmittedSolo && memory?.soloStem
+    && !state.stemPlayers.some(p => p.stem.name === memory.soloStem) ? memory.soloStem : null;
   return {
-    soloStem: state.soloStem,
-    players: new Map(state.stemPlayers.map((player) => [player.stem.name, {
-      muted: player.muted,
-      volume: player.volume
-    }]))
+    soloStem: (live ? state.soloStem || unavailableSolo : memory?.soloStem) || null,
+    active: Boolean(live ? state.useStemMixPlayback : memory?.active),
+    players
   };
+}
+
+function stemLaneModes(stemsResult) {
+  return new Map((StemManifest.withStemManifest(stemsResult)?.manifest?.lanes || []).map(lane => [lane.id, lane.mode]));
+}
+
+function stemMixerSettings(stemsResult) {
+  const current = stemMixSnapshot();
+  const lanes = [];
+  const allowed = stemLaneModes(stemsResult);
+  for (const [id, pref] of current.players) {
+    if (!allowed.has(id) || !Number.isFinite(pref.volume)) continue;
+    lanes.push({ id, ...(allowed.get(id) === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
+  }
+  return { version: 1, active: current.active, solo: allowed.has(current.soloStem) ? current.soloStem : null, lanes };
+}
+
+function restoreStemMixer(value, stemsResult) {
+  state.stemMixMemory = null;
+  if (value?.version !== 1) return;
+  const allowed = stemLaneModes(stemsResult);
+  const players = new Map();
+  for (const row of Array.isArray(value.lanes) ? value.lanes : []) {
+    if (!allowed.has(row?.id) || !Number.isFinite(row.volume)) continue;
+    if (allowed.get(row.id) !== "solo" && typeof row.muted !== "boolean") continue;
+    players.set(row.id, { muted: allowed.get(row.id) !== "solo" && row.muted, volume: Math.max(0, Math.min(1, row.volume)) });
+  }
+  state.stemMixMemory = { soloStem: allowed.has(value.solo) ? value.solo : null, active: value.active === true, players };
 }
 
 function isSourcePlaybackMode() {
@@ -60,6 +133,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     return false;
   }
 
+  state.stemMixMemory = { ...previousMix, previewOmittedSolo: false };
   const lanes = new Map((StemManifest.withStemManifest(stemsResult).manifest?.lanes || [])
     .map(lane => [lane.id, lane]));
   const stems = Array.isArray(stemsResult.stems) ? stemsResult.stems : [];
@@ -112,7 +186,10 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   });
   if (previousMix.soloStem && state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)) {
     state.soloStem = previousMix.soloStem;
+  } else if (state.audioPreview && previousMix.soloStem) {
+    state.stemMixMemory.previewOmittedSolo = true;
   }
+  if (state.stemPlayers.length) state.useStemMixPlayback = Boolean(previousMix.active);
   renderTableStemMixer();
   return state.stemPlayers.length > 0;
 }
@@ -125,7 +202,7 @@ function createStemVolumeInput(player, output = null) {
   input.max = "1";
   input.step = "0.01";
   input.value = String(player.volume);
-  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra))} volume`;
+  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role)} volume`;
   input.setAttribute("aria-label", input.title);
   input.setAttribute("aria-valuetext", `${Math.round(player.volume * 100)}%`);
   if (output) output.textContent = `${Math.round(player.volume * 100)}%`;
@@ -149,7 +226,7 @@ function renderTableStemMixer() {
     const label = document.createElement("label");
     label.className = "table-stem-volume";
     const name = document.createElement("span");
-    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra));
+    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role);
     const output = document.createElement("output");
     label.append(name, createStemVolumeInput(player, output), output);
     mixer.append(label);
@@ -202,9 +279,7 @@ function setStemVolume(player, value) {
   });
   enableStemMixPlayback();
   applyMasterVolume();
-  if (!elements.audioPlayer.paused) {
-    return applyStemMix();
-  }
+  return applyStemMix();
 }
 
 function isStemAudible(player) {
@@ -238,7 +313,9 @@ function applyStemMix() {
   });
 
   if (elements.audioPlayer.paused) {
-    elements.audioPlayer.muted = false;
+    // The master clocks stem playback. Arm its mute before native play can
+    // output frames while the renderer's play event is still queued.
+    elements.audioPlayer.muted = hasStems;
     return Promise.resolve(false);
   }
 
@@ -331,6 +408,8 @@ function syncStemTime(player, { isSeek = false } = {}) {
 }
 
 function syncStemTimes({ isSeek = false } = {}) {
+  if (isSeek) stopStemSeekCheck();
+  else if (stemSeekTimer !== null || elements.audioPlayer?.seeking) return;
   if (!state.stemPlayers.length) {
     return;
   }
@@ -355,6 +434,7 @@ function playStems() {
 }
 
 function pauseStems() {
+  stopStemSeekCheck();
   state.stemPlayers.forEach((player) => {
     player.audio.pause();
     setPlayerPlaybackRate(player, Number(state.playbackRate) || 1);
