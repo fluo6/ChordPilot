@@ -890,6 +890,9 @@ fresh power(f, t) = max(0, current power(f, t)
             <select id="midiExportTrack" aria-label="MIDI tracks">
               <option value="all">All tracks (detected)</option>
               <option value="all-reviewed">All tracks (with edits)</option>
+              <option value="accompaniment">Generated accompaniment (chart chords)</option>
+              <option value="all-with-accompaniment">Detected tracks + generated accompaniment</option>
+              <option value="all-reviewed-with-accompaniment">Edited tracks + generated accompaniment</option>
               <option value="bass">Bass (detected)</option>
               <option value="bass-reviewed">Bass (with edits)</option>
               <option value="drums">Drums (detected)</option>
@@ -897,7 +900,7 @@ fresh power(f, t) = max(0, current power(f, t)
               <option value="melody">Lead melody (detected)</option>
               <option value="melody-reviewed">Lead melody (with edits)</option>
             </select>
-            <button data-export="midi" type="button" title="Export detected MIDI tracks, or choose a with-edits option to include current corrections" disabled>MIDI</button>
+            <button data-export="midi" type="button" title="Export detected or edited MIDI, or add piano generated from chart chords. Unsupported chord symbols are silent." disabled>MIDI</button>
           </div>
         </div>
       </section>
@@ -1321,6 +1324,7 @@ fresh power(f, t) = max(0, current power(f, t)
     <script src="./waveform.js"></script>
     <script src="./arrangement-waveforms.js"></script>
     <script src="./timeline.js"></script>
+    <script src="./stem-manifest.js"></script>
     <script src="./stems.js"></script>
     <script src="./metronome.js"></script>
     <script src="./actions.js"></script>

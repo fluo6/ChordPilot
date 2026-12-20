@@ -1996,6 +1996,12 @@ body.resizing-detail-pane {
   grid-column: 1 / -1;
 }
 
+.lane-controls .lane-audition {
+  grid-column: span 2;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
 .lane-controls button.active-control {
   background: #176b5c;
   border-color: #26b99f;

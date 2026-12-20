@@ -98,21 +98,28 @@ function buildLane(lane, options) {
         applyStemMix();
       });
 
-      const muteBtn = document.createElement("button");
-      muteBtn.type = "button";
-      muteBtn.textContent = "M";
-      muteBtn.title = `Mute ${displayName}`;
-      muteBtn.addEventListener("click", () => {
-        enableStemMixPlayback();
-        player.muted = !player.muted;
-        applyStemMix();
-      });
-
-      const volume = createStemVolumeInput(player);
-
       player.soloBtn = soloBtn;
-      player.muteBtn = muteBtn;
-      controls.append(soloBtn, muteBtn, volume);
+      player.muteBtn = null;
+      controls.appendChild(soloBtn);
+      if (player.lane?.mode === "solo") {
+        soloBtn.textContent = "Solo only";
+        soloBtn.className = "lane-audition";
+        soloBtn.title = "Audition this lane with Solo. It is never added to the mix.";
+        soloBtn.setAttribute("aria-label", `Solo ${displayName} (audition only)`);
+      } else {
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.textContent = "M";
+        muteBtn.title = `Mute ${displayName}`;
+        muteBtn.addEventListener("click", () => {
+          enableStemMixPlayback();
+          player.muted = !player.muted;
+          applyStemMix();
+        });
+        player.muteBtn = muteBtn;
+        controls.appendChild(muteBtn);
+      }
+      controls.appendChild(createStemVolumeInput(player));
     }
 
     if (exportSource) {

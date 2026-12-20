@@ -1,0 +1,35 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadScript } = require("./helpers/load-script");
+const { mixStemPlayers } = require("../../src/renderer/stem-manifest");
+
+test("actual timeline controls expose solo-only audition without a no-op Mute", () => {
+  const element = tag => ({
+    tag, children: [], handlers: {}, style: {setProperty(){}}, classList: {toggle(){}},
+    setAttribute(key,value){ this[key]=value; },
+    append(...nodes){ this.children.push(...nodes); }, appendChild(node){ this.append(node); },
+    addEventListener(type, handler){ this.handlers[type]=handler; }, click(){ this.handlers.click?.(); }
+  });
+  const players = [["other","base"],["piano","component"],["horn","solo"]].map(([id,mode]) => ({
+    stem:{name:id,path:id + ".wav"},lane:{id,mode,...(mode==="component"?{parent:"other"}:{})},muted:mode==="component"
+  }));
+  const state={stemPlayers:players,chart:{bars:[]},soloStem:null};
+  const {buildLane}=loadScript("src/renderer/timeline.js",["buildLane"],{
+    state, document:{createElement:element}, timelineBodyWidth:()=>500, drawWaveform(){},
+    enableStemMixPlayback(){}, applyStemMix(){}, audioExportSourceForLane:()=>null, createStemVolumeInput:()=>element("input")
+  });
+  const lanes=players.map(player=>{
+    const lane=element("div"); buildLane(lane,{type:"waveform",name:player.stem.name}); return lane;
+  });
+  const controls=lanes[2].children[0].children[1].children;
+  assert.equal(players[2].muteBtn,null,"solo-only lane must not advertise a Mute button");
+  assert.ok(controls.some(c=>c.textContent==="Solo only"),"policy is visible without hovering");
+  assert.ok(controls.some(c=>c.tag==="input"),"audition gain remains available");
+  const heard=()=>mixStemPlayers(players,state.soloStem).map(p=>p.stem.name);
+  assert.deepEqual(heard(),["other"]);
+  players[2].soloBtn.click(); assert.deepEqual(heard(),["horn"]);
+  players[2].soloBtn.click(); assert.deepEqual(heard(),["other"]);
+  players[1].soloBtn.click(); assert.deepEqual(heard(),["piano"],"audition overrides component's initial mute");
+  players[1].soloBtn.click(); players[1].muteBtn.click(); assert.deepEqual(heard(),["piano"],"no parent + child double sum");
+  players[1].muteBtn.click(); players[0].muteBtn.click(); assert.deepEqual(heard(),[]);
+});

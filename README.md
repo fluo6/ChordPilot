@@ -283,6 +283,12 @@ npm test
 
 Use `npm run test:unit` for the Electron/renderer tests or `npm run test:python` for the backend tests. The Python test launcher follows ChordPilot's interpreter rules and supports `CHORDPILOT_PYTHON` plus `CHORDPILOT_PYTHONHOME` when an explicit runtime is needed.
 
+## MIDI import and pickups
+
+In **Edit**, choose the detected or corrected tracks you want, then select **MIDI**. For a first import, use an empty DAW project. Import the tempo map and put the matching audio and MIDI at the same project start. Compare note onsets against the audio and compare the DAW's first full bar and click against the saved chart separately.
+
+A DAW can align notes to the audio but still put a pickup barline or meter change in the wrong place. For instance, REAPER can move a time-signature change to a regular barline on import. Do not drag the audio or MIDI to make the ruler line up. In a copy of the REAPER project, the [tempo/time-signature marker controls](https://dlx.reaper.fm/userguide/) let you set the saved meter at the first full downbeat and allow a partial measure before it. After changing the ruler, recheck the click, note onsets, and audio alignment before using the project. This is a host-side adjustment, not an automatic MIDI export option. A 6/8 click can also need host-side grouping into two dotted-quarter pulses.
+
 ## Backend CLI
 
 Analyse audio:

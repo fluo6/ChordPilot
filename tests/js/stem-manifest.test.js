@@ -1,0 +1,97 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { withStemManifest, mixStemPlayers } = require("../../src/renderer/stem-manifest");
+const { createChordPilotServices } = require("../../src/runtime/chordpilot-services");
+const { createStorage } = require("../../src/web/storage");
+
+const base = ["vocals", "bass", "drums", "other"];
+const makeup = ["piano", "guitar", "other_residual"];
+const item = (root, name) => ({ name, path: path.join(root, name + ".wav") });
+const bundle = (root, extended = false) => ({
+  ok: true,
+  model: extended ? "htdemucs_6s" : "htdemucs",
+  stems: base.map(n => item(root, n)),
+  ...(extended ? { extra_stems: makeup.map(n => item(root, n)) } : {})
+});
+const temp = t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "stem-contract-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const expanded = root => ({
+  ...bundle(root, true),
+  extra_stems: [...makeup, "voice_lead", "voice_choir", "unknown_take"].map(n => item(root, n)),
+  manifest: {
+    version: 1, lanes: [
+      { id: "voice_lead", role: "lead_vocal", parent: "vocals", mode: "component", model: "labelled-fixture" },
+      { id: "voice_choir", role: "backing_choir", parent: "vocals", mode: "component" },
+      { id: "unknown_take", role: "winds", mode: "solo" }
+    ]
+  }
+});
+test("four/six/expanded manifest is additive and does not copy or rewrite source paths", () => {
+  const fixtures = [bundle("/original"), bundle("/original", true), expanded("/original")];
+  assert.deepEqual(fixtures.map(x => withStemManifest(x).manifest.lanes.length), [4, 7, 10]);
+  const sample = fixtures[2], x = withStemManifest(sample);
+  assert.equal(x.stems, sample.stems);
+  assert.equal(x.extra_stems, sample.extra_stems);
+  assert.equal(x.manifest.lanes.find(l => l.id === "voice_lead").role, "lead_vocal");
+  assert.equal(x.manifest.lanes.find(l => l.id === "piano").parent, "other");
+  assert.equal(x.manifest.lanes.find(l => l.id === "drums").model, "htdemucs_6s");
+  assert.equal(x.manifest.lanes.find(l => l.id === "other_residual").role, "residual_accompaniment");
+  assert.ok(!JSON.stringify(x.manifest).includes("/original"));
+  assert.deepEqual(withStemManifest(x), x);
+});
+test("desktop saves round-trip legacy and expanded source paths, including an absent optional lane", async t => {
+  const root = temp(t);
+  const services = createChordPilotServices({ appRoot: root, previewDir: root, makeUrl: p => "file://" + p });
+  for (const [i, stems] of [bundle(root), bundle(root, true), expanded(root)].entries()) {
+    for (const lane of [...stems.stems, ...(stems.extra_stems || [])]) {
+      if (lane.name !== "voice_choir") fs.writeFileSync(lane.path, lane.name);
+    }
+    const file = path.join(root, i + ".json");
+    const legacy = JSON.stringify({ version: 1, chart: { stems } });
+    fs.writeFileSync(file, legacy);
+    const { session: loaded } = await services.readSessionFile(file);
+    assert.equal(fs.readFileSync(file, "utf8"), legacy);
+    const saved = path.join(root, i + "-new.json");
+    await services.writeSessionFile(saved, loaded);
+    const { session: reopened } = await services.readSessionFile(saved);
+    assert.deepEqual(reopened.chart.stems.manifest, loaded.chart.stems.manifest);
+    assert.deepEqual(reopened.chart.stems.stems.map(l => l.path), stems.stems.map(l => l.path));
+    if (i === 2) {
+      const gone = reopened.chart.stems.extra_stems.find(l => l.name === "voice_choir");
+      assert.equal(gone.path, item(root, "voice_choir").path);
+      assert.equal(gone.exists, false);
+      assert.ok(reopened.chart.stems.manifest.lanes.some(l => l.id === "voice_choir"));
+    }
+  }
+});
+test("web storage retains the dynamic descriptor when normalized optional media disappears", async t => {
+  const root = temp(t), storage = createStorage({ root });
+  storage.initialize();
+  const stems = expanded(root);
+  for (const lane of [...stems.stems, ...stems.extra_stems]) fs.writeFileSync(lane.path, lane.name);
+  const chart = await storage.normalizeChart({ stems }, { copy: true });
+  const gone = chart.stems.extra_stems.find(l => l.name === "voice_choir");
+  fs.unlinkSync(storage.resolveMedia(gone.id).path);
+  const saved = await storage.saveSession({ app: "ChordPilot", version: 1, chart });
+  const open = await storage.openSession(saved.id);
+  assert.deepEqual(open.session.chart.stems.manifest, chart.stems.manifest);
+  const missing = open.session.chart.stems.extra_stems.find(l => l.name === "voice_choir");
+  assert.equal(missing.id, gone.id);
+  assert.equal(missing.exists, false);
+  assert.ok(!JSON.stringify(open).includes(root));
+});
+test("active parts replace the combined layer but do not add a second copy or leak a missing lane", () => {
+  const m = withStemManifest(expanded("/original"));
+  const lanes = m.manifest.lanes.map(l => ({ lane: l, stem: { name: l.id, path: l.id === "guitar" ? "piano.wav" : l.id + ".wav" }, muted: false }));
+  lanes.find(p => p.lane.id === "voice_choir").stem.exists = false;
+  assert.deepEqual(mixStemPlayers(lanes, null).map(p => p.lane.id),
+    ["bass", "drums", "piano", "other_residual", "voice_lead"]);
+  assert.deepEqual(mixStemPlayers(lanes, "unknown_take").map(p => p.lane.id), ["unknown_take"]);
+  assert.deepEqual(mixStemPlayers(lanes, "voice_choir"), []);
+});

@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { withStemManifest } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
@@ -548,11 +549,16 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return null;
   }
 
-  async function normalizeStems(stems, options) {
+  async function normalizeStems(stems, options, optional = false) {
     if (!Array.isArray(stems)) return stems;
     return Promise.all(stems.map(async (stem) => {
       const safeStem = redactPaths(stem);
-      const media = await normalizeMedia(stem, "stem", options);
+      let media;
+      try { media = await normalizeMedia(stem, "stem", options); }
+      catch (error) {
+        if (!optional || error.code !== "SOURCE_FILE_MISSING") throw error;
+        return { ...safeStem, exists: false };
+      }
       if (!media) return safeStem;
       const result = { ...safeStem, ...media, ...(stem?.name ? { name: stem.name } : {}) };
       return Object.hasOwn(media, "path") ? privatePath(result, media.path) : result;
@@ -563,13 +569,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!chart || typeof chart !== "object") return chart;
     const normalized = redactPaths(chart);
     if (chart.stems && typeof chart.stems === "object") {
-      normalized.stems = {
+      normalized.stems = withStemManifest({
         ...redactPaths(chart.stems),
         stems: await normalizeStems(chart.stems.stems, options),
         ...(Array.isArray(chart.stems.extra_stems)
-          ? { extra_stems: await normalizeStems(chart.stems.extra_stems, options) }
+          ? { extra_stems: await normalizeStems(chart.stems.extra_stems, options, true) }
           : {})
-      };
+      });
     }
     return normalized;
   }
@@ -619,6 +625,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       if (normalized.chart?.stems && Array.isArray(normalized.chart.stems.extra_stems)) {
         normalized.chart.stems.extra_stems = await normalizeSessionStems(normalized.chart.stems.extra_stems);
       }
+      if (normalized.chart?.stems) normalized.chart.stems = withStemManifest(normalized.chart.stems);
     }
     return normalized;
   }
@@ -666,13 +673,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (session?.chart) {
       hydrated.chart = { ...redactPaths(session.chart) };
       if (session.chart.stems && typeof session.chart.stems === "object") {
-        hydrated.chart.stems = {
+        hydrated.chart.stems = withStemManifest({
           ...redactPaths(session.chart.stems),
           stems: hydrateStemList(session.chart.stems.stems),
           ...(Array.isArray(session.chart.stems.extra_stems)
             ? { extra_stems: hydrateStemList(session.chart.stems.extra_stems) }
             : {})
-        };
+        });
       }
     }
     return hydrated;

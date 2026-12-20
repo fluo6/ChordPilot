@@ -1,0 +1,108 @@
+"""Explicitly supplied review evidence -> monophonic, melody-only MIDI bends."""
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+
+_LIMIT = 8 * 1024 * 1024
+
+
+def _number(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def load_melody_contour(path, session_bytes, melody):
+    if not isinstance(melody, dict) or not melody.get('ok') or melody.get('stale') or melody.get('source') != 'vocals':
+        raise ValueError('Contour export requires current saved vocal melody.')
+    with Path(path).open('rb') as handle:
+        raw = handle.read(_LIMIT + 1)
+    if len(raw) > _LIMIT:
+        raise ValueError('Melody contour is over 8 MiB.')
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1
+            or data.get('usage') != 'review-evidence-only'):
+        raise ValueError('Choose a version 1 ChordPilot melody contour.')
+    if (data.get('session_sha256') != sha256(session_bytes).hexdigest()
+            or data.get('melody_fingerprint') != melody.get('fingerprint')):
+        raise ValueError('The contour does not match this saved session.')
+    notes = data.get('notes')
+    events = melody.get('events')
+    if not isinstance(notes, list) or not isinstance(events, list):
+        raise ValueError('The contour has no valid note list.')
+    previous = -1
+    for note in notes:
+        if not isinstance(note, dict):
+            raise ValueError('Malformed contour note.')
+        index = note.get('index')
+        if (type(index) is not int or not previous < index < len(events)
+                or not isinstance(events[index], dict)
+                or any(note.get(k) != events[index].get(k) for k in ('start','end','midi'))):
+            raise ValueError('Contour notes do not match the saved melody.')
+        samples = note.get('samples')
+        if not isinstance(samples, list):
+            raise ValueError('Malformed contour samples.')
+        previous = index
+    return notes
+
+
+def bend_messages(notes, groups, channel, to_tick):
+    # MIDI pitch wheel is channel-wide. Leave any polyphonic or quantized
+    # overlapping export exactly as it was rather than moving or splitting notes.
+    spans = sorted((to_tick(a), max(to_tick(a) + 1, to_tick(b)))
+                   for raw in groups.values() for a,b,*_ in raw)
+    if any(end > nxt for (_,end),(nxt,_) in zip(spans,spans[1:])):
+        return []
+    result = []
+    def wheel(tick, value):
+        return (tick, 1.5, bytes((0xe0 | channel, value & 127, value >> 7)))
+
+    for note in notes:
+        start, end, midi = (note.get(k) for k in ('start','end','midi'))
+        if not (_number(start) and _number(end) and 0 <= start < end
+                and type(midi) is int and 0 <= midi <= 127):
+            continue
+        a, b = to_tick(start), max(to_tick(start) + 1, to_tick(end))
+        # Evidence comes from 220/22050-second frames. Don't sustain a bend
+        # through missing measurements or use a lone noisy sample.
+        segments = []
+        run = []
+        prior = start
+        for sample in note['samples']:
+            time = sample.get('time') if isinstance(sample, dict) else None
+            if not _number(time) or not prior < time < end:
+                segments = []
+                run = []
+                break
+            pitch = sample.get('midi')
+            confidence = sample.get('confidence')
+            if (time - prior > .025 or sample.get('usable') is not True
+                    or sample.get('voiced') is not True or not _number(pitch)
+                    or not _number(confidence) or not .5 <= confidence <= 1
+                    or abs(pitch - midi) > 2):
+                if run:
+                    segments.append((run,min(b, to_tick(prior + .015))))
+                run = []
+            prior = time
+            if (sample.get('usable') is True and sample.get('voiced') is True
+                    and _number(pitch) and _number(confidence) and .5 <= confidence <= 1
+                    and abs(pitch - midi) <= 2 and a < to_tick(time) < b):
+                run.append((to_tick(time), min(16383, round(8192 + (pitch - midi) * 4096))))
+        if run:
+            segments.append((run,min(b, to_tick(prior + .015))))
+        for run, reset in segments:
+            points = dict(run)
+            if len(points) < 2:
+                continue
+            state = 8192
+            for tick,value in points.items():
+                if value != state:
+                    result.append(wheel(tick,value))
+                    state = value
+            if state != 8192:
+                result.append(wheel(reset,8192))
+    if not result:
+        return []
+    # RPN 0: ±2 semitones; leave the registered-parameter selector deselected.
+    rpn = [(0,0,bytes((0xb0 | channel, control, value)))
+           for control,value in ((101,0),(100,0),(6,2),(38,0),(101,127),(100,127))]
+    return rpn + result
