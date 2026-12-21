@@ -195,3 +195,21 @@ test("generated vocal estimates have an honest lead label without changing the r
   }
   assert.deepEqual(captured,[[false,"vocals_lead"],[false,"vocals_lead"]]);
 });
+
+test('reanalysis keeps the current lead selection and labels generated estimates', () => {
+  const controls = { children:[], append(...items){this.children.push(...items);}, setAttribute(){} };
+  const StemManifest = require('../../src/renderer/stem-manifest');
+  const state = {chart:{melody:{ok:true,source:'vocals_lead'},stems:{ok:true,extra_stems:[
+    {name:'vocals_lead',path:'lead.wav',model:'Karaoke 2 estimate'}
+  ]}}};
+  const calls=[];
+  const {melodyControls}=loadScript('src/renderer/melody-view.js',['melodyControls'],{
+    document:{createElement:tagName=>({...controls,children:[],tagName}),createTextNode:String},
+    state,StemManifest,hasVocalStem:()=>true,analyzeMelody:(...args)=>calls.push(args)
+  });
+  melodyControls(controls);
+  const refresh=controls.children[0].children.find(child=>child.textContent?.startsWith('Reanalyse'));
+  assert.equal(refresh.textContent,'Reanalyse Lead Estimate');
+  refresh.onclick();
+  assert.deepEqual(calls,[[true,'vocals_lead']]);
+});

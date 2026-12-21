@@ -360,7 +360,7 @@ function displayChordSymbol(symbol, simplify = elements.simplifyChordsInput?.che
 }
 
 function chordSymbolParts(symbol) {
-  const text = String(symbol || "N.C.").trim();
+  const text = String(symbol || "N.C.").trim().replaceAll("♭","b").replaceAll("♯","#");
   const match = /^([A-G][#b]?)(.*?)(?:\/([A-G][#b]?))?$/.exec(text);
   if (!match) return { root: text, quality: "", bass: "" };
   const accidental = (note) => note.replace("#", "♯").replace("b", "♭");
@@ -1183,7 +1183,7 @@ function pitchIndex(note) {
 }
 
 function chordToneSet(symbol) {
-  const text = String(symbol || "").trim();
+  const text = String(symbol || "").trim().replaceAll("♯", "#").replaceAll("♭", "b");
   const slash = /\/([A-G][#b]?)$/.exec(text);
   const clean = slash ? text.slice(0, slash.index) : text;
   if (!clean || clean.toUpperCase() === "N.C.") {
@@ -1194,7 +1194,7 @@ function chordToneSet(symbol) {
   if (rootIndex < 0) {
     return new Set();
   }
-  const qualityText = clean.slice(root.length).replace("♯", "#").replace("♭", "b").replace(/^M(7|9|13)(?=[#b(]|$)/, "maj$1")
+  const qualityText = clean.replace(/^[A-Ga-g][#b]?/, "").replace(/^M(7|9|13)(?=[#b(]|$)/, "maj$1")
     .replace(/\(([#b+]\d+)\)$/, '$1').replace('+5', '#5').replace(/^([79])\(sus4\)$/i, "$1sus4")
     .replace(/^m(?:\(maj([79])\)|M([79]))$/, (_match, long, short) => `mmaj${long || short}`)
     .replace('°', 'dim').replace('Δ', 'maj').replace(/^-/, 'm').toLowerCase();

@@ -9,7 +9,7 @@ function load(chart = null, elements = {}) {
     "barLyricText", "lyricEntries", "lyricSummaryText", "lyricReferenceLinesForBar",
     "barRepeatText", "irealChordParts", "barEndTime", "beatsPerBar", "beatTimes",
     "evidenceRangeText", "detectedNotesText", "normalizePitchName", "pitchIndex",
-    "chordToneSet", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar", "renderDetailChordSymbol"
+    "chordToneSet", "chordSymbolParts", "detectedStrengthMap", "chordEvidenceText", "suggestionItemsForBar", "renderDetailChordSymbol"
   ], {
     state,
     elements,
@@ -52,6 +52,7 @@ test("extended chord labels preserve the stored chord and full keyboard tones", 
   assert.equal(b.displayChordSymbol("Cm11", true), "Cm7");
   assert.equal(b.displayChordSymbol("Eb7#9", true), "Eb7#9");
   assert.equal(b.displayChordSymbol("B9sus4", true), "B7sus4");
+  assert.deepEqual(plain(b.chordSymbolParts("D♭7♯5/G♭")), {root:"D♭",quality:"7♯5",bass:"G♭"});
   assert.deepEqual([...b.chordToneSet("B7sus4")], ["B", "E", "F#", "A"]);
   assert.deepEqual([...b.chordToneSet("B9sus4")], ["B", "E", "F#", "A", "C#"]);
   assert.deepEqual([...b.chordToneSet("B9(sus4)")], ["B", "E", "F#", "A", "C#"]);

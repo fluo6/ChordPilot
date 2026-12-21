@@ -74,3 +74,18 @@ test('subtitle exposes measured notes and clears when evidence becomes unavailab
   assert.equal(container.title, '');
   assert.equal(chordVoicing(frame([48,60,67,72]), 'C'), null); // harmonic/octave doublings
 });
+
+test('identical or conflicting duplicated evidence windows cannot manufacture stable voicing support', () => {
+  const shape = [50,55,60,65,69];
+  const same = {start: 0, end: .32, midis: shape};
+  // Repeated imported/debug records of one time interval are not multiple slices.
+  assert.equal(chordVoicing({evidence:{voicing_frames:[same,same,same]}}, 'Dm11'), null);
+  const independent = {start:.16,end:.48,midis:shape};
+  const uncertain = {start:.16,end:.48,midis:[50,55,60]};
+  // Conflicts for a single time interval supply no reliable additional vote.
+  assert.equal(chordVoicing({evidence:{voicing_frames:[same,independent,uncertain]}}, 'Dm11'), null);
+  // Harmless repeated copies do not inflate support or discard distinct valid slices.
+  const valid = chordVoicing({evidence:{voicing_frames:[same,same,independent]}}, 'Dm11');
+  assert.equal(valid.label, 'Possible quartal · So What shape');
+  assert.equal(valid.support, 1);
+});
