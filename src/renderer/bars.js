@@ -16,6 +16,28 @@ function findActiveBarIndex(time) {
   return state.chart.bars.length ? 0 : -1;
 }
 
+// Saved chart durations/endpoints are persisted in milliseconds. Only the
+// final transport interval may use an exactly corresponding media duration;
+// never extend a deliberately different chart or edit saved endpoints.
+function playbackBarEndTime(index) {
+  const end = barEndTime(index);
+  if (!hasChart() || index < 0 || index !== state.chart.bars.length - 1 || typeof elements === "undefined") return end;
+  const duration = Number(elements.audioPlayer?.duration) * (Number(state.audioPreview?.tempoRate) || 1);
+  return Number.isFinite(duration) && duration > Number(state.chart.bars[index].start)
+    && Math.abs(end - Math.round(duration * 1000) / 1000) <= 1e-6 ? duration : end;
+}
+
+// Transport is bound to the source clock, not the anticipatory selection helper.
+function findPlaybackBarIndex(time) {
+  if (!hasChart() || !Number.isFinite(time)) return -1;
+  const start = Number(state.chart.analysis_engine?.options?.analysis_start) || 0;
+  if (time < start) return -1;
+  for (let index = state.chart.bars.length - 1; index >= 0; index -= 1) {
+    if (time >= Number(state.chart.bars[index].start) && time < playbackBarEndTime(index)) return index;
+  }
+  return -1;
+}
+
 function chordEventsForBar(index) {
   if (!hasChart() || index < 0 || index >= state.chart.bars.length) return [];
   const bar = state.chart.bars[index];
@@ -145,18 +167,10 @@ function stabilizedChordFrame(display) {
 
 function updateActiveBarFromPlayback() {
   const originalTime = Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
-  let nextIndex = findActiveBarIndex(originalTime);
-  let events = chordEventsForBar(nextIndex);
-  let nextEventIndex = activeChordEvent(events, originalTime);
-  if (nextEventIndex < 0 && hasChart()) {
-    const containingIndex = state.chart.bars.findIndex((bar, index) => originalTime >= Number(bar.start)
-      && originalTime < barEndTime(index));
-    if (containingIndex >= 0) {
-      nextIndex = containingIndex;
-      events = chordEventsForBar(nextIndex);
-      nextEventIndex = activeChordEvent(events, originalTime);
-    }
-  }
+  const nextIndex = findPlaybackBarIndex(originalTime);
+  const events = chordEventsForBar(nextIndex);
+  const terminalEnd = hasChart() && nextIndex === state.chart.bars.length - 1 ? playbackBarEndTime(nextIndex) : undefined;
+  const nextEventIndex = activeChordEvent(events, originalTime, terminalEnd);
   const nextBeatNumber = beatNumberAtTime(nextIndex, originalTime);
   const nextSpectrumStart = detailSpectrumFrame(events[nextEventIndex], originalTime)?.start ?? null;
   if (nextIndex === state.activeIndex
@@ -1111,18 +1125,17 @@ function beatTimes() {
 }
 
 function beatNumberAtTime(barIndex, time) {
-  if (!hasChart() || barIndex < 0 || barIndex >= state.chart.bars.length) {
-    return 0;
+  if (!hasChart() || barIndex < 0 || barIndex >= state.chart.bars.length) return 0;
+  const bar = state.chart.bars[barIndex], end = playbackBarEndTime(barIndex);
+  if (!Number.isFinite(time) || time < Number(bar.start) || time >= end) return 0;
+  const { anchors, beats } = chordBeatLayout(bar, end, state.chart);
+  // An incomplete measured stream still defines the only known beat transitions.
+  // Do not manufacture extra beats from the nominal meter in that situation.
+  if (Array.isArray(state.chart.beat_times) && state.chart.beat_times.length) {
+    const measured = new Set(beatTimes().filter(beat => beat > Number(bar.start) + .04 && beat < end - .04 && beat <= time));
+    return Math.min(beats, measured.size + 1);
   }
-  const start = Number(state.chart.bars[barIndex].start) || 0;
-  const end = barEndTime(barIndex);
-  const beats = beatTimes().filter((beat) => beat >= start - 0.04 && beat < end - 0.04);
-  let active = 0;
-  for (let index = 0; index < beats.length; index += 1) {
-    if (time >= beats[index] - 0.04) active = index;
-    else break;
-  }
-  return Math.min(beatsPerBar(state.chart.bars[barIndex]), active + 1);
+  return anchors.slice(1).findIndex(boundary => time < boundary) + 1;
 }
 
 function evidenceRangeText(bar, index) {

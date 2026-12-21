@@ -9,15 +9,19 @@ function barChordEvents(bar, endTime) {
   const source = bar.chord_events;
   if (Number.isFinite(start) && Number.isFinite(end) && end > start && Array.isArray(source) && source.length) {
     let previousEnd = start;
-    const valid = source.every((event) => {
+    // The backend persists chord endpoints to milliseconds, while a decoded
+    // file duration can retain fractional samples. Accept only the actual
+    // rounded final endpoint, never arbitrary internal gaps/overlaps.
+    const sameEnd = value => Math.abs(value - end) <= 1e-6 || Math.abs(value - Math.round(end * 1000) / 1000) <= 1e-6;
+    const valid = source.every((event, index) => {
       if (!event || typeof event !== "object") return false;
       const eventStart = Number(event.start);
       const eventEnd = Number(event.end);
-      if (!Number.isFinite(eventStart) || !Number.isFinite(eventEnd) || eventStart < start - 1e-6 || eventEnd > end + 1e-6 || eventEnd <= eventStart || Math.abs(eventStart - previousEnd) > 1e-6 || typeof event.chord !== "string" || !event.chord.trim() || (event.alternatives !== undefined && !Array.isArray(event.alternatives))) return false;
+      if (!Number.isFinite(eventStart) || !Number.isFinite(eventEnd) || eventStart < start - 1e-6 || (eventEnd > end + 1e-6 && !(index === source.length - 1 && sameEnd(eventEnd))) || eventEnd <= eventStart || Math.abs(eventStart - previousEnd) > 1e-6 || typeof event.chord !== "string" || !event.chord.trim() || (event.alternatives !== undefined && !Array.isArray(event.alternatives))) return false;
       previousEnd = eventEnd;
       return true;
     });
-    if (valid && Math.abs(previousEnd - end) <= 1e-6) return source.map(copyChordEvent);
+    if (valid && sameEnd(previousEnd)) return source.map(copyChordEvent);
   }
   const chord = typeof bar.chord === "string" && bar.chord.trim() ? bar.chord : "N.C.";
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
@@ -29,10 +33,19 @@ function barChordEvents(bar, endTime) {
   return [legacy];
 }
 
-function activeChordEvent(events, time) {
-  const position = Number(time);
-  if (!Number.isFinite(position) || !Array.isArray(events)) return -1;
-  return events.findIndex((event) => event && Number.isFinite(Number(event.start)) && Number.isFinite(Number(event.end)) && Number(event.end) > Number(event.start) && position >= Number(event.start) && position < Number(event.end) && typeof event.chord === "string" && event.chord.trim());
+function activeChordEvent(events, time, terminalEnd) {
+  const position = Number(time), end = Number(terminalEnd);
+  if (!Number.isFinite(position) || !Array.isArray(events) || (Number.isFinite(end) && position >= end)) return -1;
+  const active = events.findIndex((event) => event && Number.isFinite(Number(event.start)) && Number.isFinite(Number(event.end)) && Number(event.end) > Number(event.start) && position >= Number(event.start) && position < Number(event.end) && typeof event.chord === "string" && event.chord.trim());
+  if (active >= 0) return active;
+  const last = events.at(-1);
+  // Only the accepted millisecond rounding tail, not any musical gap. Do
+  // not change the saved chord endpoint to drive this playback display.
+  if (last && Number.isFinite(end) && Number(last.end) > Number(last.start) &&
+      typeof last.chord === "string" && last.chord.trim() &&
+      position >= Number(last.end) && position < end &&
+      Math.abs(Number(last.end) - Math.round(end * 1000) / 1000) <= 1e-6) return events.length - 1;
+  return -1;
 }
 
 function summarizeChordEvents(events) {
