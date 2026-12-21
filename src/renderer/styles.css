@@ -3237,38 +3237,6 @@ table {
   padding: 4px 6px 10px;
 }
 
-.ireal-chord {
-  align-items: baseline;
-  display: inline-flex;
-  white-space: nowrap;
-}
-
-.ireal-root,
-.ireal-quality,
-.ireal-bass {
-  display: inline-block;
-}
-
-.ireal-quality {
-  margin-left: 1px;
-}
-
-.ireal-bass {
-  font-size: 0.72em;
-  margin-left: 1px;
-}
-
-.ireal-measure sup {
-  font-family: inherit;
-  font-size: 0.58em;
-  font-weight: 400;
-  line-height: 0;
-  margin-left: 1px;
-  position: relative;
-  top: -0.5em;
-  vertical-align: baseline;
-}
-
 .ireal-measure small {
   color: #666;
   font-family: inherit;
@@ -3400,6 +3368,26 @@ table {
 }
 .chord-beat-event { position: absolute; top: 15px; bottom: 14px; text-align: left; }
 .chord-beat-symbol { display: inline-flex; align-items: baseline; white-space: nowrap; }
+/* Christmas chart typography only; cell fills and beat anchors are untouched. */
+.chart-chord-symbol { gap: .035em; font-weight: 400; line-height: 1.16; }
+.chart-chord-stack {
+  display: inline-grid; grid-template-rows: .49em .49em; align-items: center;
+  justify-items: start; align-self: center; line-height: 1.05;
+}
+.chart-chord-stack > :is(.chord-upper, .chord-lower) {
+  margin: 0; padding: 0; position: static; font: inherit; line-height: 1.05;
+}
+.chart-chord-stack > .chord-upper { grid-row: 1; font: 400 .64em/1.05 "Segoe UI Symbol", "DejaVu Sans", sans-serif; }
+.chart-chord-stack > .chord-lower { grid-row: 2; font-size: .59em; }
+.chart-chord-half-diminished + .chart-chord-extension { margin-inline-start: .18em; }
+.chart-chord-bass {
+  display: inline-flex; align-items: baseline; gap: .025em; font-size: .72em;
+  position: relative; top: .16em;
+}
+.chart-chord-bass .chord-slash { width: .42em; height: .76em; flex: none; }
+.chord-beat-track[data-chord-density="balanced"] .chart-chord-symbol { font-size: .94em; }
+.chord-beat-track[data-chord-density="compact"] .chart-chord-symbol { font-size: .85em; gap: .02em; }
+
 .chord-beat-event::after {
   content: ''; position: absolute; left: 0; right: 4px; bottom: 0;
   border-bottom: 2px solid #8ca5a8; border-left: 2px solid #8ca5a8; height: 5px;

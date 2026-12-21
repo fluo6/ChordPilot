@@ -73,6 +73,7 @@ test('Grid and iReal keep seek targets while marking only the carry', () => {
   const {appendChordBeatTrack,context}=loadScript('src/renderer/bars.js',['appendChordBeatTrack'],{
     state:{chart:{bars}}, elements:{simplifyChordsInput:{checked:false}},
     document:{createElement:node}, chordBeatLayout, isShortChartCarry,
+    chordDisplayParts:loadScript('src/renderer/chord-display.js',['chordDisplayParts']).chordDisplayParts,
     barEndTime:index=>index===0?3.06:5.94, chordEventsForBar:index=>events[index],
     selectBar:(...args)=>seek.push(args)
   });
@@ -84,12 +85,14 @@ test('Grid and iReal keep seek targets while marking only the carry', () => {
     appendChordBeatTrack(track,1,ireal);
     const regions=track.children.filter(child=>child.className==='chord-beat-event');
     assert.equal(regions.length,4);
+    assert.equal(track.dataset.chordDensity,'compact');
     assert.equal(regions[0].children[0].textContent,'→');
     assert.match(regions[0].attributes['aria-label'],/C9.*previous bar/);
     assert.equal(regions[0].dataset.start,3.06);
     assert.equal(regions[0].dataset.end,3.065);
     const label=regions[2].children[0];
     assert.match(regions[2].attributes['aria-label'],/^Cm11 ·/);
+    assert.equal(label.attributes['aria-label'],'Cm11');
     assert.notEqual(label.textContent,'→');
     regions[2].listeners.click({stopPropagation(){}});
   }

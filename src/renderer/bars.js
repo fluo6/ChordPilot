@@ -589,10 +589,10 @@ function irealChordParts(symbol) {
     return { root: "N.C.", quality: "", extension: "", bass: "" };
   }
 
-  const slashIndex = /\/(?:[A-G][#b]?|[♭♯]?[1-7])$/.exec(clean)?.index ?? -1;
+  const slashIndex = /\/(?:[A-G][#b♭♯]?|[♭♯]?[1-7])$/.exec(clean)?.index ?? -1;
   const main = slashIndex >= 0 ? clean.slice(0, slashIndex) : clean;
   const bass = slashIndex >= 0 ? clean.slice(slashIndex + 1) : "";
-  const rootMatch = main.match(/^([A-G][#b]?|[♭♯]?[1-7])(.*)$/);
+  const rootMatch = main.match(/^([A-G][#b♭♯]?|[♭♯]?[1-7])(.*)$/);
   if (!rootMatch) {
     return { root: clean, quality: "", extension: "", bass: "" };
   }
@@ -618,37 +618,60 @@ function irealChordParts(symbol) {
   return { root, quality, extension: rest, bass };
 }
 
-function appendIrealChord(parent, symbol) {
-  const parts = irealChordParts(symbol);
-  const root = document.createElement("span");
-  root.className = "ireal-root";
-  root.textContent = parts.root.replace("#", "♯").replace("b", "♭");
-  parent.appendChild(root);
-
-  if (parts.quality) {
-    const quality = document.createElement("span");
-    quality.className = "ireal-quality";
-    quality.textContent = parts.quality === "o" ? "°" : parts.quality;
-    parent.appendChild(quality);
+// Port of the concert chart's root / two-row stack / lowered slash-bass
+// component. Timing, editable chords and plain-text exports stay separate.
+function appendChartChord(parent, symbol, ireal) {
+  const parts = ireal ? irealChordParts(symbol) : chordDisplayParts(symbol);
+  const span = (name, text, tag = 'span') => {
+    const node = document.createElement(tag);
+    node.className = name;
+    if (text) node.textContent = text;
+    return node;
+  };
+  const marks = text => text.replaceAll('#', '♯').replaceAll('b', '♭');
+  const accidental = /^(?:([A-G])([#b♯♭])|([♯♭])([1-7]))$/.exec(parts.root);
+  parent.append(span('chart-chord-root', accidental ? accidental[1] || accidental[4] : parts.root));
+  const upper = accidental ? marks(accidental[2] || accidental[3]) : '';
+  const quality = ireal
+    ? (parts.quality === 'o' ? '°' : parts.quality === '-' ? 'm' : parts.quality) + parts.extension.replaceAll('^', 'Δ').replaceAll('h', 'ø')
+    : parts.quality;
+  if (upper || quality) {
+    const stack = span('chart-chord-stack');
+    if (upper) stack.append(span('chord-upper', upper, 'sup'));
+    if (quality) {
+      const lower = span('chord-lower', '', 'sub');
+      const normalized = quality.trim().replace(/#(?=\d)/g, '♯').replace(/b(?=\d)/g, '♭');
+      if (/^ø\d/.test(normalized)) {
+        lower.append(span('chart-chord-half-diminished', 'ø'), span('chart-chord-extension', normalized.slice(1)));
+      } else lower.textContent = normalized;
+      stack.append(lower);
+    }
+    parent.append(stack);
   }
-
-  if (parts.extension) {
-    const extension = document.createElement("sup");
-    extension.textContent = parts.extension.replace(/\^/g, "Δ").replace(/h/g, "ø").replace(/#(?=\d)/g, "♯").replace(/b(?=\d)/g, "♭");
-    parent.appendChild(extension);
-  }
-
   if (parts.bass) {
-    const bass = document.createElement("span");
-    bass.className = "ireal-bass";
-    bass.textContent = `/${parts.bass.replace("#", "♯").replace("b", "♭")}`;
-    parent.appendChild(bass);
+    const bass = span('chart-chord-bass');
+    const ns = 'http://www.w3.org/2000/svg';
+    const glyph = document.createElementNS(ns, 'svg');
+    glyph.setAttribute('class', 'chord-slash');
+    glyph.setAttribute('viewBox', '0 0 8 13');
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.setAttribute('focusable', 'false');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M0.95 12.05 7.05 0.95');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.14');
+    path.setAttribute('stroke-linecap', 'round');
+    glyph.append(path);
+    bass.append(glyph, document.createTextNode(marks(parts.bass)));
+    parent.append(bass);
   }
 }
 
 function appendChordBeatTrack(parent, index, ireal = false) {
   const model = chordBeatLayout(state.chart.bars[index], barEndTime(index), state.chart, chordEventsForBar(index));
   parent.className = 'chord-beat-track';
+  parent.dataset.chordDensity = model.events.length > 3 ? 'compact' : model.events.length > 1 ? 'balanced' : 'open';
   parent.setAttribute('aria-label', `${model.beats} beats; chord positions and lengths`);
   model.labels.forEach((label, i) => {
     const tick = document.createElement('span');
@@ -669,10 +692,11 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     const text = `${chord}${carry ? ' (same harmony as the previous bar)' : ''} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
     region.title = text; region.setAttribute('aria-label', text);
     const symbol = document.createElement('span');
-    symbol.className = `chord-beat-symbol${ireal ? ' ireal-chord' : ''}`;
+    symbol.className = 'chord-beat-symbol chart-chord-symbol';
+    symbol.setAttribute('role', 'img');
+    symbol.setAttribute('aria-label', chord);
     if (carry) symbol.textContent = '→';
-    else if (ireal) appendIrealChord(symbol, chord);
-    else symbol.textContent = chord;
+    else appendChartChord(symbol, chord, ireal);
     region.append(symbol);
     region.addEventListener('click', event => {event.stopPropagation(); selectBar(index, true, eventIndex);});
     parent.append(region);
