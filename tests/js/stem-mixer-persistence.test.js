@@ -152,3 +152,24 @@ test("a preview without optional solo media never plays its original but can res
   state.audioPreview=null; api.createStemPlayers(session);
   assert.equal(state.soloStem,"horn");
 });
+
+test("starting a solo from pause catches up a late decoder without a new master seek", async () => {
+  let tick;
+  const { api, state, elements } = renderer({
+    setInterval(fn) { tick = fn; return 1; },
+    clearInterval() { tick = null; }
+  });
+  api.createStemPlayers(fixture());
+  state.soloStem = "vocals";
+  elements.audioPlayer.paused = false;
+  await api.applyStemMix();
+  const voice = get(state, "vocals").audio;
+  assert.equal(voice.currentTime, 8);
+  elements.audioPlayer.currentTime = 8.37;
+  assert.equal(typeof tick, "function");
+  tick();
+  assert.equal(voice.currentTime, 8.37);
+  assert.equal(get(state, "bass").audio.currentTime, 0);
+  api.clearStems();
+  assert.equal(tick, null);
+});
