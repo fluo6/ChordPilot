@@ -3237,6 +3237,21 @@ table {
   padding: 4px 6px 10px;
 }
 
+.ireal-root,
+.ireal-quality,
+.ireal-bass {
+  display: inline-block;
+}
+
+.ireal-quality {
+  margin-left: 1px;
+}
+
+.ireal-bass {
+  font-size: 0.72em;
+  margin-left: 1px;
+}
+
 .ireal-measure small {
   color: #666;
   font-family: inherit;
@@ -3378,6 +3393,10 @@ table {
   margin: 0; padding: 0; position: static; font: inherit; line-height: 1.05;
 }
 .chart-chord-stack > .chord-upper { grid-row: 1; font: 400 .64em/1.05 "Segoe UI Symbol", "DejaVu Sans", sans-serif; }
+.chart-chord-symbol > .chord-leading {
+  margin: 0; padding: 0; position: static; align-self: start;
+  font: 400 .64em/1.05 "Segoe UI Symbol", "DejaVu Sans", sans-serif;
+}
 .chart-chord-stack > .chord-lower { grid-row: 2; font-size: .59em; }
 .chart-chord-half-diminished + .chart-chord-extension { margin-inline-start: .18em; }
 .chart-chord-bass {

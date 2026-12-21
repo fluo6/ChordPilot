@@ -304,3 +304,22 @@ for(const scenario of [
   assert.equal(selected.muted,scenario.muted);assert.equal(selected.volume,scenario.gain??.8);
   if(scenario.reject)assert.match(status.at(-1),new RegExp('no matching '+scenario.failed+' stem'));
 });
+
+test('unavailable base stem rows in saved manifests do not block valid restricted previews', async () => {
+  const f = previewSession(); f.open('song.wav');
+  const base = [
+    { name: 'vocals', ...source('vocals.wav') },
+    { name: 'drums', path: 'drums.wav', exists: false },
+    { name: 'bass', ...source('bass.wav') },
+    { name: 'other', ...source('other.wav') }
+  ];
+  f.state.chart.stems = { ok: true, stems: base, extra_stems: [] };
+  f.state.stemPlayers = base.filter(StemManifest.usable).map(stem => ({ stem, volume: .8, muted: stem.name === 'vocals' }));
+  f.state.useStemMixPlayback = true;
+  const { missingRestrictedPreviewStem } = loadScript('src/renderer/stems.js', ['missingRestrictedPreviewStem'], { state: f.state, window: { chordPilot: {} } });
+  Object.assign(f.api.context, { missingRestrictedPreviewStem, setStatus() {}, appendLog() {} });
+  f.bridge.processAudio = async ({ audioPath }) => preview(audioPath);
+  await f.api.applyAudioPreview();
+  assert.equal(f.master.src, 'preview-song.wav');
+  assert.ok(f.state.audioPreview);
+});

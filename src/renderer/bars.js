@@ -166,7 +166,7 @@ function stabilizedChordFrame(display) {
 }
 
 function updateActiveBarFromPlayback() {
-  const originalTime = state.unlinkedSourceTime ?? (state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1));
+  const originalTime = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const nextIndex = findPlaybackBarIndex(originalTime);
   const events = chordEventsForBar(nextIndex, { readOnly: true });
   const terminalEnd = hasChart() && nextIndex === state.chart.bars.length - 1 ? playbackBarEndTime(nextIndex) : undefined;
@@ -618,6 +618,36 @@ function irealChordParts(symbol) {
   return { root, quality, extension: rest, bass };
 }
 
+// Retained for AlphaTab staff overlays (alphatab-renderer.js), which measure
+// .ireal-root/.ireal-quality/sup/.ireal-bass children directly.
+function appendIrealChord(parent, symbol) {
+  const parts = irealChordParts(symbol);
+  const root = document.createElement("span");
+  root.className = "ireal-root";
+  root.textContent = parts.root.replace("#", "♯").replace("b", "♭");
+  parent.appendChild(root);
+
+  if (parts.quality) {
+    const quality = document.createElement("span");
+    quality.className = "ireal-quality";
+    quality.textContent = parts.quality === "o" ? "°" : parts.quality;
+    parent.appendChild(quality);
+  }
+
+  if (parts.extension) {
+    const extension = document.createElement("sup");
+    extension.textContent = parts.extension.replace(/\^/g, "Δ").replace(/h/g, "ø").replace(/#(?=\d)/g, "♯").replace(/b(?=\d)/g, "♭");
+    parent.appendChild(extension);
+  }
+
+  if (parts.bass) {
+    const bass = document.createElement("span");
+    bass.className = "ireal-bass";
+    bass.textContent = `/${parts.bass.replace("#", "♯").replace("b", "♭")}`;
+    parent.appendChild(bass);
+  }
+}
+
 // Port of the concert chart's root / two-row stack / lowered slash-bass
 // component. Timing, editable chords and plain-text exports stay separate.
 function appendChartChord(parent, symbol, ireal) {
@@ -629,9 +659,11 @@ function appendChartChord(parent, symbol, ireal) {
     return node;
   };
   const marks = text => text.replaceAll('#', '♯').replaceAll('b', '♭');
-  const accidental = /^(?:([A-G])([#b♯♭])|([♯♭])([1-7]))$/.exec(parts.root);
-  parent.append(span('chart-chord-root', accidental ? accidental[1] || accidental[4] : parts.root));
-  const upper = accidental ? marks(accidental[2] || accidental[3]) : '';
+  const letterAccidental = /^([A-G])([#b♯♭])$/.exec(parts.root);
+  const degreeAccidental = /^([♯♭])([1-7])$/.exec(parts.root);
+  if (degreeAccidental) parent.append(span('chord-upper chord-leading', marks(degreeAccidental[1]), 'sup'));
+  parent.append(span('chart-chord-root', letterAccidental ? letterAccidental[1] : degreeAccidental ? degreeAccidental[2] : parts.root));
+  const upper = letterAccidental ? marks(letterAccidental[2]) : '';
   const quality = ireal
     ? (parts.quality === 'o' ? '°' : parts.quality === '-' ? 'm' : parts.quality) + parts.extension.replaceAll('^', 'Δ').replaceAll('h', 'ø')
     : parts.quality;

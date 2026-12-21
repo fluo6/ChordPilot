@@ -147,8 +147,8 @@ function missingRestrictedPreviewStem(bundle, preview) {
   if (soloMode !== "base" && soloMode !== "component" && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
-    modes.get(row.name) === "component" && (row.name === mix.soloStem || restrictedStemSetting("component", mix.players.get(row.name))));
-  const required = [...StemManifest.preferredRows(bundle.stems), ...components];
+    StemManifest.usable(row) && modes.get(row.name) === "component" && (row.name === mix.soloStem || restrictedStemSetting("component", mix.players.get(row.name))));
+  const required = [...StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable), ...components];
   return required.find(row => !hasCompletePreviewStems([row], matches, preview))?.name || null;
 }
 
@@ -163,7 +163,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     .map(lane => [lane.id, lane]));
   const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
-  if (!hasCompletePreviewStems(stems, previewStems)) {
+  if (!hasCompletePreviewStems(stems.filter(StemManifest.usable), previewStems)) {
     appendLog?.("stems: using transposed preview mix because matching preview stems are unavailable");
     return false;
   }
