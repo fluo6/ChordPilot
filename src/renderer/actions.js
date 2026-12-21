@@ -3,6 +3,7 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.sessionPath = null;
   if (typeof resetStudyState === "function") resetStudyState();
   state.audio = audio;
+  state.unlinkedSourceTime = null;
   if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
   state.chart = null;
   state.audioPreview = null;
@@ -84,9 +85,13 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     return false;
   }
   const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
+  const sourceTime = state.unlinkedSourceTime ??
+    (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   state.audio = linkedAudio;
+  state.unlinkedSourceTime = null;
   state.audioPreview = null;
   elements.audioPlayer.src = audio.url;
+  elements.audioPlayer.currentTime = sourceTime;
   elements.analyzeBtn.disabled = false;
   updateProjectIdentity("Source audio linked.");
   renderSourceInfo();
@@ -96,12 +101,13 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
 let audioPreviewRequest = 0;
 
 async function applyAudioPreview(options = {}) {
-  if (options.silentMissingSource && (!state.audio?.path || state.audio.exists === false)) {
+  const sourceMissing = !state.audio?.path || state.audio.exists === false;
+  if (options.silentMissingSource && sourceMissing) {
     setStatus("Chart transposed; source audio is unavailable for preview.");
     return;
   }
-  if (!state.audio?.path || !hasChart()) {
-    setStatus(hasChart() ? "Choose source audio before applying preview." : "Choose audio and analyze a chart first");
+  if (!hasChart()) {
+    setStatus("Choose audio and analyze a chart first");
     return;
   }
 
@@ -112,7 +118,7 @@ async function applyAudioPreview(options = {}) {
   const semitones = chartSemitones + tuningSemitones();
   const tempoRate = audioTempoRate();
 
-  if (Math.abs(semitones) < 0.001 && Math.abs(tempoRate - 1) < 0.001) {
+  if (!sourceMissing && Math.abs(semitones) < 0.001 && Math.abs(tempoRate - 1) < 0.001) {
     resetAudioPreview();
     setStatus("Already using original key, standard tuning, and tempo");
     return;
@@ -127,6 +133,7 @@ async function applyAudioPreview(options = {}) {
   setStatus("Rendering audio preview...");
 
   try {
+    if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
     const result = await processAudioPreviewBundle(audio.path, audioPreviewStemSources(chart), semitones, tempoRate);
     if (!current()) return;
     const previousPreviewTempo = Number(state.audioPreview?.tempoRate) || 1;
@@ -261,7 +268,7 @@ function resetAudioPreview() {
 
 function isMissingAudioPreviewSourceError(error) {
   const message = String(error?.message || error || "");
-  return /Choose an audio file before applying audio preview/i.test(message);
+  return error?.code === "MEDIA_NOT_FOUND" || /Choose an audio file before applying audio preview/i.test(message);
 }
 
 function changeKeyWithAudioPreview(changeKey, previewAudio = applyAudioPreview) {
@@ -881,7 +888,7 @@ function buildSessionPayload() {
       bassNotationMode: ['tab','notation'].includes(state.bassNotationMode) ? state.bassNotationMode : 'both',
       melodyNotation: melodyNotationSettings(state.melodyNotation),
       detailSectionLayout: state.detailSectionLayout,
-      currentTime: elements.audioPlayer.currentTime || 0
+      currentTime: state.unlinkedSourceTime ?? (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
     }
   };
 }
@@ -966,12 +973,18 @@ function restoreSessionPayload(session) {
 
   clearStems();
   if (typeof restoreStemMixer === "function") restoreStemMixer(session.ui?.stemMixer, state.chart?.stems);
-  if (state.audio?.url && state.audio.exists !== false) {
+  const savedTime = Number(session.ui?.currentTime);
+  const currentTime = Number.isFinite(savedTime) && savedTime > 0 ? savedTime : 0;
+  const sourceReady = state.audio?.url && state.audio.exists !== false;
+  // No media clock is available until the user links the missing source.
+  state.unlinkedSourceTime = sourceReady ? null : currentTime;
+  if (sourceReady) {
     elements.audioPlayer.src = state.audio.url;
     elements.analyzeBtn.disabled = false;
     updateProjectIdentity();
   } else {
     elements.audioPlayer.removeAttribute("src");
+    elements.audioPlayer.load?.();
     elements.analyzeBtn.disabled = true;
     updateProjectIdentity("Session has no audio file.");
   }
@@ -986,8 +999,7 @@ function restoreSessionPayload(session) {
   applyDetailPaneWidth();
   applyTimelineZoom({ render: true });
 
-  const currentTime = Number(session.ui?.currentTime);
-  if (Number.isFinite(currentTime) && currentTime > 0 && state.audio?.url) {
+  if (sourceReady && currentTime > 0) {
     elements.audioPlayer.currentTime = currentTime;
   }
   updateRowState({ scroll: true });

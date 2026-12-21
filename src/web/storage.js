@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
@@ -392,7 +392,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       kind: String(stored.kind || "generated"),
       name: sanitizeName(stored.name, "media"),
       extension,
-      size: Number(stored.size) || stats.size,
+      size: stats.size,
       url: `/api/media/${mediaId}`,
       createdAt: String(stored.createdAt || "")
     }, filePath);
@@ -411,18 +411,26 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
     const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-    const associations = { ...(record.study_stems || {}) };
-    const combined = combinedVocalLane({stems});
-    if (!combined && stems?.some(stem => stem.name === 'vocals')) delete associations.vocals;
+    // Rebuild from the backend manifest so removed lanes lose their associations.
+    const associations = {};
+    const available = [];
     for (const stem of stems || []) {
-      if (stem.name === "vocals" && stem !== combined) continue;
-      const media = readMedia(stem.id);
-      if (!media || media.kind !== "stem" || !["bass", "other", "vocals", "drums"].includes(stem.name)) {
+      if (!["bass", "other", "vocals", "drums"].includes(stem?.name)) {
         throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
       }
-      associations[stem.name] = media.id;
+      // Never accept paths or a client URL as media. Fail closed on malformed IDs,
+      // wrong kinds or registry errors, even if this take would lose a duplicate tie.
+      if (!stem.id && (stem.exists === false || stem.status === "missing")) continue;
+      const media = readMedia(stem.id);
+      if (media && media.kind !== "stem") throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
+      if (!media || !media.size || stem.exists === false || stem.status === "missing") continue;
+      available.push(stem);
     }
-    delete associations.vocals_lead;
+    for (const stem of preferredRows(available)) {
+      if (stem.name !== "vocals") associations[stem.name] = stem.id;
+    }
+    const combined = combinedVocalLane({ stems: available });
+    if (combined) associations.vocals = combined.id;
     const lead = isolatedLeadLane({ ok: true, extra_stems: extraStems });
     if (lead?.id) {
       const media = readMedia(lead.id);
@@ -450,7 +458,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return resolveStudySources(mediaId, ['vocals']);
   }
 
-  function resolveStudySources(mediaId, names) {
+  function resolveStudySources(mediaId, names, expectedStemIds) {
     const { validateStudyInputs } = require("../runtime/chordpilot-services");
     try { validateStudyInputs(names, 0, 1); } catch (error) { throw new StorageError("INVALID_STUDY", error.message); }
     const source = readMedia(mediaId);
@@ -459,8 +467,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const associations = JSON.parse(fs.readFileSync(metadataPath, "utf8")).study_stems || {};
     return Object.fromEntries(names.map((name) => {
       const media = name === "full_mix" ? source : associations[name] ? readMedia(associations[name]) : null;
-      if (!media || (name !== "full_mix" && media.kind !== "stem")) {
+      if (!media || (name !== "full_mix" && (media.kind !== "stem" || !media.size))) {
         throw new StorageError("INVALID_STUDY", `Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      }
+      // Reopened sessions and other tabs can have older takes. The client
+      // can veto a mismatch, but cannot supply a file or change the association.
+      if (name !== "full_mix" && expectedStemIds !== undefined && expectedStemIds?.[name] !== media.id) {
+        throw new StorageError("INVALID_STUDY", `The ${name} take has changed. Prepare stems again or choose Full Mix.`);
       }
       return [name, media.path];
     }));
@@ -583,7 +596,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       const safeStem = redactPaths(stem);
       // A rejected copy still exists on disk. Registering it would restore
       // its media URL and make it playable again on the next session open.
-      if (optional && stem?.exists === false && !stem.id) return safeStem;
+      if (stem?.exists === false && !stem.id) return safeStem;
       let media;
       try { media = await normalizeMedia(stem, "stem", options); }
       catch (error) {
@@ -664,7 +677,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   function hydrateMedia(value) {
     if (!value?.id) return value || null;
     const media = resolveMedia(value.id);
-    if (!media) return { ...referenceFrom(value), exists: false };
+    if (!media || !media.size) return { ...referenceFrom(value), exists: false };
     return privatePath({ ...publicRecord(media), exists: true }, media.path);
   }
 

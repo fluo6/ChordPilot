@@ -432,3 +432,62 @@ test("saving and reopening cannot bring a rejected optional vocal alias back int
   assert.equal(lead.exists, false);
   assert.ok(!lead.url && !lead.id && !lead.path);
 });
+
+test("web range analysis associates the first registered take in current order", async t => {
+  const {storage} = await makeStorage(t);
+  const tmp=storage.createTempPath(".wav");fs.writeFileSync(tmp,"audio");
+  const register=(kind,name)=>storage.registerExisting({sourcePath:tmp, originalName:name,kind});
+  const song=await register("source","song.wav"), a=await register("stem","a.wav"), b=await register("stem","b.wav");
+  for(const rows of [[a,b],[b,a]]){
+    storage.associateStudyStems(song.id,rows.map(x=>({id:x.id,name:"bass"})));
+    assert.equal(storage.resolveStudySources(song.id,["bass"]).bass,storage.resolveMedia(rows[0].id).path);
+  }
+});
+
+test("web study registration clears missing or removed alternatives instead of retaining a previous take",async t=>{
+  const {storage}=await makeStorage(t);const tmp=storage.createTempPath(".wav");fs.writeFileSync(tmp,"sound");
+  const reg=(kind,name)=>storage.registerExisting({sourcePath:tmp,originalName:name,kind});
+  const song=await reg("source","mix"),a=await reg("stem","a"),b=await reg("stem","b");
+  const row=(x,rest={})=>({id:x.id,name:"bass",...rest});
+  const selected=()=>storage.resolveStudySources(song.id,["bass"]).bass;
+  storage.associateStudyStems(song.id,[row(a),row(b)]);assert.equal(selected(),storage.resolveMedia(a.id).path);
+  storage.associateStudyStems(song.id,[row(a,{exists:false}),row(b)]);assert.equal(selected(),storage.resolveMedia(b.id).path);
+  storage.associateStudyStems(song.id,[row(a,{exists:false}),row(b,{status:"missing"})]);assert.throws(selected,/unavailable/);
+  storage.associateStudyStems(song.id,[row(b)]);assert.equal(selected(),storage.resolveMedia(b.id).path);
+  storage.associateStudyStems(song.id,[]);assert.throws(selected,/unavailable/);
+  const bPath=storage.resolveMedia(b.id).path;fs.unlinkSync(bPath);
+  storage.associateStudyStems(song.id,[row(b),row(a)]);assert.equal(selected(),storage.resolveMedia(a.id).path);
+  fs.writeFileSync(bPath,"sound");storage.associateStudyStems(song.id,[row(b),row(a)]);assert.equal(selected(),bPath);
+  assert.throws(()=>storage.associateStudyStems(song.id,[row(b),row(song)]),/unavailable/);
+  assert.equal(selected(),bPath);
+});
+
+test("a truncated stem cannot supersede a playable take on reopen", async t => {
+  const { storage } = await makeStorage(t);
+  const sourcePath = storage.createTempPath(".wav");
+  fs.writeFileSync(sourcePath, "audio");
+  const register = kind => storage.registerExisting({ sourcePath, originalName: "song.wav", kind });
+  const song = await register("source"), a = await register("stem"), b = await register("stem");
+  const stems = [a, b].map(({ id }) => ({ id, name: "bass" }));
+  fs.truncateSync(storage.resolveMedia(a.id).path);
+  storage.associateStudyStems(song.id, stems);
+  assert.equal(storage.resolveStudySources(song.id, ["bass"]).bass, storage.resolveMedia(b.id).path);
+  const saved = await storage.saveSession({ app: "ChordPilot", version: 1, audio: song, chart: { stems: { ok: true, stems } } });
+  assert.equal(saved.session.chart.stems.stems[0].exists, false);
+  assert.ok(saved.session.chart.stems.stems[1].url);
+});
+
+test("an unavailable native bass path leaves the next take usable on web analysis", async t => {
+  const { storage } = await makeStorage(t);
+  const sourcePath = storage.createTempPath(".wav");
+  fs.writeFileSync(sourcePath, "audio");
+  const song = await storage.registerExisting({ sourcePath, originalName: "song.wav", kind: "source" });
+  const chart = await storage.normalizeChart({ stems: { ok: true, stems: [
+    { name: "bass", path: sourcePath + ".gone", exists: false },
+    { name: "bass", path: sourcePath, exists: true }
+  ] } });
+  const [missing, available] = chart.stems.stems;
+  assert.ok(!missing.path && !missing.url && !missing.id);
+  storage.associateStudyStems(song.id, chart.stems.stems);
+  assert.equal(storage.resolveStudySources(song.id, ["bass"]).bass, storage.resolveMedia(available.id).path);
+});

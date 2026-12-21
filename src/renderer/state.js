@@ -17,6 +17,7 @@ const state = {
   metronomeRate: "beat",
   metronomeVolume: 0.45,
   audioPreview: null,
+  unlinkedSourceTime: null,
   audioPreviewBusy: false,
   tuningReferenceHz: 440,
   timelineZoom: 1,

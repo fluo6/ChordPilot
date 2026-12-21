@@ -10,7 +10,7 @@
       // A malformed response is still surfaced as a normal renderer Error.
     }
     if (!response.ok) {
-      throw new Error(payload?.error?.message || `Request failed (${response.status})`);
+      throw Object.assign(new Error(payload?.error?.message || `Request failed (${response.status})`), { code: payload?.error?.code });
     }
     return payload;
   };
@@ -166,6 +166,7 @@
     async analyzeRange(payload = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,
+        expectedStemIds: payload.expectedStemIds,
         start: payload.start, end: payload.end, options: payload.options || {}
       });
       return result.result;

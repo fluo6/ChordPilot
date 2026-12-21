@@ -219,3 +219,41 @@ test("lane metadata follows the playable take over a path-only duplicate", () =>
   const bundle = { ok: true, stems: [], extra_stems: rows };
   assert.equal(StemManifest.withStemManifest(bundle).manifest.lanes[0].model, "Karaoke 2 estimate");
 });
+
+for (const [name, absent] of [["native save imported into web",null],["unregistered original", {path:"old.wav",exists:false}]]) {
+  test(`explicit preview on a chart with ${name} offers file choice without rendering the missing source`,async()=>{
+    const {state,calls,errors,api,bridge}=previewSession();state.audio=absent;
+    let choices=0;bridge.chooseAudio=async()=>{choices++;return source("restored.wav");};
+    await api.applyAudioPreview({silentMissingSource:true});
+    assert.equal(choices,0);assert.deepEqual(calls,[]);
+    await api.applyAudioPreview();
+    assert.equal(choices,1);assert.deepEqual(calls,["restored.wav"]);assert.deepEqual(errors,[]);
+    assert.equal(state.audio.path,"restored.wav");assert.equal(state.audioPreview.path,"preview-restored.wav");
+  });
+}
+test("only a missing web source triggers relink, not a failed encoder",async()=>{
+  for (const code of ["MEDIA_NOT_FOUND","INTERNAL_ERROR"]) {
+    const {calls,errors,api,bridge}=previewSession();let choices=0;
+    bridge.chooseAudio=async()=>{choices++;return null;};
+    bridge.processAudio=async()=>{calls.push(code);throw Object.assign(new Error("Operation failed"),{code});};
+    await api.applyAudioPreview();
+    assert.deepEqual(calls,[code]);assert.equal(choices,code==="MEDIA_NOT_FOUND"?1:0);
+    assert.deepEqual(errors,code==="MEDIA_NOT_FOUND"?[]:["Operation failed"]);
+  }
+});
+
+test("relink preserves the source cursor through cancellation and a new preview", async () => {
+  const { state, bridge, master, api } = previewSession();
+  state.audio = null;
+  state.unlinkedSourceTime = 10;
+  Object.defineProperty(master, "src", { set() { this.currentTime = 0; } });
+  bridge.chooseAudio = async () => null;
+  await api.applyAudioPreview();
+  assert.equal(state.unlinkedSourceTime, 10);
+  bridge.chooseAudio = async () => source("restored.wav");
+  api.context.audioTempoRate = () => .8;
+  bridge.processAudio = async () => ({ ...preview("restored.wav"), tempoRate: .8 });
+  await api.applyAudioPreview();
+  assert.equal(master.currentTime, 12.5);
+  assert.equal(state.unlinkedSourceTime, null);
+});

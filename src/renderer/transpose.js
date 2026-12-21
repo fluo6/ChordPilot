@@ -212,11 +212,11 @@ function setTuningReferenceHz(value) {
 
 function updateAudioPreviewState() {
   const chartReady = hasChart();
-  const audioReady = Boolean(state.audio?.path);
+  const audioReady = Boolean(state.audio?.path) && state.audio.exists !== false;
   updateTuningControlState();
   if (elements.applyAudioPreviewBtn) {
-    elements.applyAudioPreviewBtn.disabled = !chartReady || !audioReady || state.audioPreviewBusy;
-    elements.applyAudioPreviewBtn.textContent = state.audioPreviewBusy ? "Rendering..." : "Apply Audio Preview";
+    elements.applyAudioPreviewBtn.disabled = !chartReady || state.audioPreviewBusy;
+    elements.applyAudioPreviewBtn.textContent = state.audioPreviewBusy ? "Rendering..." : chartReady && !audioReady ? "Link Source Audio" : "Apply Audio Preview";
   }
   if (elements.resetAudioPreviewBtn) {
     elements.resetAudioPreviewBtn.disabled = !state.audioPreview;

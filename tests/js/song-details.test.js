@@ -192,6 +192,13 @@ test('native session payload saves and restores edited notes and the original mu
   saved.ui.editorPanel='arrange';e.context.restoreSessionPayload(saved);e.open();
   assert.equal(e.node('songDetailsNotes').value,'Reviewed the bridge');assert.equal(e.elements.titleInput.value,'Edited title');
   assert.equal(e.elements.tempoInput.value,90);assert.equal(e.elements.timeInput.value,'3/4');assert.equal(e.elements.keyInput.value,'C');assert.equal(e.state.editorPanel,'analysis');
+
+  // A missing source must not inherit the previous project's media clock.
+  e.context.restoreSessionPayload({ ...saved, audio: null, ui: { currentTime: 7 } });
+  assert.equal(e.context.buildSessionPayload().ui.currentTime, 7);
+  e.context.restoreSessionPayload({ ...saved, audio: { ...saved.audio, url: "song.wav" } });
+  e.elements.audioPlayer.currentTime = 3;
+  assert.equal(e.context.buildSessionPayload().ui.currentTime, 3);
 });
 
 test('real saved session musical data survives Song/Bar switches without rewriting the file', {skip:!process.env.CHORDPILOT_QA_SESSION},()=>{

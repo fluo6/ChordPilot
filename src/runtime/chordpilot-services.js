@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
-const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
 const { usableLeadFile } = require("./vocal-source");
@@ -678,12 +678,18 @@ function createChordPilotServices({
     if (payload && payload.stems) {
       if (Array.isArray(payload.stems.stems)) {
         payload.stems.stems = payload.stems.stems.map((stem) => {
-          if (stem.name === "vocals" && stem.path) {
-            const file = fs.statSync(stem.path, {throwIfNoEntry:false});
-            const exists = Boolean(file?.isFile() && file.size);
-            return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
+          let exists = false;
+          if (typeof stem?.path === "string" && stem.path) {
+            // Old or inaccessible external media must not make the rest of the saved chart unreadable.
+            try {
+              const file = fs.statSync(stem.path);
+              if (file.isFile() && file.size > 0) {
+                fs.accessSync(stem.path, fs.constants.R_OK);
+                exists = true;
+              }
+            } catch (_error) { /* Unreadable or invalid path: offer the next playable take. */ }
           }
-          return { ...stem, url: stem.path ? makeUrl(stem.path) : "" };
+          return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
         });
       }
       if (Array.isArray(payload.stems.extra_stems)) {
@@ -839,7 +845,10 @@ function createChordPilotServices({
   function rememberStudySources(audioPath, chart) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
-    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead' && stem.name !== 'vocals').map((stem) => [stem.name, stem.path]));
+    const paths = Object.fromEntries(preferredRows(stems)
+      .filter(stem => stem.path && stem.exists !== false && stem.status !== "missing"
+        && stem.name !== "vocals_lead" && stem.name !== "vocals")
+      .map(stem => [stem.name, stem.path]));
     const combined = combinedVocalLane({stems});
     if (combined?.path) paths.vocals = combined.path;
     const lead = isolatedLeadLane(chart?.stems);

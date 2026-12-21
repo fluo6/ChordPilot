@@ -11,7 +11,8 @@ function setStudyMessage(message) {
 }
 function studyOriginalSources() {
   const stems = state.chart?.stems?.ok ? state.chart.stems.stems || [] : [];
-  return { full_mix: state.audio, ...Object.fromEntries(stems.map((stem) => [stem.name, stem])) };
+  const playable = StemManifest.preferredRows(stems).filter(StemManifest.usable);
+  return { ...Object.fromEntries(playable.map(stem => [stem.name, stem])), full_mix: state.audio };
 }
 function studyCurrentRuns() {
   return [...(state.studies.find((item) => item.id === state.study.openStudyId)?.runs || []), ...state.study.pendingRuns];
@@ -212,7 +213,13 @@ async function analyzeStudySelection() {
   if (!inputs.settings.song_key) inputs.settings.song_key = studySeedSettings().song_key;
   owner.busy = true; owner.message = "Analyzing selected interval…"; renderStudy();
   try {
-    const result = await window.chordPilot.analyzeRange({ audioPath: state.audio.path || state.audio.id, sources: inputs.sources, start: inputs.start, end: inputs.end, options: inputs.settings });
+    const request = { audioPath: state.audio.path || state.audio.id, sources: inputs.sources,
+      start: inputs.start, end: inputs.end, options: inputs.settings };
+    if (window.chordPilot.isWebRuntime) {
+      request.expectedStemIds = Object.fromEntries(inputs.sources
+        .filter(name => name !== "full_mix").map(name => [name, available[name].id]));
+    }
+    const result = await window.chordPilot.analyzeRange(request);
     if (state.study !== owner || studyAudioIdentity() !== identity || generation !== owner.requestGeneration) return;
     const run = { ...studyCopy(result), id: crypto.randomUUID(), created_at: new Date().toISOString() };
     owner.pendingRuns.push(run); owner.selectedRunId = run.id; owner.dirty = true;
