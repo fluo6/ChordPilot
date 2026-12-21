@@ -122,9 +122,13 @@ function hasCompletePreviewStems(stems, previewStems = previewStemByName()) {
   if (!state.audioPreview || !stems.length) {
     return true;
   }
-  return stems.every((stem) => {
+  return stems.every((row) => {
+    // A duplicate name uses the first playable source, just like createStemPlayers.
+    const stem = stems.find(candidate => candidate?.name === row?.name && candidate.url && StemManifest.usable(candidate))
+      || stems.find(candidate => candidate?.name === row?.name && StemManifest.usable(candidate)) || row;
     const preview = previewStems.get(stem.name);
-    return preview?.url && (preview?.path || window.chordPilot?.isWebRuntime);
+    return preview?.url && (preview?.path || window.chordPilot?.isWebRuntime)
+      && (!preview.source_path || preview.source_path === stem.path);
   });
 }
 
