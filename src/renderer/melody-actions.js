@@ -1,5 +1,5 @@
 function hasVocalStem(chart=state.chart) {
-  return Boolean(chart?.stems?.ok&&chart.stems.stems?.some(stem=>stem.name==='vocals'&&(stem.path||stem.id)&&stem.status!=='missing'));
+  return Boolean(chart?.stems?.ok && StemManifest.combinedVocalLane(chart.stems));
 }
 
 async function runMelodyJob(prepare=false,force=false,source='vocals') {
@@ -35,7 +35,7 @@ async function prepareMelodyStems(){return runMelodyJob(true);}
 function preserveMelodyAnalysis(chart,previousChart) {
   if(!previousChart?.melody?.ok)return;
   const isolated=previousChart.melody.source==='vocals_lead';
-  const vocal=value=>isolated?value?.stems?.extra_stems?.find(stem=>stem.name==='vocals_lead'&&stem.exists!==false&&stem.status!=='missing'):value?.stems?.stems?.find(stem=>stem.name==='vocals');
+  const vocal = value => isolated ? StemManifest.isolatedLeadLane(value?.stems) : StemManifest.combinedVocalLane(value?.stems);
   const before=vocal(previousChart),after=vocal(chart);
   const same=before&&after&&(before.id||before.path)===(after.id||after.path);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};

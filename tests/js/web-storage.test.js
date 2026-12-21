@@ -419,3 +419,16 @@ test("managed cache root must remain inside the ChordPilot data root", (t) => {
     /outside the ChordPilot data root/
   );
 });
+
+test("saving and reopening cannot bring a rejected optional vocal alias back into the web mixer", async t => {
+  const {root, storage} = await makeStorage(t);
+  const source = path.join(root, "tmp", "rejected.wav");
+  fs.writeFileSync(source, "audio");
+  const chart = await storage.normalizeChart({stems:{ok:true, stems:[], extra_stems:[
+    {name:"vocals_lead", path:source, exists:false, url:""}
+  ]}});
+  const saved = await storage.saveSession({app:"ChordPilot", version:1, chart});
+  const lead = (await storage.openSession(saved.id)).session.chart.stems.extra_stems[0];
+  assert.equal(lead.exists, false);
+  assert.ok(!lead.url && !lead.id && !lead.path);
+});

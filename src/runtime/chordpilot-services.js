@@ -2,151 +2,10 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
-const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
-async function audioDigest(file, options) {
-  const hash = crypto.createHash("sha256");
-  for await (const chunk of fs.createReadStream(file, options)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-// RIFF metadata can change without changing a single audio sample. Compare
-// only complete WAV data chunks; do not use a similarity threshold that could
-// reject a real but very quiet separate voice.
-async function wavSampleDigest(file) {
-  const handle = await fs.promises.open(file, "r");
-  try {
-    const size = (await handle.stat()).size;
-    const header = Buffer.alloc(12), chunk = Buffer.alloc(8);
-    if ((await handle.read(header, 0, 12, 0)).bytesRead !== 12 ||
-        header.toString("ascii", 0, 4) !== "RIFF" || header.toString("ascii", 8) !== "WAVE") return null;
-    const end = header.readUInt32LE(4) + 8;
-    if (end !== size) return null;
-    let fmt, data;
-    for (let offset = 12; offset + 8 <= end;) {
-      if ((await handle.read(chunk, 0, 8, offset)).bytesRead !== 8) return null;
-      const name = chunk.toString("ascii", 0, 4), bytes = chunk.readUInt32LE(4), start = offset + 8;
-      offset = start + bytes + (bytes % 2);
-      if (offset > end) return null;
-      if (name === "fmt ") {
-        if (fmt || bytes < 16 || bytes > 64) return null;
-        fmt = Buffer.alloc(bytes);
-        if ((await handle.read(fmt, 0, bytes, start)).bytesRead !== bytes) return null;
-      } else if (name === "data") {
-        if (data || !bytes) return null;
-        data = { start, bytes };
-      }
-    }
-    if (!fmt || !data || ![1, 3, 0xfffe].includes(fmt.readUInt16LE(0))) return null;
-    const alignment = fmt.readUInt16LE(12);
-    if (!alignment || data.bytes % alignment) return null;
-    return { fmt, ...data, digest: await audioDigest(file, {start:data.start,end:data.start+data.bytes-1}) };
-  } finally { await handle.close(); }
-}
-
-// Accept only documented mono/stereo integer or IEEE floating-point PCM.
-// Different encodings must decode to exactly identical finite Float64 samples.
-// Float64 represents every signed PCM32 and Float32 sample without rounding.
-function canonicalPcm(wav) {
-  if (!wav) return null;
-  const {fmt, bytes} = wav;
-  let format = fmt.readUInt16LE(0);
-  const channels = fmt.readUInt16LE(2), rate = fmt.readUInt32LE(4);
-  const bits = fmt.readUInt16LE(14), width = bits / 8;
-  if (![1,2].includes(channels) || !rate || fmt.readUInt16LE(12) !== channels*width ||
-      fmt.readUInt32LE(8) !== rate*channels*width || bytes % (channels*width)) return null;
-  if (format === 0xfffe) {
-    if (fmt.length !== 40 || fmt.readUInt16LE(16) !== 22 || fmt.readUInt16LE(18) !== bits) return null;
-    const type = fmt.subarray(24).toString("hex");
-    if (type === "0100000000001000800000aa00389b71") format = 1;
-    else if (type === "0300000000001000800000aa00389b71") format = 3;
-    else return null;
-    const mask = fmt.readUInt32LE(20);
-    if (mask && mask !== (channels === 1 ? 4 : 3)) return null;
-  } else if (fmt.length !== 16 && !(fmt.length === 18 && fmt.readUInt16LE(16) === 0)) return null;
-  if (!(format === 1 && [8,16,24,32].includes(bits)) &&
-      !(format === 3 && [32,64].includes(bits))) return null;
-  return { format, width, shape: [channels,rate,bytes/(width*channels)].join(":") };
-}
-
-async function canonicalPcmDigest(file, wav, pcm) {
-  const {format,width} = pcm;
-  const handle = await fs.promises.open(file,"r");
-  try {
-    const hash = crypto.createHash("sha256");
-    // Divisible by all supported sample widths; bounded memory and exact
-    // positional reads, even on clips whose final block is partial.
-    const input = Buffer.alloc(96*1024), output = Buffer.alloc(input.length*8);
-    for (let pos=0; pos<wav.bytes;) {
-      const size=Math.min(input.length,wav.bytes-pos);
-      if ((await handle.read(input,0,size,wav.start+pos)).bytesRead !== size) return null;
-      for (let i=0,j=0;i<size;i+=width,j+=8) {
-        let sample;
-        if (format === 1) sample = width === 1 ? (input[i]-128)/128 : input.readIntLE(i,width)/2**(width*8-1);
-        else sample = width === 4 ? input.readFloatLE(i) : input.readDoubleLE(i);
-        if (!Number.isFinite(sample)) return null;
-        output.writeDoubleLE(sample || 0,j);
-      }
-      hash.update(output.subarray(0,size/width*8));pos+=size;
-    }
-    return hash.digest("hex");
-  } finally { await handle.close(); }
-}
-
-// Same-format integer PCM has a unique numerical representation, but IEEE
-// signed zero does not. Read bounded blocks and exit at the first nonfinite
-// or different numerical sample; no signal similarity or tolerance.
-async function sameFloatPcm(leftPath, left, rightPath, right, width) {
-  const first = await fs.promises.open(leftPath, "r");
-  try {
-    const second = await fs.promises.open(rightPath, "r");
-    try {
-      const a = Buffer.alloc(64 * 1024), b = Buffer.alloc(a.length);
-      for (let pos = 0; pos < left.bytes;) {
-        const size = Math.min(a.length, left.bytes - pos);
-        if ((await first.read(a, 0, size, left.start + pos)).bytesRead !== size ||
-            (await second.read(b, 0, size, right.start + pos)).bytesRead !== size) throw new Error("Incomplete PCM read");
-        for (let i = 0; i < size; i += width) {
-          const x = width === 4 ? a.readFloatLE(i) : a.readDoubleLE(i);
-          const y = width === 4 ? b.readFloatLE(i) : b.readDoubleLE(i);
-          if (!Number.isFinite(x) || !Number.isFinite(y) || x !== y) return false;
-        }
-        pos += size;
-      }
-      return true;
-    } finally { await second.close(); }
-  } finally { await first.close(); }
-}
-
-async function usableLeadFile(lead, vocals) {
-  if (typeof lead !== "string" || !lead || (vocals && path.resolve(lead) === path.resolve(vocals))) return false;
-  try {
-    const file = fs.lstatSync(lead, {bigint:true});
-    if (!file.isFile() || file.size === 0n) return false;
-    // Distinct paths may be hard links to the very same combined-vocals recording.
-    const parent = vocals ? fs.statSync(vocals, {bigint:true, throwIfNoEntry:false}) : undefined;
-    if (!parent || !parent.isFile()) return true;
-    if (file.ino !== 0n && file.ino === parent.ino && file.dev === parent.dev) return false;
-    // A copied mix can have a new inode. Only compare content on explicit lead requests.
-    if (file.size === parent.size) {
-      const [candidate, mix] = await Promise.all([audioDigest(lead), audioDigest(vocals)]);
-      if (candidate === mix) return false;
-    }
-    const [candidate, mix] = await Promise.all([wavSampleDigest(lead), wavSampleDigest(vocals)]);
-    if (!candidate || !mix) return true;
-    if (candidate.fmt.equals(mix.fmt)) {
-      if (candidate.bytes !== mix.bytes) return true;
-      if (candidate.digest === mix.digest) return false;
-      const pcm = canonicalPcm(candidate);
-      return pcm?.format !== 3 || !(await sameFloatPcm(lead, candidate, vocals, mix, pcm.width));
-    }
-    const a=canonicalPcm(candidate), b=canonicalPcm(mix);
-    if (!a || !b || a.shape !== b.shape) return true;
-    const [ca,cb]=await Promise.all([canonicalPcmDigest(lead,candidate,a),canonicalPcmDigest(vocals,mix,b)]);
-    return !ca || ca !== cb;
-  } catch { return false; }
-}
+const { usableLeadFile } = require("./vocal-source");
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
 
@@ -818,13 +677,17 @@ function createChordPilotServices({
   async function enrichChartPayload(payload) {
     if (payload && payload.stems) {
       if (Array.isArray(payload.stems.stems)) {
-        payload.stems.stems = payload.stems.stems.map((stem) => ({
-          ...stem,
-          url: stem.path ? makeUrl(stem.path) : "",
-        }));
+        payload.stems.stems = payload.stems.stems.map((stem) => {
+          if (stem.name === "vocals" && stem.path) {
+            const file = fs.statSync(stem.path, {throwIfNoEntry:false});
+            const exists = Boolean(file?.isFile() && file.size);
+            return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
+          }
+          return { ...stem, url: stem.path ? makeUrl(stem.path) : "" };
+        });
       }
       if (Array.isArray(payload.stems.extra_stems)) {
-        const combined = payload.stems.stems?.find(stem => stem.name === "vocals")?.path;
+        const combined = combinedVocalLane(payload.stems)?.path;
         payload.stems.extra_stems = await Promise.all(payload.stems.extra_stems.map(async (stem) => {
           const isVoicePart = stem.name === "vocals_lead" || stem.name === "vocals_backing";
           const exists = stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : fs.existsSync(stem.path));
@@ -976,7 +839,9 @@ function createChordPilotServices({
   function rememberStudySources(audioPath, chart) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
-    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead').map((stem) => [stem.name, stem.path]));
+    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead' && stem.name !== 'vocals').map((stem) => [stem.name, stem.path]));
+    const combined = combinedVocalLane({stems});
+    if (combined?.path) paths.vocals = combined.path;
     const lead = isolatedLeadLane(chart?.stems);
     if (lead?.path) paths.vocals_lead = lead.path;
     studySourcePaths.set(path.resolve(audioPath), paths);

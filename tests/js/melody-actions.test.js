@@ -70,3 +70,13 @@ test("melody review status follows the selected available lead, not a stale dupl
   await api.analyzeMelody(true,'vocals_lead');
   assert.match(api.state.status,/isolated lead$/);
 });
+
+test("a stale combined row cannot mask a change to the playable vocal source", () => {
+  const {preserveMelodyAnalysis} = setup(() => {});
+  const stems = path => ({ok:true, stems:[
+    {name:"vocals", path:"missing", exists:false}, {name:"vocals", path}
+  ]});
+  const next = {stems:stems("new")};
+  preserveMelodyAnalysis(next, {melody:{ok:true, events:[]}, stems:stems("old")});
+  assert.equal(next.melody.stale, true);
+});

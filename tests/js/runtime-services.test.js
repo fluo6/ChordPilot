@@ -496,6 +496,11 @@ test("lossless WAV re-encoding cannot masquerade as isolated vocal estimates", a
   const original=fs.readFileSync(session);
   assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
   assert.equal((await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead"})).source,"vocals");
+  // Some WAV writers omit the alignment byte after an odd final data chunk.
+  const unpadded = wav(24, samples).subarray(0, -1);
+  unpadded.writeUInt32LE(unpadded.length - 8, 4);
+  fs.writeFileSync(lead, unpadded);
+  assert.equal((await services.readSessionFile(session)).session.chart.stems.extra_stems[0].exists, false);
   const changed=[...samples];changed[changed.length-1]+=1;
   fs.writeFileSync(lead,wav(24,changed,1,true));
   assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[true,false]);
@@ -515,4 +520,27 @@ test("lossless WAV re-encoding cannot masquerade as isolated vocal estimates", a
   fs.writeFileSync(combined,wav(32,samples,3));fs.writeFileSync(lead,wav(64,samples,3,true));
   assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
   assert.deepEqual(fs.readFileSync(session),original);
+});
+
+test("vocal aliases and melody fallback use the same first playable mix as the mixer", async t => {
+  const {root, services} = makeServices(t);
+  const combined = path.join(root, "combined.wav");
+  const duplicate = path.join(root, "second.wav");
+  const lead = path.join(root, "lead.wav");
+  fs.writeFileSync(combined, "vocals");
+  fs.writeFileSync(duplicate, "different");
+  fs.copyFileSync(combined, lead);
+  const session = path.join(root, "review.json");
+  const stems = [
+    {name:"vocals", path:path.join(root, "missing.wav")},
+    {name:"vocals", path:combined},
+    {name:"vocals", path:duplicate}
+  ];
+  fs.writeFileSync(session, JSON.stringify({audio:{path:combined}, chart:{stems:{
+    ok:true, stems, extra_stems:[{name:"vocals_lead", path:lead}]
+  }}}));
+  const opened = (await services.readSessionFile(session)).session.chart.stems;
+  assert.equal(opened.extra_stems[0].exists, false);
+  assert.equal(opened.stems[0].url, "");
+  assert.equal(services.resolveStudySourcePaths(combined, ["vocals"]).vocals, combined);
 });

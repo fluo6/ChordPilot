@@ -43,7 +43,7 @@ function environment(targets = ['chords'], fresh = false) {
   });
   const shell = read('shell.js');
   vm.runInContext(shell.slice(shell.indexOf('function addJob('), shell.indexOf('function setView(')), context);
-  for (const file of ['actions.js','drum-actions.js','melody-actions.js','analysis-workspace.js','prototype-workspace.js']) {
+  for (const file of ['stem-manifest.js','actions.js','drum-actions.js','melody-actions.js','analysis-workspace.js','prototype-workspace.js']) {
     const source = read(file).split('(function initializeAnalysisWorkspace(){')[0].split('(function initializePrototypeWorkspace(){')[0];
     vm.runInContext(source, context, {filename: file});
   }

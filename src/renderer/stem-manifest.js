@@ -11,6 +11,10 @@ const StemManifest = (() => {
   const parts = new Set(["piano", "guitar", "other_residual"]);
   const usable = stem => stem && stem.exists !== false && stem.status !== "missing" && (stem.id || stem.path || stem.url);
 
+  function combinedVocalLane(bundle) {
+    return rows(bundle?.stems).find(stem => stem?.name === "vocals" && usable(stem));
+  }
+
   function isolatedLeadLane(bundle) {
     if (!bundle?.ok) return undefined;
     return rows(bundle.extra_stems).find(stem => stem?.name === 'vocals_lead' && stem.status !== 'missing' && usable(stem));
@@ -78,6 +82,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, isolatedLeadLane };
+  return { withStemManifest, mixStemPlayers, usable, combinedVocalLane, isolatedLeadLane };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;
