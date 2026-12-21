@@ -94,6 +94,21 @@
     return requestJson(endpoint, { method: "POST", body });
   }
 
+  async function importSessionFile(file) {
+    // Desktop saves are pretty-printed and may exceed the disk-upload limit
+    // even though the complete compact JSON fits. Keep the server cap intact.
+    const limit = 32 * 1024 * 1024;
+    if (file?.size >= limit) {
+      if (file.size > 96 * 1024 * 1024) throw new Error("Session file is too large to import in the browser.");
+      let session;
+      try { session = JSON.parse(await file.text()); }
+      catch (_error) { throw new Error("Session data is invalid."); }
+      file = new Blob([JSON.stringify(session)], { type: "application/json" });
+      if (file.size >= limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
+    }
+    return browserSession(await uploadFile("/api/sessions/import", "session", file));
+  }
+
   async function downloadFrom(url, filename) {
     const response = await fetch(url);
     if (!response.ok) {
@@ -261,7 +276,7 @@
       const initial = await loadState();
       const selected = await browserWindow.chordPilotSessionDialog?.choose({
         ...initial,
-        onImport: async (file) => browserSession(await uploadFile("/api/sessions/import", "session", file)),
+        onImport: importSessionFile,
         onDelete: async (id) => {
           await browserWindow.chordPilot.deleteSession(id);
           return loadState();
