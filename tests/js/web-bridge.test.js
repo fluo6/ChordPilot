@@ -601,3 +601,8 @@ test('melody bridge forwards only the canonical isolated lead choice (not a path
   await runtime.bridge.analyzeMelody({audioPath:'media-id',melodySource:'private.wav'});
   assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:'media-id',force:false});
 });
+
+test("web preview keeps the structured missing-media error for the relink flow",async()=>{
+  const {bridge}=bridgeEnvironment({fetch:async()=>response({error:{code:"MEDIA_NOT_FOUND",message:"Media not found."}},{ok:false,status:404})});
+  await assert.rejects(bridge.processAudio({audioPath:"old-id",semitones:2,tempoRate:1}),e=>e.code==="MEDIA_NOT_FOUND"&&e.message==="Media not found.");
+});

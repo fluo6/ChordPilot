@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
@@ -411,18 +411,27 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
     const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-    const associations = { ...(record.study_stems || {}) };
-    const combined = combinedVocalLane({stems});
-    if (!combined && stems?.some(stem => stem.name === 'vocals')) delete associations.vocals;
+    // Only backend-normalized complete manifests reach this method. Rebuild, rather
+    // than retain an old association when a lane vanishes on reanalysis.
+    const associations = {};
+    const available = [];
     for (const stem of stems || []) {
-      if (stem.name === "vocals" && stem !== combined) continue;
-      const media = readMedia(stem.id);
-      if (!media || media.kind !== "stem" || !["bass", "other", "vocals", "drums"].includes(stem.name)) {
+      if (!["bass", "other", "vocals", "drums"].includes(stem?.name)) {
         throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
       }
-      associations[stem.name] = media.id;
+      // Never accept paths or a client URL as media. Fail closed on malformed IDs,
+      // wrong kinds or registry errors, even if this take would lose a duplicate tie.
+      if (!stem.id && (stem.exists === false || stem.status === "missing")) continue;
+      const media = readMedia(stem.id);
+      if (media && media.kind !== "stem") throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
+      if (!media || !media.size || stem.exists === false || stem.status === "missing") continue;
+      available.push(stem);
     }
-    delete associations.vocals_lead;
+    for (const stem of preferredRows(available)) {
+      if (stem.name !== "vocals") associations[stem.name] = stem.id;
+    }
+    const combined = combinedVocalLane({ stems: available });
+    if (combined) associations.vocals = combined.id;
     const lead = isolatedLeadLane({ ok: true, extra_stems: extraStems });
     if (lead?.id) {
       const media = readMedia(lead.id);

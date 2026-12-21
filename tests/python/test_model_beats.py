@@ -144,3 +144,30 @@ class ModelBeatTests(unittest.TestCase):
         self.assertEqual(beats, [0, .5, 1, 1.5, 2, 2.5, 3, 3.5, 4])
         self.assertEqual(inferred, 1)
         self.assertEqual(downbeats, [0, 2, 4])
+
+    def test_strict_model_reports_interpolated_grid_without_changing_beats(self):
+        from chordpilot_beats import estimate_model_rhythm
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            checkpoint = Path(folder) / "mock.ckpt"
+            checkpoint.write_bytes(b"test-only")
+            # Independently established 2/4-like raw pulses. Strict 4/4
+            # remains the chosen decoder, but must not hide interpolation.
+            raw_beats = np.arange(0, 4, .5)
+            downbeats = np.arange(0, 4, 1.)
+            model = Mock(return_value=(raw_beats, downbeats))
+            fake_inference = SimpleNamespace(Audio2Beats=Mock(return_value=model), Audio2Frames=Mock())
+            fake_torch = SimpleNamespace(set_num_threads=Mock(), get_num_threads=lambda: 1)
+            with patch.dict("os.environ", {"CHORDPILOT_BEAT_THIS_CHECKPOINT": str(checkpoint)}), \
+                 patch.dict(sys.modules, {"torch": fake_torch, "beat_this.inference": fake_inference}):
+                result = estimate_model_rhythm(np.zeros(4000), 1000, np, {"rhythm_engine": "beat_this"})
+                self.assertEqual(result["downbeat_times"], [0., 1., 2., 3.])
+                self.assertEqual(result["beat_times"], [0., .25, .5, .75, 1., 1.25, 1.5, 1.75, 2., 2.25, 2.5, 2.75, 3., 3.5])
+                self.assertEqual(result["rhythm_model"]["interpolated_beats"], 6)
+                self.assertIn("interpolated", result.get("timing_diagnostics", [""])[0])
+                self.assertIn("4/4", result["timing_diagnostics"][0])
+                self.assertIn("meter", result["timing_diagnostics"][0])
+                model.return_value = (np.arange(0, 4, .25), downbeats)
+                complete = estimate_model_rhythm(np.zeros(4000), 1000, np, {"rhythm_engine": "beat_this"})
+                self.assertEqual(complete["rhythm_model"]["interpolated_beats"], 0)
+                self.assertFalse(complete.get("timing_diagnostics"))

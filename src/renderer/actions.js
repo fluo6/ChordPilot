@@ -96,12 +96,13 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
 let audioPreviewRequest = 0;
 
 async function applyAudioPreview(options = {}) {
-  if (options.silentMissingSource && (!state.audio?.path || state.audio.exists === false)) {
+  const sourceMissing = !state.audio?.path || state.audio.exists === false;
+  if (options.silentMissingSource && sourceMissing) {
     setStatus("Chart transposed; source audio is unavailable for preview.");
     return;
   }
-  if (!state.audio?.path || !hasChart()) {
-    setStatus(hasChart() ? "Choose source audio before applying preview." : "Choose audio and analyze a chart first");
+  if (!hasChart()) {
+    setStatus("Choose audio and analyze a chart first");
     return;
   }
 
@@ -112,7 +113,7 @@ async function applyAudioPreview(options = {}) {
   const semitones = chartSemitones + tuningSemitones();
   const tempoRate = audioTempoRate();
 
-  if (Math.abs(semitones) < 0.001 && Math.abs(tempoRate - 1) < 0.001) {
+  if (!sourceMissing && Math.abs(semitones) < 0.001 && Math.abs(tempoRate - 1) < 0.001) {
     resetAudioPreview();
     setStatus("Already using original key, standard tuning, and tempo");
     return;
@@ -127,6 +128,7 @@ async function applyAudioPreview(options = {}) {
   setStatus("Rendering audio preview...");
 
   try {
+    if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
     const result = await processAudioPreviewBundle(audio.path, audioPreviewStemSources(chart), semitones, tempoRate);
     if (!current()) return;
     const previousPreviewTempo = Number(state.audioPreview?.tempoRate) || 1;
@@ -261,7 +263,7 @@ function resetAudioPreview() {
 
 function isMissingAudioPreviewSourceError(error) {
   const message = String(error?.message || error || "");
-  return /Choose an audio file before applying audio preview/i.test(message);
+  return error?.code === "MEDIA_NOT_FOUND" || /Choose an audio file before applying audio preview/i.test(message);
 }
 
 function changeKeyWithAudioPreview(changeKey, previewAudio = applyAudioPreview) {
@@ -881,7 +883,7 @@ function buildSessionPayload() {
       bassNotationMode: ['tab','notation'].includes(state.bassNotationMode) ? state.bassNotationMode : 'both',
       melodyNotation: melodyNotationSettings(state.melodyNotation),
       detailSectionLayout: state.detailSectionLayout,
-      currentTime: elements.audioPlayer.currentTime || 0
+      currentTime: (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
     }
   };
 }

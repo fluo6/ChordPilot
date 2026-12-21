@@ -247,8 +247,8 @@ test("audio export converts to the selected path without choosing a destination"
 
 test("analysis invokes configured Python candidates and enriches stem URLs", async (t) => {
   const calls = [];
-  const payload = { stems: { stems: [{ path: "/runtime/vocals.wav" }] } };
-  const { services } = makeServices(t, {
+  const payload = { stems: { stems: [] } };
+  const { root, services } = makeServices(t, {
     pythonCandidates: [{ command: "python3", prefix: ["backend.py"], env: { TEST_ENV: "1" } }],
     spawnImpl(command, args, options) {
       calls.push({ command, args, options });
@@ -256,6 +256,9 @@ test("analysis invokes configured Python candidates and enriches stem URLs", asy
     }
   });
 
+  const vocals = path.join(root, "vocals.wav");
+  fs.writeFileSync(vocals, "vocals");
+  payload.stems.stems.push({ name: "vocals", path: vocals });
   const result = await services.analyze({ audioPath: "/runtime/song.wav", mode: "hq", options: { stems: true } });
   assert.equal(result.stems.stems[0].url, "test://vocals.wav");
   assert.deepEqual(calls[0].args, [
@@ -543,4 +546,32 @@ test("vocal aliases and melody fallback use the same first playable mix as the m
   assert.equal(opened.extra_stems[0].exists, false);
   assert.equal(opened.stems[0].url, "");
   assert.equal(services.resolveStudySourcePaths(combined, ["vocals"]).vocals, combined);
+});
+
+test("reopened bass study follows first playable take, including missing and restored files", async t => {
+  const {root, services} = makeServices(t);
+  const file = name => path.join(root,name + ".wav");
+  const song=file("mix"), a=file("a"), b=file("b"), absent=file("later");
+  for (const p of [song,a,b]) fs.writeFileSync(p,p);
+  const session=path.join(root,"reorder.json");
+  for (const [rows,expected] of [[[a,b],a],[[b,a],b],[[absent,b],b]]) {
+    fs.writeFileSync(session,JSON.stringify({audio:{path:song},chart:{stems:{ok:true,stems:rows.map(p=>({name:"bass",path:p}))}}}));
+    const loaded=(await services.readSessionFile(session)).session.chart.stems.stems;
+    assert.equal(services.resolveStudySourcePaths(song,["bass"]).bass,expected);
+    assert.equal(loaded.find(s=>s.url && s.exists!==false).path,expected);
+  }
+  fs.writeFileSync(absent,"restored");
+  await services.readSessionFile(session);
+  assert.equal(services.resolveStudySourcePaths(song,["bass"]).bass,absent);
+});
+
+test("malformed nonvocal paths cannot prevent a valid session from reopening",async t=>{
+  const {root,services}=makeServices(t),mix=path.join(root,"mix.wav"),session=path.join(root,"song.json");
+  fs.writeFileSync(mix,"sound");
+  for (const bad of ["bad\0name.wav",path.join(mix,"child.wav"),{unexpected:"path"}]) {
+    fs.writeFileSync(session,JSON.stringify({audio:{path:mix},chart:{stems:{ok:true,stems:[{name:"bass",path:bad},{name:"bass",path:mix}]}}}));
+    const loaded=(await services.readSessionFile(session)).session.chart.stems.stems;
+    assert.deepEqual(loaded.map(x=>x.exists),[false,true]);assert.equal(loaded[0].url,"");
+    assert.equal(services.resolveStudySourcePaths(mix,["bass"]).bass,mix);
+  }
 });

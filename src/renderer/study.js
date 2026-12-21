@@ -11,7 +11,7 @@ function setStudyMessage(message) {
 }
 function studyOriginalSources() {
   const stems = state.chart?.stems?.ok ? state.chart.stems.stems || [] : [];
-  return { full_mix: state.audio, ...Object.fromEntries(stems.map((stem) => [stem.name, stem])) };
+  return { full_mix: state.audio, ...Object.fromEntries(StemManifest.preferredRows(stems).map((stem) => [stem.name, stem])) };
 }
 function studyCurrentRuns() {
   return [...(state.studies.find((item) => item.id === state.study.openStudyId)?.runs || []), ...state.study.pendingRuns];

@@ -190,6 +190,7 @@ def estimate_model_rhythm(audio, sr, np, options):
     return {'tempo': round(exact), 'tempo_exact': round(exact, 4), 'beat_times': beats,
         'downbeat_times': downbeats, 'tempo_beats': 'Beat This! joint beats/downbeats; 4/4 metrical grid',
         'bar_alignment': 'model downbeats; unverified estimate',
+        'timing_diagnostics': [f'Beat This! interpolated {inferred} unsupported beat slots in the strict 4/4 grid. Review pulse and meter against the audio.'] if inferred else [],
         'rhythm_model': {'name': 'Beat This!', 'checkpoint': checkpoint.name,
             'checkpoint_sha256': hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
             'raw_beat_count': len(raw_beats), 'downbeat_count': len(raw_downbeats), 'interpolated_beats': inferred}}

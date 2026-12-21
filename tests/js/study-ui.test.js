@@ -10,7 +10,7 @@ function environment(overrides = {}) {
   const elements = { audioPlayer: { duration: 10 }, studyPanel: null };
   let panel;
   const loaded = loadScript("src/renderer/study.js", ["studyCurrentMoment", "openChordEventStudy", "handleStudyWaveScroll", "zoomStudyWaveform", "handleStudyWaveWheel", "handleStudyRangeClick", "startStudyWaveDrag", "moveStudyWaveDrag", "finishStudyWaveDrag", "setStudyRange", "resetStudyState", "studySaveToken", "analyzeStudySelection", "saveCurrentStudy", "openStudy", "newStudy", "selectStudyRun", "studyCurrentRun", "renderStudyChordOverlaps"], {
-    ...helpers, state, elements,
+    ...helpers, state, elements, StemManifest: require("../../src/renderer/stem-manifest"),
     window: { chordPilot: overrides.bridge || {} },
     crypto: { randomUUID: (() => { let id = 0; return () => `id${++id}`; })() },
     setStatus() {}, appendLog() {}, openEditorPanel(value) { panel = value; },
@@ -365,5 +365,18 @@ test("Song and Analysis buttons both open an adjustable local study", () => {
     assert.deepEqual(plain([env.state.study.draft.start, env.state.study.draft.end]), [3.5, 4.5]);
     env.setStudyRange(3, 5); // range remains adjustable after opening
     assert.equal(env.state.study.draft.start, 3);
+  }
+});
+
+test("Passage Lab auditions the same first playable take as Timeline, after any reordering", () => {
+  const StemManifest = require("../../src/renderer/stem-manifest");
+  const a = {name:"bass", path:"a.wav", url:"file:///a.wav"};
+  const b = {name:"bass", path:"b.wav", url:"file:///b.wav"};
+  const gone = {...a, exists:false, url:""};
+  const state = {audio:{url:"song"}, chart:{stems:{ok:true, stems:[]}}};
+  const {studyOriginalSources} = loadScript("src/renderer/study.js", ["studyOriginalSources"], {state, StemManifest});
+  for (const [rows,expected] of [[[a,b],a],[[b,a],b],[[gone,b],b],[[a,gone],a]]) {
+    state.chart.stems.stems = rows;
+    assert.equal(studyOriginalSources().bass, expected);
   }
 });
