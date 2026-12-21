@@ -1461,3 +1461,39 @@ test("web study refuses a saved take superseded by another analysis of the same 
   assert.match(stale.body.error.message, /changed/);
   assert.equal(calls, 1);
 });
+
+test("vocal and drum transcriptions reject takes replaced in another tab", async t => {
+  const calls = [];
+  const runtime = await startTestServer(t, { services: {
+    async analyzeMelody(p) { calls.push(p); return {ok:true,events:[]}; },
+    async analyzeDrums(p) { calls.push(p); return {ok:true,events:[]}; }
+  } });
+  const song = await uploadFixture(runtime);
+  const storage = runtime.storage;
+  const sourcePath = storage.resolveMedia(song.id).path;
+  const register = name => storage.registerExisting({sourcePath,originalName:name+".wav",kind:"stem"});
+  const [v1,v2,l1,l2,d1,d2] = await Promise.all(["v1","v2","l1","l2","d1","d2"].map(register));
+  const setTakes = (v,l,d) => storage.associateStudyStems(song.id,
+    [{name:"vocals",id:v.id},{name:"drums",id:d.id}],
+    [{name:"vocals_lead",id:l.id}]);
+  const requests = (v,l,d) => [
+    ["melody",{mediaId:song.id,expectedStemIds:{vocals:v.id}}],
+    ["melody",{mediaId:song.id,melodySource:"vocals_lead",expectedStemIds:{vocals:v.id,vocals_lead:l.id}}],
+    ["drums",{mediaId:song.id,expectedStemIds:{drums:d.id}}]
+  ];
+  setTakes(v1,l1,d1);
+  for (const [kind,p] of requests(v1,l1,d1))
+    assert.equal((await postJson(runtime,"/api/analyze-"+kind,p)).status,200);
+  setTakes(v2,l2,d2);
+  for (const [kind,p] of requests(v1,l1,d1)) {
+    const stale=await postJson(runtime,"/api/analyze-"+kind,p);
+    assert.equal(stale.status,400,JSON.stringify(stale.body));
+    assert.match(stale.body.error.message,/changed/);
+  }
+  assert.equal(calls.length,3);
+  for (const [kind,p] of requests(v2,l2,d2))
+    assert.equal((await postJson(runtime,"/api/analyze-"+kind,p)).status,200);
+  assert.equal(calls.length,6);
+  assert.equal(calls[4].sourcePaths.vocals_lead,storage.resolveMedia(l2.id).path);
+  assert.equal(calls[5].sourcePaths.drums,storage.resolveMedia(d2.id).path);
+});

@@ -376,9 +376,9 @@ function createWebApp({
 
   app.post('/api/analyze-drums', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
-    storage.resolveStudySources(media.id,['drums']);
+    storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
     const result = await queue.enqueue('Drum transcription', async () => {
-      const sourcePaths = storage.resolveStudySources(media.id,['drums']);
+      const sourcePaths = storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
       try {
         return await services.analyzeDrums({audioPath:media.path,sourcePaths,force:req.body?.force === true});
       } catch (error) {
@@ -391,9 +391,9 @@ function createWebApp({
   app.post('/api/analyze-melody',asyncRoute(async(req,res)=>{
     const media=await resolveMedia(req.body?.mediaId);
     const melodySource=req.body?.melodySource==='vocals_lead'?'vocals_lead':undefined;
-    storage.resolveMelodySources(media.id,melodySource);
+    storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
-      const sourcePaths=storage.resolveMelodySources(media.id,melodySource);
+      const sourcePaths=storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
       try{return await services.analyzeMelody({audioPath:media.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource});}
       catch(error){throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });

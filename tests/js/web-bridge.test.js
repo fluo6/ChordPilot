@@ -607,3 +607,11 @@ test("web preview keeps the structured missing-media error for the relink flow",
   const {bridge}=bridgeEnvironment({fetch:async()=>response({error:{code:"MEDIA_NOT_FOUND",message:"Media not found."}},{ok:false,status:404})});
   await assert.rejects(bridge.processAudio({audioPath:"old-id",semitones:2,tempoRate:1}),e=>e.code==="MEDIA_NOT_FOUND"&&e.message==="Media not found.");
 });
+
+test("transcription bridge forwards expected opaque take IDs, not source paths", async () => {
+  const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return response({result:{ok:true,events:[]}});}});
+  await runtime.bridge.analyzeDrums({audioPath:"song",expectedStemIds:{drums:"take-a"},sourcePaths:{drums:"private.wav"}});
+  await runtime.bridge.analyzeMelody({audioPath:"song",melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"},sourcePaths:{vocals:"private.wav"}});
+  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"song",force:false,expectedStemIds:{drums:"take-a"}});
+  assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:"song",force:false,melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"}});
+});

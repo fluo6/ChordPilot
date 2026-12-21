@@ -13,7 +13,12 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
       chart.stems=stems;if(chart.melody)chart.melody={...chart.melody,stale:true};if(chart.drums)chart.drums={...chart.drums,stale:true};
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
-      const result=await window.chordPilot.analyzeMelody({audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})});
+      const request={audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})};
+      if(window.chordPilot.isWebRuntime){
+        request.expectedStemIds={vocals:StemManifest.combinedVocalLane(chart.stems)?.id ?? null};
+        if(source==='vocals_lead')request.expectedStemIds.vocals_lead=StemManifest.isolatedLeadLane(chart.stems)?.id ?? null;
+      }
+      const result=await window.chordPilot.analyzeMelody(request);
       if(!result?.ok||!Array.isArray(result.events))throw Error(result?.error || 'Melody analysis returned no result.');
       if(!current())return;
       if(chart.melody?.previous_reviews)result.previous_reviews=chart.melody.previous_reviews;

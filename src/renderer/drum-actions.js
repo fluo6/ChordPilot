@@ -24,7 +24,12 @@ async function runDrumJob(prepare = false, force = false) {
       const names = [...stems.stems, ...(stems.extra_stems || [])].map(stem => stem.name);
       setStatus(`Stems ready · ${names.join(', ')}`);
     } else {
-      const result = await window.chordPilot.analyzeDrums({audioPath,force});
+      const request = {audioPath,force};
+      if (window.chordPilot.isWebRuntime) {
+        const take = StemManifest.preferredRows(chart.stems?.stems).find(stem => stem.name === 'drums' && StemManifest.usable(stem));
+        request.expectedStemIds = {drums:take?.id ?? null};
+      }
+      const result = await window.chordPilot.analyzeDrums(request);
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
       if (!current()) return;
       chart.drums = result;

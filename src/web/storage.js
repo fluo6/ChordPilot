@@ -439,8 +439,8 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     writeMetadata("media", { ...record, study_stems: associations });
   }
 
-  function resolveMelodySources(mediaId, requested) {
-    if (requested !== 'vocals_lead') return resolveStudySources(mediaId, ['vocals']);
+  function resolveMelodySources(mediaId, requested, expectedStemIds) {
+    if (requested !== 'vocals_lead') return resolveStudySources(mediaId, ['vocals'], expectedStemIds);
     const source = readMedia(mediaId);
     if (!source || source.kind !== 'source') throw new StorageError('INVALID_STUDY', 'Original audio is unavailable.');
     const metadataPath = path.join(ensureDirectory('media'), `${source.id}.json`);
@@ -453,9 +453,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const lead = readOptional(ids.vocals_lead);
     if (lead?.kind === 'stem' && lead.size > 0 && lead.id !== ids.vocals) {
       const vocals = readOptional(ids.vocals);
-      return { ...(vocals?.kind === 'stem' ? { vocals: vocals.path } : {}), vocals_lead: lead.path };
+      if (expectedStemIds !== undefined && (expectedStemIds?.vocals_lead !== lead.id ||
+          (expectedStemIds?.vocals ?? null) !== (vocals?.kind === 'stem' && vocals.size > 0 ? vocals.id : null))) {
+        throw new StorageError('INVALID_STUDY', 'The vocal take has changed. Prepare stems again or choose combined vocals.');
+      }
+      return { ...(vocals?.kind === 'stem' && vocals.size > 0 ? { vocals: vocals.path } : {}), vocals_lead: lead.path };
     }
-    return resolveStudySources(mediaId, ['vocals']);
+    return resolveStudySources(mediaId, ['vocals'], expectedStemIds);
   }
 
   function resolveStudySources(mediaId, names, expectedStemIds) {
