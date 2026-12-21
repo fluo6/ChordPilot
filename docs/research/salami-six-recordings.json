@@ -1,0 +1,238 @@
+{
+  "annotation_commit": "8e4f95d18a3ab628c53011fa5a43e9d3be27965d",
+  "audio_db_commit": "c93d581563a381cde6353c3cba68d7c95d9b6573",
+  "fingerprinter_commit": "cb03ba99feafd41b8874307f0f4e808a6ce34362",
+  "split_frozen_before_scoring": true,
+  "independent_bar_grid": null,
+  "rejected_fourth_sargon": "Waiting for Silence excluded: prior decoder/publisher metadata differ by 13.06 ms; no verified clock bridge. Not substituted into split.",
+  "recordings": [
+    {
+      "id": 974,
+      "split": "development",
+      "artist": "Anna_Troy",
+      "work": "Never_Been_in_love",
+      "original_download": "https://archive.org/download/atroy2004-01-03.at831.shnf/atroy2004-01-03d1t02.mp3",
+      "source_encoded_sha256": "29c8dab69653b6d9cd7cfb888cce8f26c23c85ffff925bf2c789b8241fee51b3",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "2d17bfaa001abe29e8f3f7b4b499a278c9a845812b769f600a14a5f85b3100d2",
+      "decoded_frames_22050": 4788966,
+      "duration": 217.18666666666667,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.16253968253968254,
+        215.34185941043086
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "5",
+          "functions": {
+            "sha256": "b0b49faf8955bf84dde94f2e9503843605b0f0116b3301079fc5b293f8b8dfa8"
+          },
+          "uppercase": {
+            "sha256": "d5f7cc3a91672991737a7531ef285e0cf2cfb8d13011392c6b55c7fda6bb7d6b"
+          }
+        },
+        {
+          "publisher_annotator_id": "6",
+          "functions": {
+            "sha256": "9bb93027c97827bb8bec459a9729a408e2343c31ee224e706ef8461d11985b6b"
+          },
+          "uppercase": {
+            "sha256": "15d8bb2a0f69fbd327e0d915c99d7ae57ca9f865a58eb391e561c2b4a4774e0c"
+          }
+        }
+      ]
+    },
+    {
+      "id": 1086,
+      "split": "development",
+      "artist": "Dilute",
+      "work": "Apple",
+      "original_download": "https://archive.org/download/dilute2002-08-24.flac/dilute2002-08-24t01.mp3",
+      "source_encoded_sha256": "ed0599fe88dec05756420f8cd8b9de4734c2ca80ac1a5886e16995d6473962ad",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "be04590fdb0c0ce980bb4406bb67255d07af538d2a0215c034a69e3de289f459",
+      "decoded_frames_22050": 4083072,
+      "duration": 185.17333333333335,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.5340589569160998,
+        184.761179138322
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "7",
+          "functions": {
+            "sha256": "f56048e11ef64dfdb3d7ba0575531664967494611df66756b202f18afae1cf68"
+          },
+          "uppercase": {
+            "sha256": "0ebb3f2a3c2cd6b4109dd04b90b44582ae0ff1ff77fd00581e6c3c9f245fed8a"
+          }
+        },
+        {
+          "publisher_annotator_id": "6",
+          "functions": {
+            "sha256": "f9ce25c1ed6785a5156bb698ea5a2e68d81f96a6b32d86320010d3f6b7e92c9e"
+          },
+          "uppercase": {
+            "sha256": "5ca926d3d24c8a0412d24fa794c9f04847d4f2b71316109d87ae4b7e97538250"
+          }
+        }
+      ]
+    },
+    {
+      "id": 1234,
+      "split": "development",
+      "artist": "Makepeace_Brothers",
+      "work": "The_Monkey_and_The_Lion",
+      "original_download": "https://archive.org/download/makepeacebros2008-04-06.mk4.flac16/makepeacebros2008-04-06t05.mp3",
+      "source_encoded_sha256": "a415d891965aa423bb749a28d4381b53641f0e6cfbabb8c8d9efe79c5b4c4b10",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "7fe49bdc713ccae405d13c8c97b73630261d942e623346e62a52ca8b39b2a218",
+      "decoded_frames_22050": 4523778,
+      "duration": 205.16,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.023219954648526078,
+        204.59102040816327
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "7",
+          "functions": {
+            "sha256": "15d08d15d90ce6d99870ee1486d44d9b367cde4119e19cbea05bb22e639494a2"
+          },
+          "uppercase": {
+            "sha256": "6887b476485d4dd38ca77e37f76e34347c1518f998443d5d2d3f7657f2bfb3e0"
+          }
+        },
+        {
+          "publisher_annotator_id": "6",
+          "functions": {
+            "sha256": "5c88950c1bc0ea3395827c8a677265c01de86ba2296f258ea875f2ce8b21dd8e"
+          },
+          "uppercase": {
+            "sha256": "e9f3ec5e89732417aedf65bd284d29f40e3bc90143de32cb03d5a233d7c8304e"
+          }
+        }
+      ]
+    },
+    {
+      "id": 1022,
+      "split": "held_out",
+      "artist": "Brett_Dennen",
+      "work": "San_Francisco",
+      "original_download": "https://archive.org/download/bd2009-10-29.at831/bd2009.10.29t03.mp3",
+      "source_encoded_sha256": "624880777af1dd2c9200b502cac560f915f8b71295ba315ceacec8e98ecdd5fa",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "352ee3fc048194d107357f8937ebb9087cab805b59f4af4e896fa0044466134a",
+      "decoded_frames_22050": 4961544,
+      "duration": 225.01333333333332,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.023219954648526078,
+        223.60816326530613
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "4",
+          "functions": {
+            "sha256": "d0ca953e20e9cbdbb40e168b0ac88320a593065cb0a981183e0109a81715e211"
+          },
+          "uppercase": {
+            "sha256": "f2b75a96d564773652c524b629b3186174f970d77b2b41a491740fb708de47c0"
+          }
+        },
+        {
+          "publisher_annotator_id": "7",
+          "functions": {
+            "sha256": "b8b1dac245c8149b2a6e7adf97a8cc92bcedfcf3bb7582ce87e3e861c115eedc"
+          },
+          "uppercase": {
+            "sha256": "976e0e62885bf4653c0f52e3af92a523bddce2c40322f02b3b2ad4781617341e"
+          }
+        }
+      ]
+    },
+    {
+      "id": 1166,
+      "split": "held_out",
+      "artist": "Hokey",
+      "work": "Big_Thanks",
+      "original_download": "https://archive.org/download/hokey2004-03-06/hokey2004-03-06t03.mp3",
+      "source_encoded_sha256": "24a374b45f25f7d8afde6629ca9c02d83a9148b9b99991509316cd09cc71ad81",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "e3bb2bb46342c5b8edb11b821bdb513a92b236653eb9d600f9db531387083cc0",
+      "decoded_frames_22050": 5437440,
+      "duration": 246.59591836734694,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.06965986394557823,
+        245.96897959183673
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "4",
+          "functions": {
+            "sha256": "e50e520f6b4437385a45bb1435bcbf91cf9a0bdd9d9895a15c3592b4d250b4f1"
+          },
+          "uppercase": {
+            "sha256": "1997b4ec794c7464520c6d24fff92c8675aa2b1ce4c00c224d3bd43dd697862d"
+          }
+        },
+        {
+          "publisher_annotator_id": "6",
+          "functions": {
+            "sha256": "d6eb45a0e0e6ac3d0ae3cedeb6219ae3591ad72373075e619bb73aaeb74c9cd2"
+          },
+          "uppercase": {
+            "sha256": "c0892dbcd348785f950d28b7f32d492be3a082ad85801b6c2ea2afea31daa5da"
+          }
+        }
+      ]
+    },
+    {
+      "id": 1374,
+      "split": "held_out",
+      "artist": "Strike_Anywhere",
+      "work": "Extinguish",
+      "original_download": "https://archive.org/download/strikeany2009-02-17.flac16/strikeany2009-02-17t10.mp3",
+      "source_encoded_sha256": "ae8981f5160bf02b4e9ea6d11e43046c531a5c10cb366ec93e9cf618b73f718e",
+      "original_sample_rate": 44100,
+      "ffmpeg_mono_s16le_22050_sha256": "2900bee5db79cafba5f2c7c12d132746dbd4a867a263d43995f1374da722f2be",
+      "decoded_frames_22050": 4007721,
+      "duration": 181.7560544217687,
+      "reference_minus_decoded": 0,
+      "uncertainty_s": 0.023219954648526078,
+      "scored": [
+        0.301859410430839,
+        180.95310657596372
+      ],
+      "annotators": [
+        {
+          "publisher_annotator_id": "7",
+          "functions": {
+            "sha256": "f1577cc2a195566d6939be34bc392d367a8f9dc198ab92476b9c92ebeeca5cc1"
+          },
+          "uppercase": {
+            "sha256": "5b71d363c4a2ef1d08565cd20727f8742bec98493a8f607a7231dc291ea0fb63"
+          }
+        },
+        {
+          "publisher_annotator_id": "6",
+          "functions": {
+            "sha256": "c10867509091efe296ba583ec4c20fc1247ce602b5b0ee26e93067c176a18b2d"
+          },
+          "uppercase": {
+            "sha256": "2bc517fe4a2c908051e5b7425e3e248d4ddf8cc5bd9042f0c3bbc6afb65fccf1"
+          }
+        }
+      ]
+    }
+  ]
+}

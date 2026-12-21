@@ -101,3 +101,23 @@ class StructureBenchmarkTests(unittest.TestCase):
                 result=benchmark.evaluate(reference,prediction)
                 self.assertIsInstance(result['legacy_template_boundaries'],str)
                 self.assertEqual(result.get('legacy_template_grid_source'),source)
+
+    def test_partial_reference_does_not_reset_grid_or_count_crop_edges(self):
+        ref={'duration':32,'evaluation_window':[10,23],'segments':[
+            {'start':10,'end':12,'group':'a'}, {'start':12,'end':20,'group':'b'}, {'start':20,'end':23,'group':'a'}]}
+        pred={'duration':32,'bars':[{'start':i} for i in range(32)],'segments':[
+            {'start':0,'end':12,'group':'v'}, {'start':12,'end':20,'group':'c'}, {'start':20,'end':32,'group':'v'}]}
+        e=benchmark.evaluate(ref,pred)
+        self.assertEqual(e['scored_seconds'],13)
+        self.assertEqual(e['duration'],32)
+        self.assertEqual(e['boundaries']['0.5']['matched'],2)
+        self.assertEqual(e['legacy_template_boundaries']['0.5']['matched'],2)
+        self.assertEqual(e['legacy_template_groups']['f1'],1.)
+        self.assertEqual(e['one_group_boundaries']['0.5']['predicted'],0)
+        self.assertEqual(benchmark.evaluate(ref, {'prediction':pred}), e)
+
+    def test_partial_reference_rejects_ambiguous_windows_or_uncovered_reference(self):
+        pred={'duration':10,'segments':[{'start':0,'end':10,'group':'a'}]}
+        for win in ([0,11],[5,5],[4,3],[-1,8],[False,3],['x',3],[0,float('nan')],[2,5]):
+            with self.subTest(win=win), self.assertRaises(ValueError):
+                benchmark.evaluate({**pred,'evaluation_window':win,'segments':[{'start':2,'end':4}]},pred)
