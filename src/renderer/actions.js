@@ -161,14 +161,20 @@ async function applyAudioPreview(options = {}) {
       return;
     }
     if (!options.relinkAttempted && isMissingAudioPreviewSourceError(error)) {
-      const linkedAudio = await relinkAudioSourceForPreview(current);
-      if (linkedAudio) {
-        if (request !== audioPreviewRequest || state.audio !== linkedAudio || state.chart !== chart) return;
-        await applyAudioPreview({ ...options, relinkAttempted: true });
+      let linkedAudio;
+      try {
+        linkedAudio = await relinkAudioSourceForPreview(current);
+      } catch (chooserError) {
+        if (current()) {
+          setStatus(chooserError.message);
+          showErrorDialog("Audio Preview Error", chooserError.message);
+        }
         return;
       }
+      if (!linkedAudio || request !== audioPreviewRequest || state.audio !== linkedAudio || state.chart !== chart) return;
+      await applyAudioPreview({ ...options, relinkAttempted: true });
+      return;
     }
-    if (!current()) return;
     setStatus(error.message);
     showErrorDialog("Audio Preview Error", error.message);
   } finally {
@@ -183,14 +189,9 @@ async function applyAudioPreview(options = {}) {
 function audioPreviewStemSources(chart = state.chart) {
   if (!chart?.stems?.ok) return [];
   const { stems, extra_stems: extraStems } = chart.stems;
-  const selected = new Map();
-  for (const stem of [...(Array.isArray(stems) ? stems : []), ...(Array.isArray(extraStems) ? extraStems : [])]) {
-    if (!StemManifest.usable(stem)) continue;
-    const first = selected.get(stem.name);
-    // Prefer the actual playable row if a path-only legacy row came first.
-    if (!first || (!first.url && stem.url)) selected.set(stem.name, stem);
-  }
-  return [...selected.values()].filter(stem => stem.path).map(stem => ({ ...stem }));
+  return StemManifest.preferredRows([
+    ...(Array.isArray(stems) ? stems : []), ...(Array.isArray(extraStems) ? extraStems : [])
+  ]).filter(stem => stem.path && StemManifest.usable(stem)).map(stem => ({ ...stem }));
 }
 
 async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate) {
@@ -361,17 +362,19 @@ async function analyzeAudio(settings = {}) {
     state.chart = result;
     ensureChartKeyState(state.chart);
     ensureChartTempoState(state.chart);
-    // Full reanalysis clears the preview, so restore the actual source media
-    // and its clock rather than leaving the transformed file playing.
-    if (state.audioPreview) resetAudioPreview();
-    state.audioPreview = null;
     state.selectedIndex = state.chart.bars.length ? 0 : -1;
     state.selectedChordEventIndex = 0;
     state.activeIndex = state.selectedIndex;
     state.activeChordEventIndex = 0;
+    // Restore source time and rebuild the mixer only once for the new chart.
+    if (state.audioPreview && state.audio.url) {
+      resetAudioPreview();
+    } else {
+      state.audioPreview = null;
+      renderStems(state.chart.stems);
+    }
     renderMeta();
     renderBars();
-    renderStems(state.chart.stems);
     const engine = state.chart.analysis_engine?.chords || "analysis complete";
     if (state.chart.analysis_engine?.cache) {
       appendLog(`cache: ${state.chart.analysis_engine.cache}`);

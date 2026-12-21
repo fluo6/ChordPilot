@@ -1,0 +1,221 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadScript, plain } = require("./helpers/load-script");
+const StemManifest = require("../../src/renderer/stem-manifest");
+const noop = () => {};
+const missing = () => { throw Error("Choose an audio file before applying audio preview."); };
+const source = path => ({ path, url: path });
+const preview = path => ({ ...source("preview-" + path), tempoRate: 1 });
+
+function previewSession() {
+  const state = {};
+  const master = { currentTime: 0, paused: true };
+  const calls = [], errors = [];
+  const bridge = {
+    async processAudio({ audioPath }) {
+      calls.push(audioPath);
+      if (audioPath === "old.wav") missing();
+      return preview(audioPath);
+    },
+    async chooseAudio() { return source("selected.wav"); }
+  };
+  function open(path) {
+    state.audio = source(path);
+    state.chart = { key_offset: 2, bars: [] };
+    state.audioPreview = null;
+    state.audioPreviewBusy = false;
+    master.src = path;
+  }
+  open("old.wav");
+  const api = loadScript("src/renderer/actions.js", ["applyAudioPreview", "resetAudioPreview", "analyzeAudio"], {
+    state, StemManifest, elements: { audioPlayer: master, analyzeBtn: {} }, window: { chordPilot: bridge },
+    hasChart: () => true, syncMetaToState: noop, ensureChartKeyState: noop, ensureChartTempoState: noop,
+    tuningSemitones: () => 0, audioTempoRate: () => 1, tuningCents: () => 0, beginLoading: () => noop,
+    updateAudioPreviewState: noop, setStatus: noop, setMediaPlaybackRate: noop, renderStems: noop,
+    applyPlaybackRate: noop, updateProjectIdentity: noop, renderSourceInfo: noop,
+    showErrorDialog: (_, message) => errors.push(message)
+  });
+  return { state, master, calls, errors, bridge, open, api };
+}
+
+test("late preview completion cannot replace another project's media or clear its active preview", async () => {
+  const { state, master, errors, bridge, open, api } = previewSession();
+  const pending = [];
+  bridge.processAudio = () => new Promise(resolve => pending.push(resolve));
+  const first = api.applyAudioPreview();
+  open("new.wav");
+  const second = api.applyAudioPreview();
+  pending[0](preview("old.wav"));
+  await first;
+  assert.equal(master.src, "new.wav");
+  assert.equal(state.audioPreview, null);
+  assert.equal(state.audioPreviewBusy, true);
+  pending[1](preview("new.wav"));
+  await second;
+  assert.equal(master.src, "preview-new.wav");
+  assert.equal(state.audioPreviewBusy, false);
+  assert.deepEqual(errors, []);
+});
+
+test("reset invalidates an in-flight preview even when source and chart stay the same", async () => {
+  const { state, master, bridge, api } = previewSession();
+  let finish;
+  bridge.processAudio = () => new Promise(resolve => { finish = resolve; });
+  state.audioPreview = preview("old.wav");
+  const job = api.applyAudioPreview();
+  api.resetAudioPreview();
+  finish(preview("old.wav"));
+  await job;
+  assert.equal(master.src, "old.wav");
+  assert.equal(state.audioPreview, null);
+  assert.equal(state.audioPreviewBusy, false);
+});
+
+test("late preview failure after session change cannot relink or show a stale error", async () => {
+  const { state, bridge, errors, api, open } = previewSession();
+  let relinks = 0;
+  bridge.chooseAudio = async () => { relinks++; return null; };
+  const old = api.applyAudioPreview();
+  open("new.wav");
+  await old;
+  assert.equal(relinks, 0);
+  assert.deepEqual(errors, []);
+  assert.equal(state.audio.path, "new.wav");
+});
+
+test("a file chosen after switching projects cannot relink the new session", async () => {
+  const { state, bridge, errors, api, open } = previewSession();
+  let selected;
+  const choosing = new Promise(started => {
+    bridge.chooseAudio = () => new Promise(resolve => { selected = resolve; started(); });
+  });
+  const old = api.applyAudioPreview();
+  await choosing;
+  open("new.wav");
+  selected(source("old-picked.wav"));
+  await old;
+  assert.equal(state.audio.path, "new.wav");
+  assert.deepEqual(errors, []);
+});
+
+test("switch after relink success but before awaited retry cannot process a new project", async () => {
+  const { state, master, calls, errors, open, api } = previewSession();
+  api.context.updateProjectIdentity = () => queueMicrotask(() => open("new.wav"));
+  await api.applyAudioPreview();
+  assert.deepEqual(calls, ["old.wav"]);
+  assert.equal(state.audio.path, "new.wav");
+  assert.equal(master.src, "new.wav");
+  assert.equal(state.audioPreview, null);
+  assert.deepEqual(errors, []);
+});
+
+test("same-project relink deliberately retries using the selected source", async () => {
+  const { state, master, calls, errors, api } = previewSession();
+  const chart = state.chart;
+  await api.applyAudioPreview();
+  assert.deepEqual(calls, ["old.wav", "selected.wav"]);
+  assert.equal(state.audio.path, "selected.wav");
+  assert.equal(state.chart, chart);
+  assert.equal(master.src, "preview-selected.wav");
+  assert.equal(state.audioPreviewBusy, false);
+  assert.deepEqual(errors, []);
+});
+
+test("a rejected relink chooser reports its failure only in the initiating session", async () => {
+  for (const switched of [false, true]) {
+    const { state, errors, bridge, open, api } = previewSession();
+    bridge.chooseAudio = async () => {
+      if (switched) open("other.wav");
+      throw Error("Cannot open selected file");
+    };
+    await api.applyAudioPreview();
+    assert.deepEqual(errors, switched ? [] : ["Cannot open selected file"]);
+    assert.equal(state.audioPreviewBusy, false);
+  }
+});
+
+test("full reanalysis restores the original clock and rebuilds the mixer once", async () => {
+  const { api, state, master, errors } = previewSession();
+  state.audioPreview = { ...preview("old.wav"), tempoRate: .5 };
+  master.src = state.audioPreview.url;
+  master.currentTime = 8;
+  let rebuilds = 0;
+  Object.assign(api.context, {
+    elements: { audioPlayer: master, analysisModeInput: { value: "fast" } },
+    window: { chordPilot: { analyze: async () => ({ bars: [{ chord: "C" }], tempo: 120 }) } },
+    clearLog: noop, openEditorPanel: noop, appendLog: noop, addJob: noop, setAnalysisActive: noop,
+    collectAnalysisOptions: () => ({}), preserveMelodyAnalysis: noop, renderMeta: noop, renderBars: noop,
+    renderStems: () => rebuilds++, chartKeyText: () => "C", finishJob: noop, renderHome: noop
+  });
+  await api.analyzeAudio();
+  assert.deepEqual(errors, []);
+  assert.equal(state.audioPreview, null);
+  assert.equal(master.src, state.audio.url);
+  assert.equal(master.currentTime, 4);
+  assert.equal(rebuilds, 1);
+});
+
+const vocal = path => ({ name: "vocals", ...source(path) });
+const lead = path => ({ name: "vocals_lead", ...source(path) });
+const transformed = row => ({ ...row, ...preview(row.path), source_path: row.path });
+function mixer(state) {
+  return loadScript("src/renderer/stems.js", ["createStemPlayers"], {
+    state, elements: { audioPlayer: { paused: true } }, appendLog: noop, window: {},
+    Audio: class { constructor(url) { this.src = url; } pause() {} }
+  });
+}
+
+for (const first of [{ ...vocal("gone.wav"), exists: false }, { name: "vocals", path: "headless.wav" }]) {
+  test(`preview skips ${first.path} and renders only the first playable row per lane`, async () => {
+    const bundle = {
+      ok: true, stems: [first, vocal("canonical.wav"), vocal("duplicate.wav")],
+      extra_stems: [lead("lead.wav"), vocal("extra-duplicate.wav")]
+    };
+    const state = { chart: { stems: bundle }, stemPlayers: [] };
+    const calls = [];
+    const api = loadScript("src/renderer/actions.js", ["audioPreviewStemSources", "processAudioPreviewBundle"], {
+      state, StemManifest, window: { chordPilot: { async processAudio({ audioPath }) {
+        calls.push(audioPath);
+        return preview(audioPath);
+      } } }
+    });
+    state.audioPreview = await api.processAudioPreviewBundle("mix.wav", api.audioPreviewStemSources(), 2, 1);
+    assert.equal(mixer(state).createStemPlayers(bundle), true);
+    assert.deepEqual(plain(state.stemPlayers.map(p => p.audio.src)), ["preview-canonical.wav", "preview-lead.wav"]);
+    assert.deepEqual(calls, ["mix.wav", "canonical.wav", "lead.wav"]);
+  });
+}
+
+test("changed optional source drops that preview, changed primary source falls back to the mix", () => {
+  const base = vocal("combined.wav");
+  const state = { stemPlayers: [], audioPreview: { stems: { ok: true,
+    stems: [base, lead("old.wav")].map(transformed)
+  } } };
+  const player = mixer(state);
+  assert.equal(player.createStemPlayers({ ok: true, stems: [base], extra_stems: [lead("new.wav")] }), true);
+  assert.deepEqual(plain(state.stemPlayers.map(p => p.audio.src)), ["preview-combined.wav"]);
+  assert.equal(player.createStemPlayers({ ok: true, stems: [vocal("new-combined.wav")] }), false);
+});
+
+test("a later duplicate cannot reactivate a stale optional preview after reanalysis", () => {
+  const base = vocal("combined.wav"), oldLead = lead("old.wav");
+  const bundle = { ok: true, stems: [base], extra_stems: [lead("new.wav"), oldLead] };
+  const state = { stemPlayers: [], audioPreview: { stems: { ok: true,
+    stems: [base, oldLead].map(transformed)
+  } } };
+  const player = mixer(state);
+  player.createStemPlayers(bundle);
+  assert.deepEqual(plain(state.stemPlayers.map(p => p.audio.src)), ["preview-combined.wav"]);
+  state.audioPreview = null;
+  player.createStemPlayers(bundle);
+  assert.deepEqual(plain(state.stemPlayers.map(p => p.audio.src)), ["combined.wav", "new.wav"]);
+});
+
+test("lane metadata follows the playable take over a path-only duplicate", () => {
+  const rows = [
+    { name: "vocals_lead", path: "legacy.wav", model: "original" },
+    { ...lead("lead.wav"), model: "Karaoke 2 estimate" }
+  ];
+  const bundle = { ok: true, stems: [], extra_stems: rows };
+  assert.equal(StemManifest.withStemManifest(bundle).manifest.lanes[0].model, "Karaoke 2 estimate");
+});

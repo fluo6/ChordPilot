@@ -45,11 +45,7 @@ function renderTimeline() {
 
   const descriptions = typeof StemManifest === "undefined" ? [] : StemManifest.withStemManifest(state.chart.stems)?.manifest?.lanes || [];
   const laneMetadata = new Map(descriptions.map(lane => [lane.id, lane]));
-  const selected = new Map();
-  for (const stem of [...stems, ...extraStems]) {
-    if (stem?.name && (!selected.has(stem.name) || (!StemManifest.usable(selected.get(stem.name)) && StemManifest.usable(stem)))) selected.set(stem.name, stem);
-  }
-  selected.forEach((stem) => {
+  StemManifest.preferredRows([...stems, ...extraStems]).forEach((stem) => {
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
     const meta = laneMetadata.get(stem.name);

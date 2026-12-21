@@ -122,10 +122,7 @@ function hasCompletePreviewStems(stems, previewStems = previewStemByName()) {
   if (!state.audioPreview || !stems.length) {
     return true;
   }
-  return stems.every((row) => {
-    // A duplicate name uses the first playable source, just like createStemPlayers.
-    const stem = stems.find(candidate => candidate?.name === row?.name && candidate.url && StemManifest.usable(candidate))
-      || stems.find(candidate => candidate?.name === row?.name && StemManifest.usable(candidate)) || row;
+  return stems.every((stem) => {
     const preview = previewStems.get(stem.name);
     return preview?.url && (preview?.path || window.chordPilot?.isWebRuntime)
       && (!preview.source_path || preview.source_path === stem.path);
@@ -141,7 +138,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   state.stemMixMemory = { ...previousMix, previewOmittedSolo: false };
   const lanes = new Map((StemManifest.withStemManifest(stemsResult).manifest?.lanes || [])
     .map(lane => [lane.id, lane]));
-  const stems = Array.isArray(stemsResult.stems) ? stemsResult.stems : [];
+  const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
   if (!hasCompletePreviewStems(stems, previewStems)) {
     appendLog?.("stems: using transposed preview mix because matching preview stems are unavailable");
@@ -168,7 +165,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     };
     state.stemPlayers.push(player);
   });
-  const extraStems = Array.isArray(stemsResult.extra_stems) ? stemsResult.extra_stems : [];
+  const extraStems = StemManifest.preferredRows(stemsResult.extra_stems);
   extraStems.forEach((sourceStem) => {
     if (!sourceStem?.url || !StemManifest.usable(sourceStem) || seen.has(sourceStem.name)
         || !hasCompletePreviewStems([sourceStem], previewStems)) return;
@@ -331,6 +328,7 @@ function applyStemMix() {
 
   // Keep the source muted while stem mix is starting to prevent double playback / phasing.
   elements.audioPlayer.muted = true;
+  const starting = audiblePlayers.some(player => player.audio.paused);
   return Promise.all(audiblePlayers.map(async (player) => {
     syncStemTime(player, { isSeek: true });
     try {
@@ -345,6 +343,9 @@ function applyStemMix() {
     }
     const stemStarted = results.some(Boolean);
     elements.audioPlayer.muted = stemStarted;
+    // Starting from pause or soloing a new lane can stall its decoder without
+    // producing another seeked event on the master.
+    if (starting && stemStarted) settleStemSeek();
     if (!stemStarted && solo && state.soloStem === solo) {
       const failedSolo = audiblePlayers.find((player) => player.stem.name === solo && player.audio.error);
       if (failedSolo) {

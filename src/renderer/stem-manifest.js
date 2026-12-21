@@ -11,6 +11,19 @@ const StemManifest = (() => {
   const parts = new Set(["piano", "guitar", "other_residual"]);
   const usable = stem => stem && stem.exists !== false && stem.status !== "missing" && (stem.id || stem.path || stem.url);
 
+  // Resolve duplicates before matching a transformed file. A later take must
+  // never win just because it still has a cached preview.
+  const playbackRank = stem => !usable(stem) ? 0 : stem.url ? 2 : 1;
+  function preferredRows(stems) {
+    const selected = new Map();
+    for (const stem of rows(stems)) {
+      if (!stem?.name) continue;
+      const first = selected.get(stem.name);
+      if (!first || playbackRank(stem) > playbackRank(first)) selected.set(stem.name, stem);
+    }
+    return [...selected.values()];
+  }
+
   function combinedVocalLane(bundle) {
     return rows(bundle?.stems).find(stem => stem?.name === "vocals" && usable(stem));
   }
@@ -28,7 +41,7 @@ const StemManifest = (() => {
     for (const [stemRows, isExtra] of [[rows(bundle.stems), false], [rows(bundle.extra_stems), true]]) {
       for (const stem of stemRows) {
         const id = cleanId(stem?.name);
-        if (id && (!candidates.has(id) || (!usable(candidates.get(id).stem) && usable(stem)))) {
+        if (id && (!candidates.has(id) || playbackRank(stem) > playbackRank(candidates.get(id).stem))) {
           candidates.set(id, { isExtra, stem });
         }
       }
@@ -82,6 +95,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, combinedVocalLane, isolatedLeadLane };
+  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;
