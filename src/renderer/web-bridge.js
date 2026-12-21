@@ -94,6 +94,26 @@
     return requestJson(endpoint, { method: "POST", body });
   }
 
+  async function importSessionFile(file) {
+    // Desktop saves are pretty-printed and may exceed the disk-upload limit
+    // even though the complete compact JSON fits. Keep the server cap intact.
+    const limit = 32 * 1024 * 1024;
+    if (file?.size >= limit) {
+      if (file.size > 96 * 1024 * 1024) throw new Error("Session file is too large to import in the browser.");
+      let session;
+      try { session = JSON.parse(await file.text()); }
+      catch (_error) { throw new Error("Session data is invalid."); }
+      const root = session && typeof session === "object" && !Array.isArray(session) && session.session && typeof session.session === "object" && !Array.isArray(session.session) ? session.session : session;
+      if (!root || typeof root !== "object" || Array.isArray(root) || root.app !== "ChordPilot" || root.version !== 1) {
+        throw new Error("Session data is invalid.");
+      }
+      file = new Blob([JSON.stringify(session)], { type: "application/json" });
+      session = null;
+      if (file.size >= limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
+    }
+    return browserSession(await uploadFile("/api/sessions/import", "session", file));
+  }
+
   async function downloadFrom(url, filename) {
     const response = await fetch(url);
     if (!response.ok) {
@@ -147,12 +167,12 @@
     },
 
     async analyzeDrums(payload = {}) {
-      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true});
+      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds});
       return result.result;
     },
 
     async analyzeMelody(payload = {}) {
-      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
+      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
       return result;
     },
     async prepareStems(audioPath, options) {
@@ -261,7 +281,7 @@
       const initial = await loadState();
       const selected = await browserWindow.chordPilotSessionDialog?.choose({
         ...initial,
-        onImport: async (file) => browserSession(await uploadFile("/api/sessions/import", "session", file)),
+        onImport: importSessionFile,
         onDelete: async (id) => {
           await browserWindow.chordPilot.deleteSession(id);
           return loadState();

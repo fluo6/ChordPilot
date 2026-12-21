@@ -607,3 +607,47 @@ test("web preview keeps the structured missing-media error for the relink flow",
   const {bridge}=bridgeEnvironment({fetch:async()=>response({error:{code:"MEDIA_NOT_FOUND",message:"Media not found."}},{ok:false,status:404})});
   await assert.rejects(bridge.processAudio({audioPath:"old-id",semitones:2,tempoRate:1}),e=>e.code==="MEDIA_NOT_FOUND"&&e.message==="Media not found.");
 });
+
+test("transcription bridge forwards expected opaque take IDs, not source paths", async () => {
+  const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return response({result:{ok:true,events:[]}});}});
+  await runtime.bridge.analyzeDrums({audioPath:"song",expectedStemIds:{drums:"take-a"},sourcePaths:{drums:"private.wav"}});
+  await runtime.bridge.analyzeMelody({audioPath:"song",melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"},sourcePaths:{vocals:"private.wav"}});
+  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"song",force:false,expectedStemIds:{drums:"take-a"}});
+  assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:"song",force:false,melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"}});
+});
+
+test("large pretty native session imports by compacting whitespace without changing values", async () => {
+  const session={app:"ChordPilot",version:1,chart:{bars:[{start:0,chord:"C/E",lyrics:"音 楽",notes:"a  b"}]},ui:{currentTime:12.5}};
+  const file=new Blob([JSON.stringify(session)," ".repeat(33*1024*1024)],{type:"application/json"});
+  let uploaded;
+  const runtime=bridgeEnvironment({
+    window:{chordPilotSessionDialog:{choose:opts=>opts.onImport(file)}},
+    fetch:async(url,init)=>{
+      if(url==="/api/sessions/import"){
+        uploaded=init.body.entries[0][1];
+        if(uploaded.size>=32*1024*1024)return response({error:{code:"INVALID_SESSION_UPLOAD",message:"too large"}},{ok:false,status:413});
+        return response({id:"imported-id",session:JSON.parse(await uploaded.text())});
+      }
+      return response({sessions:[]});
+    }
+  });
+  const loaded=await runtime.bridge.openSession();
+  assert.deepEqual(plain(loaded.session),session);
+  assert.equal(uploaded.size,new Blob([JSON.stringify(session)]).size);
+  assert.ok(file.size>32*1024*1024);
+});
+
+test("oversized native import still enforces compact size and rejects malformed data", async () => {
+  const oversized = new Blob([JSON.stringify({app:"ChordPilot",version:1,chart:{notes:"x".repeat(32*1024*1024)}})]);
+  const malformed = new Blob(["{"," ".repeat(32*1024*1024)]);
+  const nonSession = new Blob([JSON.stringify({not:"ChordPilot"})," ".repeat(33*1024*1024)]);
+  let uploaded=0;
+  for (const [file,pattern] of [[oversized,/too large even without formatting/],[malformed,/invalid/],[nonSession,/invalid/],[{size:97*1024*1024,text:()=>{throw Error("must not read")}},/too large to import/]]) {
+    const runtime=bridgeEnvironment({
+      window:{chordPilotSessionDialog:{choose:opts=>opts.onImport(file)}},
+      fetch:async url=>{if(url==="/api/sessions/import")uploaded++;return response({sessions:[]});}
+    });
+    await assert.rejects(runtime.bridge.openSession(),pattern);
+  }
+  assert.equal(uploaded,0);
+});

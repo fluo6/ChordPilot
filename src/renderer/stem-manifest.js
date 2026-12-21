@@ -25,12 +25,12 @@ const StemManifest = (() => {
   }
 
   function combinedVocalLane(bundle) {
-    return rows(bundle?.stems).find(stem => stem?.name === "vocals" && usable(stem));
+    return preferredRows(bundle?.stems).find(stem => stem.name === "vocals" && usable(stem));
   }
 
   function isolatedLeadLane(bundle) {
     if (!bundle?.ok) return undefined;
-    return rows(bundle.extra_stems).find(stem => stem?.name === 'vocals_lead' && stem.status !== 'missing' && usable(stem));
+    return preferredRows(bundle.extra_stems).find(stem => stem.name === 'vocals_lead' && usable(stem));
   }
 
   function withStemManifest(bundle) {

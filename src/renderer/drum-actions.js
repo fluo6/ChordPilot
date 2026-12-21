@@ -1,5 +1,5 @@
 function hasDrumStem(chart = state.chart) {
-  return Boolean(chart?.stems?.ok && chart.stems.stems?.some(stem => stem.name === 'drums' && (stem.path || stem.id) && stem.status !== 'missing'));
+  return Boolean(chart?.stems?.ok && chart.stems.stems?.some(stem => stem.name === 'drums' && (stem.path || stem.id || stem.url) && stem.exists !== false && stem.status !== 'missing'));
 }
 
 async function runDrumJob(prepare = false, force = false) {
@@ -24,7 +24,12 @@ async function runDrumJob(prepare = false, force = false) {
       const names = [...stems.stems, ...(stems.extra_stems || [])].map(stem => stem.name);
       setStatus(`Stems ready · ${names.join(', ')}`);
     } else {
-      const result = await window.chordPilot.analyzeDrums({audioPath,force});
+      const request = {audioPath,force};
+      if (window.chordPilot.isWebRuntime) {
+        const take = StemManifest.preferredRows(chart.stems?.stems).find(stem => stem.name === 'drums' && StemManifest.usable(stem));
+        request.expectedStemIds = {drums:take?.id ?? null};
+      }
+      const result = await window.chordPilot.analyzeDrums(request);
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
       if (!current()) return;
       chart.drums = result;
