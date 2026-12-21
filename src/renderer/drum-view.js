@@ -168,15 +168,18 @@ function drumControls(container) {
   const ready=hasDrumStem(),busy=state.drumBusy || state.melodyBusy || state.isAnalyzing || state.study?.busy;
   const controls=drumText('div','','drum-controls');
   const button=drumText('button',state.drumBusy ? 'Working…' : ready ? 'Analyse Drums' : 'Prepare Stems');
-  button.type='button';button.disabled=Boolean(busy || !state.audio?.path || !hasChart());
+  const missingSource=!state.audio?.path || state.audio.exists===false;
+  button.type='button';button.disabled=Boolean(busy || missingSource || !hasChart());
+  if(missingSource)button.title='Relink the original recording to analyse drums.';
   button.addEventListener('click',()=>ready ? analyzeDrums() : prepareDrumStems());controls.append(button);
   if(ready && state.chart?.drums?.ok) {
-    const refresh=drumText('button','Reanalyse');refresh.type='button';refresh.disabled=Boolean(busy);
-    refresh.title='Run drum transcription again instead of using cached results';
+    const refresh=drumText('button','Reanalyse');refresh.type='button';refresh.disabled=button.disabled;
+    refresh.title=missingSource?button.title:'Run drum transcription again instead of using cached results';
     refresh.addEventListener('click',()=>analyzeDrums(true));controls.append(refresh);
   }
   container.append(controls);
-  if(!ready) container.append(drumText('p','Prepare the drum stem to analyse its hits.','study-muted'));
+  if(missingSource)container.append(drumText('p',button.title,'study-muted'));
+  else if(!ready) container.append(drumText('p','Prepare the drum stem to analyse its hits.','study-muted'));
   if(state.drumError?.chart===state.chart) container.append(drumText('p',state.drumError.message,'drum-error'));
 }
 

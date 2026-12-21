@@ -272,8 +272,9 @@
   #barDetailInspector .detail-chord-field { grid-template-rows:auto;gap:0;padding:0;height:auto; }
   #barDetailInspector .detail-chord-overview { grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:7px;min-height:216px;overflow:visible; }
   #barDetailInspector .detail-chord-notation { height:216px;min-width:0;width:100%;max-width:none; }
-  #barDetailInspector .detail-chord-reading .detail-chord-row { display:flex;flex-wrap:nowrap;justify-content:flex-start;gap:5px;min-height:52px; }
-  #barDetailInspector .detail-chord-reading .detail-chord-display { flex:1 1 auto;min-width:0;text-align:left;font-size:40px;line-height:1.2;min-height:48px; }
+  #barDetailInspector .detail-chord-reading { container-type:inline-size; }
+  #barDetailInspector .detail-chord-reading .detail-chord-row { display:flex;flex-wrap:wrap;justify-content:flex-start;gap:5px;min-height:38px; }
+  #barDetailInspector .detail-chord-reading .detail-chord-display { flex:1 0 max-content;min-width:0;max-width:100%;text-align:left;font-size:clamp(17px,20cqw,40px);line-height:1.2;min-height:0;overflow-x:auto;text-overflow:clip; }
   #barDetailInspector .detail-chord-reading #detailChordInput { flex:1 1 auto;min-width:0; }
   #barDetailInspector .detail-chord-confidence { flex:0 0 auto;min-width:0;padding:1px 4px;font-size:10px; }
   #barDetailInspector .detail-chord-edit { padding:3px;min-height:24px;flex:none; }

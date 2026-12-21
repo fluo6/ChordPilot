@@ -73,6 +73,7 @@ test('Grid and iReal keep seek targets while marking only the carry', () => {
   const {appendChordBeatTrack,context}=loadScript('src/renderer/bars.js',['appendChordBeatTrack'],{
     state:{chart:{bars}}, elements:{simplifyChordsInput:{checked:false}},
     document:{createElement:node}, chordBeatLayout, isShortChartCarry,
+    chordDisplayParts:loadScript('src/renderer/chord-display.js',['chordDisplayParts']).chordDisplayParts,
     barEndTime:index=>index===0?3.06:5.94, chordEventsForBar:index=>events[index],
     selectBar:(...args)=>seek.push(args)
   });
@@ -84,12 +85,14 @@ test('Grid and iReal keep seek targets while marking only the carry', () => {
     appendChordBeatTrack(track,1,ireal);
     const regions=track.children.filter(child=>child.className==='chord-beat-event');
     assert.equal(regions.length,4);
+    assert.equal(track.dataset.chordDensity,'compact');
     assert.equal(regions[0].children[0].textContent,'→');
     assert.match(regions[0].attributes['aria-label'],/C9.*previous bar/);
     assert.equal(regions[0].dataset.start,3.06);
     assert.equal(regions[0].dataset.end,3.065);
     const label=regions[2].children[0];
     assert.match(regions[2].attributes['aria-label'],/^Cm11 ·/);
+    assert.equal(label.attributes['aria-label'],'Cm11');
     assert.notEqual(label.textContent,'→');
     regions[2].listeners.click({stopPropagation(){}});
   }
@@ -108,4 +111,51 @@ test('one row packs close chords in chronological order without losing safe beat
   assert.deepEqual(plain(packChordLabelRow([{onset:18,width:26},{onset:180,width:30}],225)),[18,180]);
   assert.deepEqual(plain(packChordLabelRow([{onset:94,width:23}],100)),[77]);
   assert.equal(JSON.stringify(labels),snapshot);
+});
+
+test('appendIrealChord stays intact for staff overlays and appendChartChord keeps tonic accidentals leading', () => {
+  const el = tag => ({
+    tagName: String(tag).toUpperCase(), className: '', textContent: '', children: [], attributes: {},
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.children.push(item); return item; },
+    setAttribute(k, v) { this.attributes[k] = v; }
+  });
+  const doc = { createElement: el, createElementNS: (_ns, tag) => el(tag), createTextNode: text => ({ textContent: text }) };
+  const { appendIrealChord, appendChartChord } = loadScript('src/renderer/bars.js', ['appendIrealChord', 'appendChartChord'], {
+    document: doc,
+    chordDisplayParts: loadScript('src/renderer/chord-display.js', ['chordDisplayParts']).chordDisplayParts
+  });
+
+  const staffLabel = el('button');
+  appendIrealChord(staffLabel, 'Bbm7b5/Eb');
+  assert.deepEqual(staffLabel.children.map(c => [c.tagName, c.className, c.textContent]), [
+    ['SPAN', 'ireal-root', 'B♭'],
+    ['SPAN', 'ireal-quality', '-'],
+    ['SUP', '', '7♭5'],
+    ['SPAN', 'ireal-bass', '/E♭']
+  ]);
+
+  const letter = el('span');
+  appendChartChord(letter, 'F#dim7', true);
+  assert.equal(letter.children[0].className, 'chart-chord-root');
+  assert.equal(letter.children[0].textContent, 'F');
+  assert.equal(letter.children[1].className, 'chart-chord-stack');
+  assert.equal(letter.children[1].children[0].textContent, '♯');
+  assert.equal(letter.children[1].children[1].textContent, '°7');
+
+  const tonic = el('span');
+  appendChartChord(tonic, '♯4°7', true);
+  assert.equal(tonic.children[0].className, 'chord-upper chord-leading');
+  assert.equal(tonic.children[0].textContent, '♯');
+  assert.equal(tonic.children[1].className, 'chart-chord-root');
+  assert.equal(tonic.children[1].textContent, '4');
+  assert.equal(tonic.children[2].className, 'chart-chord-stack');
+  assert.deepEqual(tonic.children[2].children.map(c => c.textContent), ['°7']);
+
+  const tonicSlash = el('span');
+  appendChartChord(tonicSlash, '♭7ø7/♭3', true);
+  assert.equal(tonicSlash.children[0].textContent, '♭');
+  assert.equal(tonicSlash.children[1].textContent, '7');
+  assert.equal(tonicSlash.children[3].className, 'chart-chord-bass');
+  assert.equal(tonicSlash.children[3].children[1].textContent, '♭3');
 });

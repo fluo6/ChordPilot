@@ -119,6 +119,8 @@ function resumeChartFollow() {
 }
 
 function refreshChartFollow() {
+  // Print changes the layout width. Keep its prepared score parts intact until afterprint.
+  if (typeof chartWorkspace !== 'undefined' && chartWorkspace.printing) return;
   if(['drums','bass','melody','numbered'].includes(state.chartRenderer) && elements.chartPreview?.clientWidth>0) renderChartPreview();
   else if(['ireal','grid','spreadsheet'].includes(state.chartRenderer) && elements.chartPreview?.clientWidth>0) finishChartLayout();
   chartFollowSystem=null;
@@ -163,7 +165,7 @@ function registerChartPlayback() {
     elements.chartPreview._chartResizeObserver.observe(elements.chartPreview);
     document.fonts.ready.then(refreshChartFollow);
   }
-  updateChartPlayback(Number(elements.audioPlayer?.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1), state.activeIndex);
+  updateChartPlayback(state.unlinkedSourceTime ?? Number(elements.audioPlayer?.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1), state.activeIndex);
 }
 
 function updateChartPlayback(time, index) {
@@ -244,11 +246,15 @@ async function prepareChartPrint() {
   // Preserve glyph scale on unusually dense scores by widening the page.
   const preview = elements.chartPreview;
   if(Number.isFinite(alphaWidth))preview.style.setProperty('--chart-paper-width',`${alphaWidth}px`);
+  // ChordPro is a text chart. Wrap the long lines at measure boundaries for
+  // ordinary A4 paper instead of enlarging the printing surface indefinitely.
+  if(state.chartRenderer==='chordpro')preview.style.setProperty('--chart-paper-width','700px');
   const width = Math.max(700, parseFloat(preview.style.getPropertyValue('--chart-paper-width')) || 700);
   let style = document.getElementById('chartPageSize');
   if (!style) { style = document.createElement('style'); style.id = 'chartPageSize'; document.head.append(style); }
   const required=Math.ceil(width*25.4/96+24);
   const paper=required<=210 ? [210,297] : required<=297 ? [297,210] : required<=420 ? [420,297] : [required,297];
-  style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: 12mm; }`;
+  const margins=Number.isFinite(alphaWidth)||state.chartRenderer==='ireal'?'10mm 12mm':'12mm';
+  style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; }`;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }

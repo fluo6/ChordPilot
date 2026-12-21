@@ -6,9 +6,9 @@ function normalizeChordDisplayPreferences(value = {}) {
 function chordDisplayParts(symbol) {
   const text = String(symbol || 'N.C.').trim();
   // Only a final note name (or displayed degree) is a bass; 6/9 belongs to the quality.
-  const slash = /\/([A-G][#b]?|[♭♯]?[1-7])$/.exec(text);
+  const slash = /\/([A-G][#b♭♯]?|[♭♯]?[1-7])$/.exec(text);
   const main = slash ? text.slice(0, slash.index) : text;
-  const match = /^([A-G][#b]?|[♭♯]?[1-7])(.*)$/.exec(main);
+  const match = /^([A-G][#b♭♯]?|[♭♯]?[1-7])(.*)$/.exec(main);
   return match ? {root:match[1], quality:match[2], bass:slash?.[1] || ''} : {root:text, quality:'', bass:''};
 }
 

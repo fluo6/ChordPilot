@@ -154,7 +154,7 @@
     const bassChart=kind==='bass'?{...chart,duration:ends.at(-1)}:null;
     const detectedNotesByBar=kind==='bass'?bassChartNotes(bassChart,4):null;
     const strings=kind==='bass'?bassTuning.recommendedStringCount(detectedNotesByBar.flat()):bassTuning.normalizeStringCount(state.bassStrings);
-    if(kind==='bass')state.bassStrings=strings;
+    // The full score uses inferred tuning; keep the manual detail-inspector preference.
     const bass=kind==='bass'?(strings===4?detectedNotesByBar:bassChartNotes(bassChart,strings)):null;
     const melodySettings=kind==='melody'?melodyNotationSettings(state.melodyNotation):null;
     const voiceReview=chart.melody?.voice_review?.melody_fingerprint===chart.melody?.fingerprint?chart.melody?.voice_review:null;

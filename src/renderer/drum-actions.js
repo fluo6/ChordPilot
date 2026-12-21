@@ -3,19 +3,19 @@ function hasDrumStem(chart = state.chart) {
 }
 
 async function runDrumJob(prepare = false, force = false) {
-  if (state.drumBusy || state.melodyBusy || state.isAnalyzing || state.study?.busy || !state.audio?.path || !hasChart()) return;
+  if (state.drumBusy || state.melodyBusy || state.isAnalyzing || state.study?.busy || !state.audio?.path || state.audio.exists===false || !hasChart()) return;
   const chart = state.chart, audioPath = state.audio.path;
   const current = () => state.chart === chart && state.audio?.path === audioPath;
   const label = prepare ? 'Preparing stems' : 'Analysing drums';
   state.drumBusy = true; state.drumError = null;
   setAnalysisActive(true, `${label}…`);updateButtons();
-  renderBars();addJob(label, 'running');appendLog(`drums: ${label.toLowerCase()}`);
+  renderBars();const job=addJob(label, 'running');appendLog(`drums: ${label.toLowerCase()}`);
   try {
     if (prepare) {
       const opts = typeof collectAnalysisOptions === 'function' ? collectAnalysisOptions() : undefined;
       const stems = await window.chordPilot.prepareStems(audioPath, opts);
       if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
-      if (!current()) return;
+      if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
       chart.stems = stems;
       // A newly prepared stem may differ from the one used by an older result.
       if (chart.drums) chart.drums = {...chart.drums, stale:true};
@@ -31,13 +31,13 @@ async function runDrumJob(prepare = false, force = false) {
       }
       const result = await window.chordPilot.analyzeDrums(request);
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
-      if (!current()) return;
+      if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
       chart.drums = result;
       setStatus(`Drum sheet ready: ${result.events.length} estimated hits${result.cached ? ' · cached' : ''}`);
     }
-    addJob(`${label} complete`, 'done');
+    finishJob(job, `${label} complete`);
   } catch (error) {
-    appendLog(`drums: ${error.message}`);addJob(`${label} failed: ${error.message}`, 'error');
+    appendLog(`drums: ${error.message}`);finishJob(job, `${label} failed: ${error.message}`, 'error');
     if (current()) {
       state.drumError = {chart,message:error.message};
       setStatus(error.message);showErrorDialog(prepare ? 'Stem Separation' : 'Drum Analysis',error.message);

@@ -694,13 +694,13 @@ test("apply audio preview keeps transposed stem controls available", async () =>
 
 test("copying lyrics preserves manual edits and maps matching bars", () => {
   const { copyExistingLyricsToBars } = loadScript("src/renderer/actions.js", ["copyExistingLyricsToBars"], {});
-  const target = [{ number: 1 }, { number: 2, lyrics: "new" }, { number: 3 }];
-  const source = [{ number: 1, lyrics: "old one", lyrics_source: "manual", lyric_confidence: 0.9 }, { number: 2, lyrics: "old two" }];
-  copyExistingLyricsToBars(target, source);
+  const target = [{ number: 1, start: 0 }, { number: 2, start: 2, lyrics: "new" }, { number: 3, start: 4 }];
+  const source = [{ number: 1, start: 0, lyrics: "old one", lyrics_source: "manual", lyric_confidence: 0.9 }, { number: 2, start: 2, lyrics: "old two" }];
+  copyExistingLyricsToBars({bars:target,duration:6}, {bars:source,duration:4});
   assert.deepEqual(plain(target), [
-    { number: 1, lyrics: "old one", lyrics_source: "manual", lyric_confidence: 0.9 },
-    { number: 2, lyrics: "old two", lyrics_source: "" },
-    { number: 3 }
+    { number: 1, start: 0, lyrics: "old one", lyrics_source: "manual", lyric_confidence: 0.9 },
+    { number: 2, start: 2, lyrics: "old two", lyrics_source: "" },
+    { number: 3, start: 4 }
   ]);
 });
 

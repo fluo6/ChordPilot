@@ -173,3 +173,105 @@ test("starting a solo from pause catches up a late decoder without a new master 
   api.clearStems();
   assert.equal(tick, null);
 });
+
+test("solo auditions a muted primary lane without losing its mix mute on exit or reopen", async () => {
+  const session = fixture([stem("piano")]);
+  const {api,state,elements} = renderer();
+  api.createStemPlayers(session);
+  const bass = get(state,"bass");
+  bass.muted = true;
+  state.useStemMixPlayback = true;
+  state.soloStem = "bass";
+  elements.audioPlayer.paused = false;
+  assert.equal(await api.applyStemMix(), true, "solo must audition muted bass");
+  assert.equal(bass.audio.muted, false);
+  assert.ok(state.stemPlayers.filter(p=>p!==bass).every(p=>p.audio.muted && p.audio.paused));
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.equal(bass.muted,true,"solo must not overwrite the mix mute");
+  const saved=plain(api.stemMixerSettings(session));
+  const reopened=renderer();
+  reopened.api.restoreStemMixer(saved,session);
+  reopened.api.createStemPlayers(session);
+  reopened.elements.audioPlayer.paused=false;
+  assert.equal(await reopened.api.applyStemMix(),true);
+  assert.equal(get(reopened.state,"bass").audio.muted,false);
+  reopened.state.soloStem=null;
+  await reopened.api.applyStemMix();
+  assert.equal(get(reopened.state,"bass").audio.muted,true,"the old mix mute must return");
+  assert.equal(get(reopened.state,"drums").audio.muted,false);
+  api.clearStems();
+  reopened.api.clearStems();
+});
+
+test("changing another lane's mute during playback does not hard seek the already audible solo", async () => {
+  const {api,state,elements} = renderer();
+  api.createStemPlayers(fixture());
+  state.soloStem="bass";
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  const audio = get(state,"bass").audio;
+  // A healthy playing decoder naturally trails the master slightly.
+  elements.audioPlayer.currentTime=8.08;
+  audio.currentTime=8.04;
+  get(state,"drums").muted=true;
+  await api.applyStemMix();
+  assert.equal(audio.currentTime,8.04,"a routine mixer toggle must not seek the playing bass");
+  assert.ok(audio.playbackRate>1,"small clock drift should be corrected gradually");
+  assert.equal(elements.audioPlayer.muted,true);
+  api.clearStems();
+});
+
+test("failed playback of the remaining unmuted lane never leaks the full mix", async () => {
+  const {api,state,elements}=renderer();
+  api.createStemPlayers(fixture());
+  for(const p of state.stemPlayers) p.muted=p.stem.name!=="bass";
+  const bass=get(state,"bass");
+  bass.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(elements.audioPlayer.muted,true,"full mix would audibly restore three explicitly muted instruments");
+  assert.ok(state.stemPlayers.filter(p=>p!==bass).every(p=>p.audio.muted && p.audio.paused));
+  api.clearStems();
+});
+
+test("an unreadable solo restores the previously allowed mix without reviving muted primary lanes", async () => {
+  const {api,state,elements}=renderer();
+  api.createStemPlayers(fixture([stem("piano")]));
+  get(state,"vocals").muted=true;get(state,"other").muted=true;
+  const piano=get(state,"piano");
+  piano.audio.error={code:4};
+  piano.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+  state.soloStem="piano";
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(state.soloStem,null);
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.equal(get(state,"bass").audio.paused,false);
+  assert.equal(get(state,"drums").audio.paused,false);
+  assert.equal(get(state,"vocals").audio.muted,true);
+  assert.equal(get(state,"other").audio.muted,true);
+  api.clearStems();
+});
+
+test("a transient rejected solo retains selection without playing an unsoloed source", async () => {
+  const {api,state,elements}=renderer();
+  api.createStemPlayers(fixture());
+  state.soloStem="bass";
+  get(state,"bass").audio.play=()=>Promise.reject(new Error("temporarily unavailable"));
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(state.soloStem,"bass");
+  assert.equal(elements.audioPlayer.muted,true);
+  api.clearStems();
+});
+
+test("fallback never discards an explicit per-lane gain setting", async () => {
+  const {api,state,elements}=renderer();
+  api.createStemPlayers(fixture());
+  get(state,"vocals").volume=.15;
+  for(const p of state.stemPlayers) p.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(elements.audioPlayer.muted,true,"the full recording cannot respect reduced vocal gain");
+  api.clearStems();
+});

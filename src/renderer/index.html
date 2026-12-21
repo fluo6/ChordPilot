@@ -1006,7 +1006,7 @@ fresh power(f, t) = max(0, current power(f, t)
               </label>
             </div>
           </div>
-          <div id="timelineViewport" class="timeline-viewport collapsible-content">
+          <div id="timelineViewport" class="timeline-viewport collapsible-content" tabindex="-1">
             <div id="playhead" class="playhead"></div>
             <div id="chordLane" class="timeline-lane chord-lane"></div>
             <div id="lyricLane" class="timeline-lane lyric-lane"></div>
@@ -1278,6 +1278,25 @@ fresh power(f, t) = max(0, current power(f, t)
         <button type="button" id="cancelVocalGeneration" hidden>Cancel vocal generation</button>
       </div>
     </div>
+    <dialog id="webAudioExportDialog" class="web-session-dialog" aria-labelledby="webAudioExportHeading" style="max-width:360px">
+      <form method="dialog" class="web-session-dialog-content">
+        <h2 id="webAudioExportHeading">Export audio</h2>
+        <p id="webAudioExportName"></p>
+        <label>Format
+          <select id="webAudioExportFormat" aria-label="Audio format">
+            <option value="wav">WAV — uncompressed</option>
+            <option value="mp3">MP3 — compressed</option>
+            <option value="flac">FLAC — lossless</option>
+            <option value="m4a">M4A — compressed</option>
+          </select>
+        </label>
+        <footer>
+          <button value="cancel">Cancel</button>
+          <button value="export" class="primary">Export</button>
+        </footer>
+      </form>
+    </dialog>
+
     <dialog id="webSessionDialog" class="web-session-dialog" aria-labelledby="webSessionDialogTitle">
       <form method="dialog" class="web-session-dialog-content">
         <header>

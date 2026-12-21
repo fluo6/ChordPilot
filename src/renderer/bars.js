@@ -166,7 +166,7 @@ function stabilizedChordFrame(display) {
 }
 
 function updateActiveBarFromPlayback() {
-  const originalTime = Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+  const originalTime = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const nextIndex = findPlaybackBarIndex(originalTime);
   const events = chordEventsForBar(nextIndex, { readOnly: true });
   const terminalEnd = hasChart() && nextIndex === state.chart.bars.length - 1 ? playbackBarEndTime(nextIndex) : undefined;
@@ -521,11 +521,12 @@ function renderLyricsReferencePanel() {
       text.textContent = String(line.text || "").trim();
       button.append(time, text);
       button.addEventListener("click", () => {
-        elements.audioPlayer.currentTime = Math.max(0, start);
         const index = findActiveBarIndex(start);
-        if (index >= 0) {
-          selectBar(index, true);
-        }
+        if (index >= 0) selectBar(index, false);
+        if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = Math.max(0, start);
+        else elements.audioPlayer.currentTime = Math.max(0, start / (Number(state.audioPreview?.tempoRate) || 1));
+        syncStemTimes({ isSeek: true });
+        updateActiveBarFromPlayback();
         updatePlayhead();
       });
       list.appendChild(button);
@@ -588,10 +589,10 @@ function irealChordParts(symbol) {
     return { root: "N.C.", quality: "", extension: "", bass: "" };
   }
 
-  const slashIndex = /\/(?:[A-G][#b]?|[♭♯]?[1-7])$/.exec(clean)?.index ?? -1;
+  const slashIndex = /\/(?:[A-G][#b♭♯]?|[♭♯]?[1-7])$/.exec(clean)?.index ?? -1;
   const main = slashIndex >= 0 ? clean.slice(0, slashIndex) : clean;
   const bass = slashIndex >= 0 ? clean.slice(slashIndex + 1) : "";
-  const rootMatch = main.match(/^([A-G][#b]?|[♭♯]?[1-7])(.*)$/);
+  const rootMatch = main.match(/^([A-G][#b♭♯]?|[♭♯]?[1-7])(.*)$/);
   if (!rootMatch) {
     return { root: clean, quality: "", extension: "", bass: "" };
   }
@@ -617,6 +618,8 @@ function irealChordParts(symbol) {
   return { root, quality, extension: rest, bass };
 }
 
+// Retained for AlphaTab staff overlays (alphatab-renderer.js), which measure
+// .ireal-root/.ireal-quality/sup/.ireal-bass children directly.
 function appendIrealChord(parent, symbol) {
   const parts = irealChordParts(symbol);
   const root = document.createElement("span");
@@ -645,9 +648,62 @@ function appendIrealChord(parent, symbol) {
   }
 }
 
+// Port of the concert chart's root / two-row stack / lowered slash-bass
+// component. Timing, editable chords and plain-text exports stay separate.
+function appendChartChord(parent, symbol, ireal) {
+  const parts = ireal ? irealChordParts(symbol) : chordDisplayParts(symbol);
+  const span = (name, text, tag = 'span') => {
+    const node = document.createElement(tag);
+    node.className = name;
+    if (text) node.textContent = text;
+    return node;
+  };
+  const marks = text => text.replaceAll('#', '♯').replaceAll('b', '♭');
+  const letterAccidental = /^([A-G])([#b♯♭])$/.exec(parts.root);
+  const degreeAccidental = /^([♯♭])([1-7])$/.exec(parts.root);
+  if (degreeAccidental) parent.append(span('chord-upper chord-leading', marks(degreeAccidental[1]), 'sup'));
+  parent.append(span('chart-chord-root', letterAccidental ? letterAccidental[1] : degreeAccidental ? degreeAccidental[2] : parts.root));
+  const upper = letterAccidental ? marks(letterAccidental[2]) : '';
+  const quality = ireal
+    ? (parts.quality === 'o' ? '°' : parts.quality === '-' ? 'm' : parts.quality) + parts.extension.replaceAll('^', 'Δ').replaceAll('h', 'ø')
+    : parts.quality;
+  if (upper || quality) {
+    const stack = span('chart-chord-stack');
+    if (upper) stack.append(span('chord-upper', upper, 'sup'));
+    if (quality) {
+      const lower = span('chord-lower', '', 'sub');
+      const normalized = quality.trim().replace(/#(?=\d)/g, '♯').replace(/b(?=\d)/g, '♭');
+      if (/^ø\d/.test(normalized)) {
+        lower.append(span('chart-chord-half-diminished', 'ø'), span('chart-chord-extension', normalized.slice(1)));
+      } else lower.textContent = normalized;
+      stack.append(lower);
+    }
+    parent.append(stack);
+  }
+  if (parts.bass) {
+    const bass = span('chart-chord-bass');
+    const ns = 'http://www.w3.org/2000/svg';
+    const glyph = document.createElementNS(ns, 'svg');
+    glyph.setAttribute('class', 'chord-slash');
+    glyph.setAttribute('viewBox', '0 0 8 13');
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.setAttribute('focusable', 'false');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M0.95 12.05 7.05 0.95');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.14');
+    path.setAttribute('stroke-linecap', 'round');
+    glyph.append(path);
+    bass.append(glyph, document.createTextNode(marks(parts.bass)));
+    parent.append(bass);
+  }
+}
+
 function appendChordBeatTrack(parent, index, ireal = false) {
   const model = chordBeatLayout(state.chart.bars[index], barEndTime(index), state.chart, chordEventsForBar(index));
   parent.className = 'chord-beat-track';
+  parent.dataset.chordDensity = model.events.length > 3 ? 'compact' : model.events.length > 1 ? 'balanced' : 'open';
   parent.setAttribute('aria-label', `${model.beats} beats; chord positions and lengths`);
   model.labels.forEach((label, i) => {
     const tick = document.createElement('span');
@@ -668,19 +724,32 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     const text = `${chord}${carry ? ' (same harmony as the previous bar)' : ''} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
     region.title = text; region.setAttribute('aria-label', text);
     const symbol = document.createElement('span');
-    symbol.className = `chord-beat-symbol${ireal ? ' ireal-chord' : ''}`;
+    symbol.className = 'chord-beat-symbol chart-chord-symbol';
+    symbol.setAttribute('role', 'img');
+    symbol.setAttribute('aria-label', chord);
     if (carry) symbol.textContent = '→';
-    else if (ireal) appendIrealChord(symbol, chord);
-    else symbol.textContent = chord;
+    else appendChartChord(symbol, chord, ireal);
     region.append(symbol);
     region.addEventListener('click', event => {event.stopPropagation(); selectBar(index, true, eventIndex);});
     parent.append(region);
   });
 }
 
+function chordChartHeader() {
+  const header = document.createElement("div");
+  header.className = "ireal-header";
+  const title = document.createElement("strong");
+  title.textContent = typeof chartDisplayTitle==='function'?chartDisplayTitle(state.chart,state.audio || {}):state.chart?.title || "Untitled";
+  const metadata = document.createElement("span");
+  metadata.textContent = `${chartKeyText(state.chart) || "?"} · ${state.chart?.tempo || "?"} BPM`;
+  header.append(title, metadata);
+  return header;
+}
+
 function renderMeasureGridPreview(container) {
   const grid = document.createElement("div");
   grid.className = "measure-grid-chart";
+  grid.appendChild(chordChartHeader());
   let lastSection='';
   chartRows().forEach((row) => {
     if(row[0].section && row[0].sectionId!==lastSection) {
@@ -719,14 +788,7 @@ function renderMeasureGridPreview(container) {
 function renderIrealPreview(container) {
   const chart = document.createElement("div");
   chart.className = "ireal-chart";
-  const header = document.createElement("div");
-  header.className = "ireal-header";
-  const title = document.createElement("strong");
-  title.textContent = typeof chartDisplayTitle==='function'?chartDisplayTitle(state.chart,state.audio || {}):state.chart?.title || "Untitled";
-  const metadata = document.createElement("span");
-  metadata.textContent = `${chartKeyText(state.chart) || "?"} · ${state.chart?.tempo || "?"} BPM`;
-  header.append(title, metadata);
-  chart.appendChild(header);
+  chart.appendChild(chordChartHeader());
 
   let lastSection='';
   chartRows().forEach((row) => {
@@ -923,7 +985,7 @@ function updateDetailPane() {
   const followsPlayback = state.selectedIndex === state.activeIndex
     && state.selectedChordEventIndex === state.activeChordEventIndex;
   const detailTime = followsPlayback
-    ? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
+    ? (state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1))
     : Number(event?.start ?? bar.start);
   const spectrumFrame = detailSpectrumFrame(display, detailTime);
   if (typeof renderDetailBass === "function") renderDetailBass(bar, barEndTime(state.selectedIndex), detailTime);
@@ -1485,18 +1547,40 @@ function selectBar(index, seek, eventIndex = 0) {
   state.selectedChordEventIndex = Number.isInteger(eventIndex) && eventIndex >= 0 && eventIndex < events.length ? eventIndex : 0;
   const event = events[state.selectedChordEventIndex];
   if (seek && Number.isFinite(event?.start ?? state.chart.bars[index].start)) {
-    elements.audioPlayer.currentTime = Math.max(0, Number(event?.start ?? state.chart.bars[index].start) / (Number(state.audioPreview?.tempoRate) || 1));
+    const sourceTime = Math.max(0, Number(event?.start ?? state.chart.bars[index].start));
+    if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = sourceTime;
+    else elements.audioPlayer.currentTime = sourceTime / (Number(state.audioPreview?.tempoRate) || 1);
     syncStemTimes({ isSeek: true });
+    if (state.unlinkedSourceTime != null) {
+      updateActiveBarFromPlayback();
+      updatePlayhead();
+    }
   }
   updateRowState({ scroll: true });
 }
 
 function updateBarStart(index,value) {
-  const bar=state.chart?.bars?.[index],start=Number(value);
-  if(!bar || !Number.isFinite(start) || start<0 || start>=state.chart.duration || state.chart.bars.some(item=>item!==bar && item.start===start))return false;
-  if(typeof SongStructure!=='undefined')SongStructure.ensure(state.chart);
-  const selected=state.chart.bars[state.selectedIndex],active=state.chart.bars[state.activeIndex];
-  bar.start=start;state.chart.bars.sort((left,right)=>Number(left.start)-Number(right.start));renumberBars();
+  const chart=state.chart, bar=chart?.bars?.[index], start=Number(value);
+  if(!bar || (typeof value==="string" && !value.trim()) || !Number.isFinite(start) || start<0 || start>=chart.duration || chart.bars.some(item=>item!==bar && item.start===start))return false;
+  if (bar.start===start) return true;
+  const newIndex=chart.bars.filter(item=>item!==bar && item.start<start).length;
+  const low=Math.max(0,Math.min(index,newIndex)-1), high=Math.max(index,newIndex);
+  // Include both old/new predecessors and every interval crossed by the move.
+  // All helpers live in actions.js in the app; the fallback supports minimal
+  // embedded chart readers that only load bars.js.
+  const firstStart=newIndex===0 ? start : index===0 ? chart.bars[1].start : chart.bars[0].start;
+  const evidence=typeof captureMeasureEvidence==="function"
+    ? chart.bars.slice(low,high+1).map((item,i)=>captureMeasureEvidence(item,chart.bars[low+i+1]?.start ?? chart.duration,firstStart)) : [];
+  if(evidence.some(snapshot=>!snapshot))return false;
+  if(typeof SongStructure!=='undefined')SongStructure.ensure(chart);
+  const selected=chart.bars[state.selectedIndex],active=chart.bars[state.activeIndex];
+  bar.start=start;chart.bars.sort((left,right)=>Number(left.start)-Number(right.start));
+  if(evidence.length)for(let i=low;i<=high;i++){
+    const owner=chart.bars[i],end=chart.bars[i+1]?.start ?? chart.duration;
+    restoreChordMeasureEvidence(owner,end,evidence);
+    restoreMeasureEvidence(owner,end,evidence);
+  }
+  renumberBars();
   if(selected)state.selectedIndex=state.chart.bars.indexOf(selected);
   if(active)state.activeIndex=state.chart.bars.indexOf(active);
   if(typeof SongStructure!=='undefined')SongStructure.project(state.chart,true);

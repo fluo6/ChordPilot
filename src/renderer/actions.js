@@ -15,7 +15,7 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   updateProjectIdentity();
   elements.audioPlayer.src = audio.url;
   applyPlaybackRate();
-  elements.analyzeBtn.disabled = false;
+  elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
   renderMeta();
   renderSourceInfo();
   renderBars();
@@ -26,16 +26,37 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   setStatus(statusText);
 }
 
-async function chooseAudio() {
-  const finishLoading = beginLoading("Choosing audio...");
+function sourceNeedsRelink() {
+  return hasChart() && (!state.audio?.url || !state.audio?.path || state.audio.exists === false);
+}
+
+async function chooseAudio({ newProject = false } = {}) {
+  const chart = state.chart, oldAudio = state.audio, oldSession = state.sessionPath;
+  const current = () => state.chart === chart && state.audio === oldAudio && state.sessionPath === oldSession;
+  const relink = !newProject && sourceNeedsRelink();
+  const finishLoading = beginLoading(relink ? "Choose the original recording..." : "Choosing audio...");
   try {
-    const audio = await window.chordPilot.chooseAudio();
-    if (!audio) {
+    if (relink) {
+      const linked = await relinkAudioSourceForPreview(current);
+      if (!linked || state.chart !== chart || state.audio !== linked || state.sessionPath !== oldSession) return;
+      renderMeta();
+      renderBars();
+      renderStems(state.chart.stems);
+      if (typeof renderStudy === "function") renderStudy();
+      renderHome();
+      setStatus("Original recording relinked; saved chart and studies retained.");
       return;
     }
+    const audio = await window.chordPilot.chooseAudio();
+    if (!audio || !current()) return;
 
     elements.loadingText.textContent = "Loading audio...";
     startProjectWithAudio(audio);
+  } catch (error) {
+    if (current()) {
+      setStatus(error.message);
+      showErrorDialog("Open Audio Error", error.message);
+    }
   } finally {
     finishLoading();
   }
@@ -81,7 +102,7 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   const audio = await window.chordPilot.chooseAudio();
   if (!stillCurrent()) return false;
   if (!audio) {
-    setStatus("Audio preview needs the original source file.");
+    setStatus("Original recording not linked.");
     return false;
   }
   const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
@@ -92,7 +113,7 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   state.audioPreview = null;
   elements.audioPlayer.src = audio.url;
   elements.audioPlayer.currentTime = sourceTime;
-  elements.analyzeBtn.disabled = false;
+  elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
   updateProjectIdentity("Source audio linked.");
   renderSourceInfo();
   return linkedAudio;
@@ -136,6 +157,13 @@ async function applyAudioPreview(options = {}) {
     if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
     const result = await processAudioPreviewBundle(audio.path, audioPreviewStemSources(chart), semitones, tempoRate);
     if (!current()) return;
+    const missingLane = typeof missingRestrictedPreviewStem === "function" ? missingRestrictedPreviewStem(chart.stems, result) : null;
+    if (missingLane) {
+      const message = `Preview not applied: no matching ${missingLane} stem. Your previous audio and mix are unchanged.`;
+      setStatus(message);
+      appendLog(`preview: ${message}`);
+      return;
+    }
     const previousPreviewTempo = Number(state.audioPreview?.tempoRate) || 1;
     const sourceTime = (elements.audioPlayer.currentTime || 0) * previousPreviewTempo;
     const resumePlayback = !elements.audioPlayer.paused;
@@ -338,7 +366,7 @@ async function lookupSourceMetadata() {
 }
 
 async function analyzeAudio(settings = {}) {
-  if (!state.audio || state.drumBusy || state.melodyBusy) {
+  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy) {
     return;
   }
 
@@ -349,6 +377,7 @@ async function analyzeAudio(settings = {}) {
 
   const mode = elements.analysisModeInput.value;
   const previousChart = state.chart, sourceAudio = state.audio;
+  let committedChart;
 
   setStatus("Analyzing...");
   clearLog();
@@ -362,11 +391,16 @@ async function analyzeAudio(settings = {}) {
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
     const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
-    if (state.audio !== sourceAudio || state.chart !== previousChart) return;
+    if (state.audio !== sourceAudio || state.chart !== previousChart) {
+      finishJob(job, `Analysis finished for the previous session: ${sourceAudio.name}`);
+      return;
+    }
+    if (previousChart?.title) result.title = previousChart.title;
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,sourceAudio.path);SongStructure.preserve(result,previousChart);}
     state.chart = result;
+    committedChart = result;
     ensureChartKeyState(state.chart);
     ensureChartTempoState(state.chart);
     state.selectedIndex = state.chart.bars.length ? 0 : -1;
@@ -400,8 +434,10 @@ async function analyzeAudio(settings = {}) {
   } catch (error) {
     appendLog(`error: ${error.message}`);
     finishJob(job, `Analysis failed: ${error.message}`, "error");
-    setStatus(error.message);
-    showErrorDialog("Analysis Error", error.message);
+    if (state.audio === sourceAudio && (state.chart === previousChart || state.chart === committedChart)) {
+      setStatus(error.message);
+      showErrorDialog("Analysis Error", error.message);
+    }
   } finally {
     setAnalysisActive(false);
   }
@@ -438,7 +474,8 @@ function applyAnalyzedChart(chart, options = {}) {
   updateButtons();
 }
 
-async function runAnalysisWithOptions(options, loadingText, jobText) {
+async function runAnalysisWithOptions(options, loadingText, jobText, validateResult) {
+  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing) return null;
   const mode = elements.analysisModeInput.value;
   const sourceAudio = state.audio, sourceChart = state.chart;
   openEditorPanel("log");
@@ -451,32 +488,74 @@ async function runAnalysisWithOptions(options, loadingText, jobText) {
       finishJob(job, `${jobText} finished for the previous session`);
       return null;
     }
+    if (validateResult) validateResult(result);
     finishJob(job, `${jobText} ready`);
     return result;
   } catch (error) {
     appendLog(`error: ${error.message}`);
     finishJob(job, `${jobText} failed: ${error.message}`, "error");
-    setStatus(error.message);
-    showErrorDialog(`${jobText} Error`, error.message);
+    if (state.audio === sourceAudio && state.chart === sourceChart) {
+      setStatus(error.message);
+      showErrorDialog(`${jobText} Error`, error.message);
+    }
     return null;
   } finally {
     setAnalysisActive(false);
   }
 }
 
-function copyExistingLyricsToBars(targetBars, sourceBars) {
-  if (!Array.isArray(targetBars) || !Array.isArray(sourceBars)) {
+function copyExistingLyricsToBars(result, previous) {
+  const from = previous?.bars || [], to = result?.bars;
+  if (!from.some(bar => bar.lyrics || bar.lyrics_source === "manual")) return;
+  const fail = () => { throw Error("The new bar grid cannot safely place every saved lyric cue. The original chart was retained."); };
+  if (!Array.isArray(to) || !to.length) fail();
+  const copy = (target, bar) => {
+    target.lyrics = bar.lyrics || "";
+    target.lyrics_source = bar.lyrics_source || "";
+    target.lyric_confidence = bar.lyric_confidence;
+  };
+  if (from.length === to.length && previous.duration === result.duration && from.every((b,i) => b.start === to[i].start)) {
+    from.forEach((bar,i) => copy(to[i], bar));
     return;
   }
-  targetBars.forEach((bar, index) => {
-    const source = sourceBars[index];
-    if (!source) {
-      return;
+  // Manual and untimed legacy text belongs to a bar, not a measured onset.
+  // Only move it to the same source-clock bar start; never snap to a neighbour.
+  const ordered = bars => bars.every((b,i) => Number.isFinite(b.start) && (!i || b.start > bars[i-1].start));
+  if (!ordered(from) || !ordered(to)) fail();
+  const owner = (bars, duration, time) => {
+    if (!Number.isFinite(duration) || time < bars[0].start || time >= duration) return -1;
+    return bars.findLastIndex(b => b.start <= time);
+  };
+  const groups = new Map(), occupied = new Set(), timed = new Map();
+  for (const line of previous.lyrics?.lines || []) {
+    if (!Number.isFinite(line.start) || !Number.isFinite(line.end) || line.end < line.start || !line.text?.trim()) continue;
+    const time = (line.start + line.end)/2, i = owner(from, previous.duration, time);
+    if (!groups.has(i)) groups.set(i, []);
+    groups.get(i).push({ time, text:line.text.trim(), confidence:line.confidence });
+  }
+  from.forEach((bar,i) => {
+    if (!bar.lyrics && bar.lyrics_source !== "manual") return;
+    const lines = groups.get(i);
+    // Only use timed lines that account for the actual saved text. An owner
+    // override (including an explicitly cleared cue) must never be resurrected.
+    if (bar.lyrics_source === "auto" && lines?.map(l=>l.text).join(" / ") === bar.lyrics) {
+      for (const line of lines) {
+        const dest = owner(to, result.duration, line.time);
+        if (dest < 0 || occupied.has(dest)) fail();
+        if (!timed.has(dest)) timed.set(dest, []);
+        timed.get(dest).push(line);
+      }
+    } else {
+      const dest = to.findIndex(b=>b.start === bar.start);
+      if (dest < 0 || timed.has(dest) || occupied.has(dest)) fail();
+      occupied.add(dest); copy(to[dest], bar);
     }
-    bar.lyrics = source.lyrics || "";
-    bar.lyrics_source = source.lyrics_source || "";
-    bar.lyric_confidence = source.lyric_confidence;
   });
+  for (const [i,lines] of timed) {
+    to[i].lyrics = lines.map(l=>l.text).join(" / ");
+    to[i].lyrics_source = "auto";
+    to[i].lyric_confidence = lines.at(-1).confidence;
+  }
 }
 
 function applyLyricsReferenceToCurrentChart(lyricsResult) {
@@ -511,9 +590,9 @@ function applyLyricsReferenceToCurrentChart(lyricsResult) {
 }
 
 async function reanalyzeSection(section) {
-  if (state.drumBusy || state.melodyBusy) return;
-  if (!state.audio?.path) {
-    setStatus("Open a session with audio before reanalysis");
+  if (state.isAnalyzing || state.drumBusy || state.melodyBusy) return;
+  if (!state.audio?.path || state.audio.exists === false) {
+    setStatus("Open or relink the source audio before reanalysis");
     return;
   }
   if (section === "all") {
@@ -528,7 +607,9 @@ async function reanalyzeSection(section) {
   if (section === "lyrics") {
     options.lyrics_enabled = true;
     options.use_cache = false;
-    const result = await runAnalysisWithOptions(options, "Reanalysing lyrics...", "Reanalysing lyrics");
+    const result = await runAnalysisWithOptions(options, "Reanalysing lyrics...", "Reanalysing lyrics", result => {
+      if (!result?.lyrics?.ok) throw Error(`Lyrics unavailable: ${result?.lyrics?.error || "no transcription backend"}. Previous lyrics were retained.`);
+    });
     if (!result) {
       return;
     }
@@ -537,21 +618,23 @@ async function reanalyzeSection(section) {
     renderTimeline();
     renderChartPreview();
     updateRowState();
-    if (result.lyrics?.ok) {
-      setStatus(`Lyrics refreshed: ${result.lyrics.lines.length} lines`);
-    } else {
-      const message = result.lyrics?.error || "no transcription backend";
-      setStatus(`Lyrics unavailable: ${message}`);
-      appendLog(`lyrics: ${message}`);
-      showErrorDialog("Lyrics Unavailable", message, "ChordPilot kept the existing chart; only the lyric refresh failed.");
-    }
+    setStatus(`Lyrics refreshed: ${result.lyrics.lines.length} lines`);
     return;
   }
 
   if (section === "chords") {
     options.lyrics_enabled = false;
-    const previousChart = state.chart ? JSON.parse(JSON.stringify(state.chart)) : null;
-    const result = await runAnalysisWithOptions(options, "Reanalysing chords...", "Reanalysing chords");
+    const previousChart = state.chart;
+    // The title can safely be carried into any result. Other in-flight edits
+    // may have a different measure grid, so never overwrite or guess ownership.
+    const chartContent = () => JSON.stringify({ ...previousChart, title: undefined });
+    const submittedContent = chartContent();
+    const result = await runAnalysisWithOptions(options, "Reanalysing chords...", "Reanalysing chords", candidate => {
+      if (chartContent() !== submittedContent) {
+        throw Error("The chart changed during chord analysis. Your edits were retained; run again to refresh.");
+      }
+      copyExistingLyricsToBars(candidate, previousChart);
+    });
     if (!result) {
       return;
     }
@@ -559,11 +642,149 @@ async function reanalyzeSection(section) {
     result.lyrics = previousChart?.lyrics;
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
-    copyExistingLyricsToBars(result.bars, previousChart?.bars || []);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,state.audio?.path);SongStructure.preserve(result,previousChart,true);}
     applyAnalyzedChart(result, { resetSelection: false });
     setStatus(`Chords refreshed: ${result.bars.length} bars`);
   }
+}
+
+// Bar editing changes measure ownership, not the recording's note times.
+// Snapshot valid corrections before changing the bounds so a split/merge cannot
+// duplicate detector evidence or silently discard a reviewed performance.
+function captureMeasureEvidence(bar, end, retainFrom = -Infinity) {
+  const chart = state.chart, tracks = {};
+  for (const kind of ["bass", "drums", "melody"]) {
+    const entry = bar.transcription_review?.[kind];
+    const edited = Array.isArray(entry?.events);
+    if (edited && entry.basis !== transcriptionBasis(chart, bar, end, kind)) {
+      if (typeof setStatus === "function") setStatus("Review or reset stale transcription edits before changing this bar.");
+      return null;
+    }
+    const events = edited ? entry.events : typeof transcriptionRawEvents === "function"
+      ? transcriptionRawEvents(chart, bar, end, kind) : [];
+    tracks[kind] = { entry: edited ? cloneBar(entry) : null, events: cloneBar(events) };
+  }
+  // Repartition the original detector stream independently of manual chord
+  // choices. Older saves can carry backups from a previous bar layout.
+  const chordReview = bar.transcription_review?.chords;
+  let detected = null;
+  if (Array.isArray(chordReview?.detected)) {
+    const bounds = chordReview.capture_bounds || [chordReview.detected[0]?.start, chordReview.detected.at(-1)?.end];
+    if (bounds[0] !== bar.start || bounds[1] !== end) {
+      setStatus("Original chord review belongs to different bar bounds. Reconcile it before restructuring.");
+      return null;
+    }
+    const source = { chord_events: cloneBar(chordReview.detected) };
+    const delta = (Number(chart.key_offset) || 0) - (Number(chordReview.capture_offset) || 0);
+    if (delta) transposeBarChordFields(source, delta);
+    detected = source.chord_events;
+  }
+  if (retainFrom > bar.start) {
+    const before = event => (event.time ?? event.start) < retainFrom;
+    // A correction can be intentional silence: check its source events too.
+    const cutsReview = Object.entries(tracks).some(([kind, track]) => track.entry &&
+      (track.events.some(before) || transcriptionRawEvents(chart, bar, end, kind).some(before)));
+    if (cutsReview || detected?.some(before) || (bar.bass_events || []).some(before)) {
+      setStatus("This change would discard pickup notes or reviewed events before the first bar. Keep a pickup bar.");
+      return null;
+    }
+  }
+  return { start: bar.start, end,
+    bass: Array.isArray(bar.bass_events) ? cloneBar(bar.bass_events) : null, tracks,
+    hasChords: Array.isArray(bar.chord_events),
+    detected,
+    chords: typeof barChordEvents === "function" ? barChordEvents(bar, end) : []
+  };
+}
+
+function measureEventsInRange(events, start, end, kind) {
+  if (kind === "drums") return events.filter(hit => hit && hit.time >= start && hit.time < end)
+    .map(hit => ({ ...hit })).sort((a,b) => a.time-b.time);
+  return events.flatMap(note => {
+    if (!note || !Number.isFinite(note.start) || !Number.isFinite(note.end)) return [];
+    const left = Math.max(start, note.start), right = Math.min(end, note.end);
+    if (!(right > left)) return [];
+    const piece = { ...note, start: left, end: right };
+    if (left !== note.start || right !== note.end) {
+      piece.attack_start = note.attack_start ?? note.start;
+      if (kind === "melody") {
+        piece.continuesFromPrevious = Boolean(note.continuesFromPrevious || left > note.start);
+        piece.continuesToNext = Boolean(note.continuesToNext || right < note.end);
+      }
+    }
+    return [piece];
+  }).sort((a,b) => a.start-b.start);
+}
+
+function restoreMeasureEvidence(bar, end, snapshots) {
+  const overlapping = snapshots.filter(snapshot => snapshot.start < end && snapshot.end > bar.start);
+  if (overlapping.some(snapshot => snapshot.bass !== null)) {
+    bar.bass_events = measureEventsInRange(snapshots.flatMap(snapshot => snapshot.bass || []), bar.start, end, "bass");
+  } else if (snapshots.some(snapshot => snapshot.bass !== null)) {
+    delete bar.bass_events;
+  }
+  if (overlapping.some(snapshot => snapshot.detected)) {
+    const originals = overlapping.flatMap(snapshot => snapshot.detected || snapshot.chords);
+    const detected = measureChordEventsInRange(originals, bar.start, end);
+    const review = bar.transcription_review ||= {};
+    review.chords = { ...review.chords, detected, capture_bounds: [bar.start, end],
+      capture_offset: Number(state.chart.key_offset) || 0,
+      basis: transcriptionBasis(state.chart, bar, end, "chords"), verified: null };
+  } else if (bar.transcription_review?.chords?.detected) {
+    delete bar.transcription_review.chords;
+  }
+  for (const kind of ["bass", "drums", "melody"]) {
+    const tracks = snapshots.map(snapshot => snapshot.tracks[kind]);
+    const edited = overlapping.map(snapshot => snapshot.tracks[kind]).filter(track => track.entry);
+    if (!edited.length) {
+      if (Array.isArray(bar.transcription_review?.[kind]?.events)) delete bar.transcription_review[kind];
+      continue;
+    }
+    const entry = { ...edited[0].entry,
+      events: measureEventsInRange(tracks.flatMap(track => track.events), bar.start, end, kind),
+      basis: transcriptionBasis(state.chart, bar, end, kind), verified: null };
+    const references = [...new Set(edited.map(track => track.entry.reference).filter(Boolean))];
+    if (references.length) entry.reference = references.join(" / ");
+    (bar.transcription_review ||= {})[kind] = entry;
+  }
+}
+
+// Moving a barline keeps the recorded chord intervals at their original
+// source times. Clip only at the new ownership boundaries, flagging any
+// clipped evidence rather than silently falling back to a bar-wide chord.
+function restoreChordMeasureEvidence(bar, end, snapshots) {
+  if (!snapshots.some(snapshot => snapshot.hasChords)) return;
+  bar.chord_events = measureChordEventsInRange(snapshots.flatMap(snapshot => snapshot.chords), bar.start, end);
+  syncBarChordSummary(bar);
+}
+
+function measureChordEventsInRange(events, start, end) {
+  const pieces = events.flatMap(event => {
+      const left = Math.max(start, event.start), right = Math.min(end, event.end);
+      if (!(right > left)) return [];
+      const copy = cloneBar(event);
+      if (left !== copy.start || right !== copy.end) copy.evidence_stale = true;
+      copy.start = left; copy.end = right;
+      return [copy];
+    }).sort((a,b) => a.start-b.start);
+  const result = [];
+  let cursor = start;
+  for (const piece of pieces) {
+    if (piece.end <= cursor) continue;
+    if (piece.start > cursor) {
+      // Millisecond endpoint rounding belongs to the previous event; a real
+      // uncharted gap has no reliable chord and must be labeled N.C.
+      if (result.length && piece.start - cursor <= .001) result.at(-1).end = piece.start;
+      else result.push({ start: cursor, end: piece.start, chord: "N.C.", evidence_stale: true });
+    }
+    if (piece.start < cursor) { piece.start = cursor; piece.evidence_stale = true; }
+    result.push(piece); cursor = piece.end;
+  }
+  if (cursor < end) {
+    if (result.length && end - cursor <= .001) result.at(-1).end = end;
+    else result.push({ start: cursor, end, chord: "N.C.", evidence_stale: true });
+  }
+  return result;
 }
 
 function addBar() {
@@ -580,6 +801,8 @@ function addBar() {
     notes: ""
   };
   const end = selected ? barEndTime(state.selectedIndex) || (selected.start + secondsPerBar()) : 0;
+  const evidence = selected ? captureMeasureEvidence(selected, end) : null;
+  if (selected && !evidence) return;
   const middle = selected ? (Number(selected.start) + end) / 2 : 0;
   if (selected) {
     if (Array.isArray(selected.chord_events)) {
@@ -589,6 +812,10 @@ function addBar() {
     bar.start = middle;
   } else bar.start = 0;
   state.chart.bars.splice(state.selectedIndex + 1 || state.chart.bars.length, 0, bar);
+  if (selected) {
+    restoreMeasureEvidence(selected, middle, [evidence]);
+    restoreMeasureEvidence(bar, end, [evidence]);
+  }
   state.selectedIndex = Math.max(0, state.selectedIndex + 1);
   state.activeIndex = state.selectedIndex;
   if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
@@ -604,6 +831,8 @@ function duplicateBar() {
   }
   const next = cloneBar(selected);
   const end = barEndTime(state.selectedIndex) || (selected.start + secondsPerBar());
+  const evidence = captureMeasureEvidence(selected, end);
+  if (!evidence) return;
   const middle = (Number(selected.start) + end) / 2;
   if (Array.isArray(selected.chord_events)) {
     selected.chord_events = splitEventsAtBoundary(selected.chord_events, middle)[0];
@@ -611,6 +840,8 @@ function duplicateBar() {
   }
   next.start = middle;
   state.chart.bars.splice(state.selectedIndex + 1, 0, next);
+  restoreMeasureEvidence(selected, middle, [evidence]);
+  restoreMeasureEvidence(next, end, [evidence]);
   state.selectedIndex += 1;
   state.activeIndex = state.selectedIndex;
   if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
@@ -625,7 +856,10 @@ function splitBar() {
     return;
   }
   const secondHalf = cloneBar(selected);
-  const splitTime = (Number(selected.start) + barEndTime(state.selectedIndex)) / 2;
+  const end = barEndTime(state.selectedIndex);
+  const evidence = captureMeasureEvidence(selected, end);
+  if (!evidence) return;
+  const splitTime = (Number(selected.start) + end) / 2;
   if (Array.isArray(selected.chord_events)) {
     const [leftEvents, rightEvents] = splitEventsAtBoundary(selected.chord_events, splitTime);
     selected.chord_events = leftEvents;
@@ -636,9 +870,11 @@ function splitBar() {
   selected.chord = `${selected.chord} /`;
   secondHalf.chord = `/ ${secondHalf.chord}`;
   secondHalf.lyrics = "";
-  secondHalf.start = selected.start + secondsPerBar() / 2;
+  secondHalf.start = splitTime;
   }
   state.chart.bars.splice(state.selectedIndex + 1, 0, secondHalf);
+  restoreMeasureEvidence(selected, splitTime, [evidence]);
+  restoreMeasureEvidence(secondHalf, end, [evidence]);
   if (Array.isArray(selected.chord_events)) {
     syncBarChordSummary(selected);
     syncBarChordSummary(secondHalf);
@@ -654,6 +890,9 @@ function mergeBar() {
   }
   const current = state.chart.bars[state.selectedIndex];
   const next = state.chart.bars[state.selectedIndex + 1];
+  const end = barEndTime(state.selectedIndex + 1);
+  const evidence = [captureMeasureEvidence(current, next.start), captureMeasureEvidence(next, end)];
+  if (evidence.some(snapshot => !snapshot)) return;
   if (Array.isArray(current.chord_events) || Array.isArray(next.chord_events)) {
     current.chord_events = [...barChordEvents(current, Number(next.start)), ...barChordEvents(next, barEndTime(state.selectedIndex + 1))];
     syncBarChordSummary(current);
@@ -663,6 +902,7 @@ function mergeBar() {
   current.repeat_start = Boolean(current.repeat_start || next.repeat_start);
   current.repeat_end = Number(next.repeat_end) || Number(current.repeat_end) || 0;
   state.chart.bars.splice(state.selectedIndex + 1, 1);
+  restoreMeasureEvidence(current, end, evidence);
   if (Array.isArray(current.chord_events)) syncBarChordSummary(current);
   state.activeIndex = state.selectedIndex;
   renumberBars();
@@ -700,6 +940,10 @@ function deleteBar() {
   const deletedIndex = state.selectedIndex;
   const previous = state.chart.bars[deletedIndex - 1];
   const next = state.chart.bars[deletedIndex + 1];
+  const removed = state.chart.bars[deletedIndex];
+  const end = barEndTime(deletedIndex);
+  const evidence = previous ? [captureMeasureEvidence(previous, removed.start), captureMeasureEvidence(removed, end)] : [];
+  if (evidence.some(snapshot => !snapshot) || (!previous && !captureMeasureEvidence(removed, end, end))) return;
   state.chart.bars.splice(deletedIndex, 1);
   if (previous && Array.isArray(previous.chord_events) && previous.chord_events.length) {
     const nextBoundary = next ? Number(next.start) : Number(state.chart.duration);
@@ -710,6 +954,7 @@ function deleteBar() {
       syncBarChordSummary(previous);
     }
   }
+  if (previous) restoreMeasureEvidence(previous, end, evidence);
   state.selectedIndex = Math.min(state.selectedIndex, state.chart.bars.length - 1);
   state.activeIndex = state.selectedIndex;
   renumberBars();
@@ -830,12 +1075,30 @@ async function exportChart(format) {
   }
 }
 
+function chooseWebAudioExportFormat(label) {
+  const dialog = document.getElementById("webAudioExportDialog");
+  const format = document.getElementById("webAudioExportFormat");
+  if (!dialog || !format || dialog.open) return Promise.resolve(null);
+  document.getElementById("webAudioExportName").textContent = label || "Audio track";
+  format.value = "wav";
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "export" ? format.value : null), { once: true });
+    dialog.showModal();
+  });
+}
+
 async function exportAudioTrack(source) {
   if (!source?.path) {
     setStatus("No audio track available to export");
     return;
   }
 
+  if (window.chordPilot.isWebRuntime) {
+    const format = await chooseWebAudioExportFormat(source.label);
+    if (!format) { setStatus("Audio export cancelled"); return; }
+    source = { ...source, format };
+  }
   const finishLoading = beginLoading(`Exporting ${source.label || "audio"}...`);
   setStatus(`Exporting ${source.label || "audio"}...`);
   try {
@@ -980,7 +1243,7 @@ function restoreSessionPayload(session) {
   state.unlinkedSourceTime = sourceReady ? null : currentTime;
   if (sourceReady) {
     elements.audioPlayer.src = state.audio.url;
-    elements.analyzeBtn.disabled = false;
+    elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
     updateProjectIdentity();
   } else {
     elements.audioPlayer.removeAttribute("src");

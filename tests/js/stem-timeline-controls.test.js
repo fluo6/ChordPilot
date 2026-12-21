@@ -8,7 +8,7 @@ test("actual timeline controls expose solo-only audition without a no-op Mute", 
     tag, children: [], handlers: {}, style: {setProperty(){}}, classList: {toggle(){}},
     setAttribute(key,value){ this[key]=value; },
     append(...nodes){ this.children.push(...nodes); }, appendChild(node){ this.append(node); },
-    addEventListener(type, handler){ this.handlers[type]=handler; }, click(){ this.handlers.click?.(); }
+    addEventListener(type, handler){ this.handlers[type]=handler; }, click(detail=0){ this.handlers.click?.({detail}); }, blur(){ this.blurred=true; }
   });
   const players = [["other","base"],["piano","component"],["horn","solo"]].map(([id,mode]) => ({
     stem:{name:id,path:id + ".wav"},lane:{id,mode,...(mode==="component"?{parent:"other"}:{})},muted:mode==="component"
@@ -32,4 +32,11 @@ test("actual timeline controls expose solo-only audition without a no-op Mute", 
   players[1].soloBtn.click(); assert.deepEqual(heard(),["piano"],"audition overrides component's initial mute");
   players[1].soloBtn.click(); players[1].muteBtn.click(); assert.deepEqual(heard(),["piano"],"no parent + child double sum");
   players[1].muteBtn.click(); players[0].muteBtn.click(); assert.deepEqual(heard(),[]);
+
+  players[0].soloBtn.click(1);
+  assert.equal(players[0].soloBtn.blurred,true,"pointer Solo must not keep Space captured by the button");
+  players[0].muteBtn.click(1);
+  assert.equal(players[0].muteBtn.blurred,true,"pointer Mute must not keep Space captured by the button");
+  players[1].soloBtn.click(0);
+  assert.equal(players[1].soloBtn.blurred,undefined,"keyboard activation preserves focus");
 });

@@ -199,7 +199,7 @@ function renderPrototypeTimeline() {
   const sectionRow=prototypeElement('div','timeline-lane prototype-section-lane'),sectionBody=prototypeElement('div','lane-body');sectionRow.append(prototypeElement('div','lane-label'),sectionBody);
   prototypeSections().forEach((section,index)=>{
     const start=section.start ?? state.chart.bars[section.index].start,end=section.stop ?? barEndTime(section.end-1);
-    const band=prototypeButton(section.name,()=>{selectBar(section.index,false);elements.audioPlayer.currentTime=start/(Number(state.audioPreview?.tempoRate)||1);syncStemTimes({isSeek:true});});band.style.left=`${percentAt(start)}%`;band.style.width=`${Math.max(.1,percentAt(end)-percentAt(start))}%`;band.dataset.colour=String(section.group ? [...section.group].reduce((n,c)=>n+c.charCodeAt(0),0)%4 : index%4);band.title=`${section.name} · ${formatSeconds(start)}–${formatSeconds(end)} s`;sectionBody.append(band);
+    const band=prototypeButton(section.name,()=>{selectBar(section.index,false);if(state.unlinkedSourceTime!=null){state.unlinkedSourceTime=start;updateActiveBarFromPlayback();updatePlayhead();}else {elements.audioPlayer.currentTime=start/(Number(state.audioPreview?.tempoRate)||1);syncStemTimes({isSeek:true});}});band.style.left=`${percentAt(start)}%`;band.style.width=`${Math.max(.1,percentAt(end)-percentAt(start))}%`;band.dataset.colour=String(section.group ? [...section.group].reduce((n,c)=>n+c.charCodeAt(0),0)%4 : index%4);band.title=`${section.name} · ${formatSeconds(start)}–${formatSeconds(end)} s`;sectionBody.append(band);
   });host.append(sectionRow);
 }
 function preparePrototypeStudyResult() {
@@ -269,7 +269,7 @@ function renderPrototypeStudyTimeline() {
   });
   prototypeSections().forEach((section,index)=>{const label=prototypeElement('span','',section.name);position(label,section.start ?? state.chart.bars[section.index].start,section.stop ?? barEndTime(section.end-1));label.dataset.colour=String(section.group ? [...section.group].reduce((n,c)=>n+c.charCodeAt(0),0)%4 : index%4);sections.append(label);});
   for(const time of state.chart.beat_times||[]){const tick=prototypeElement('span');position(tick,time);tick.classList.toggle('downbeat',state.chart.bars.some(bar=>Math.abs(bar.start-time)<.02));beats.append(tick);}
-  strip.append(ruler,sections,chords,beats);syncPrototypeStudyTimelineScroll();syncPrototypeStudyCursor(elements.audioPlayer.currentTime*(Number(state.audioPreview?.tempoRate)||1));
+  strip.append(ruler,sections,chords,beats);syncPrototypeStudyTimelineScroll();syncPrototypeStudyCursor(state.unlinkedSourceTime??elements.audioPlayer.currentTime*(Number(state.audioPreview?.tempoRate)||1));
 }
 function syncPrototypeStudyTimelineScroll() {
   const strip=document.getElementById('prototypeStudyChords');if(strip)strip.style.transform=`translateX(${-document.getElementById('studyWaveViewport').scrollLeft}px)`;
@@ -351,9 +351,18 @@ function arrangePrototypeSource() {
   const disclosure=prototypeElement('details','prototype-source-details');disclosure.append(prototypeElement('summary','','File details'));
   card.replaceWith(disclosure);disclosure.append(card);
   const info=elements.sourceInfoPanel,summary=prototypeElement('div','prototype-source-summary');
-  const words=prototypeElement('div');words.append(prototypeElement('strong','',state.audio?.exists===false?'Source file unavailable':'Audio imported'),prototypeElement('small','prototype-muted',state.audio?.exists===false?'Choose Audio to reconnect the recording.':'Ready for analysis and playback.'));
-  const replace=prototypeButton('Replace Audio…',()=>elements.chooseBtn.click());replace.prepend(prototypeIcon('folder'));
+  const words=prototypeElement('div');words.append(prototypeElement('strong','',state.audio?.exists===false?'Source file unavailable':'Audio imported'),prototypeElement('small','prototype-muted',state.audio?.exists===false?'Use Relink Audio to reconnect the original recording.':'Ready for analysis and playback.'));
+  const replace=prototypeButton(state.audio?.exists===false?'Relink Audio…':'Replace Audio…',()=>elements.chooseBtn.click());replace.prepend(prototypeIcon('folder'));
   summary.append(prototypeIcon('wave'),words,replace);info.append(summary);refreshPrototypeControlIcons();
+}
+function syncChartLyricsExpanded(lyrics, button) {
+  button.setAttribute('aria-expanded', String(!lyrics.hidden && lyrics.open));
+}
+function toggleChartLyricsDisclosure(lyrics, button) {
+  const open = lyrics.hidden || !lyrics.open;
+  lyrics.hidden = !open;
+  lyrics.open = open;
+  syncChartLyricsExpanded(lyrics, button);
 }
 (function initializePrototypeWorkspace(){
   const byId=id=>document.getElementById(id),body=panel=>panel.lastElementChild;
@@ -430,7 +439,7 @@ function arrangePrototypeSource() {
   for(const [format,icon] of [['ireal','loop'],['bass','bass'],['drums','drum'],['melody','mic']])prependPrototypeIcon(document.querySelector(`[data-chart-format="${format}"]`),icon);
   for(const [mode,icon] of [['read','play'],['review','review'],['edit','pencil']])prependPrototypeIcon(document.querySelector(`[data-chart-mode="${mode}"]`),icon);
   const lyrics=document.querySelector('.chart-lyrics-disclosure');lyrics.hidden=true;
-  const lyricsToggle=prototypeButton('Lyrics',()=>{lyrics.hidden=!lyrics.hidden;lyrics.open=!lyrics.hidden;lyricsToggle.setAttribute('aria-expanded',String(!lyrics.hidden));});lyricsToggle.setAttribute('aria-expanded','false');document.querySelector('.chart-format-toolbar').append(lyricsToggle);
+  const lyricsToggle=prototypeButton('Lyrics',()=>toggleChartLyricsDisclosure(lyrics,lyricsToggle));syncChartLyricsExpanded(lyrics,lyricsToggle);lyrics.addEventListener('toggle',()=>syncChartLyricsExpanded(lyrics,lyricsToggle));document.querySelector('.chart-format-toolbar').append(lyricsToggle);
 
   const study=elements.studyPanel,studyMain=study.querySelector('.study-workspace'),library=study.querySelector('.study-library');
   const side=prototypeElement('aside','prototype-study-sidebar prototype-stack prototype-scroll'),loop=prototypePanel('Loop Details'),candidates=prototypePanel('Chord Candidates'),notes=prototypePanel('Study Notes');
@@ -439,7 +448,7 @@ function arrangePrototypeSource() {
   byId('studyWaveViewport').addEventListener('scroll',syncPrototypeStudyTimelineScroll,{passive:true});
   const studySizeObserver=new ResizeObserver(()=>{if(state.currentView==='song'&&state.editorPanel==='study')renderStudyWaveform();});studySizeObserver.observe(byId('studyWaveViewport'));
   const cursor=prototypeElement('div','prototype-study-cursor');cursor.id='prototypeStudyCursor';byId('studyWaveBody').append(cursor);
-  elements.audioPlayer.addEventListener('timeupdate',()=>syncPrototypeStudyCursor(elements.audioPlayer.currentTime*(Number(state.audioPreview?.tempoRate)||1)));
+  elements.audioPlayer.addEventListener('timeupdate',()=>syncPrototypeStudyCursor(state.unlinkedSourceTime??elements.audioPlayer.currentTime*(Number(state.audioPreview?.tempoRate)||1)));
   const subtitle=prototypeElement('span','prototype-muted','Loop, slow down and analyse a passage. Compare chord ideas and take notes.');studyMain.querySelector('.study-heading h2').after(subtitle);
   const focus=prototypeButton('Focus selection',()=>{const draft=state.study.draft;if(Number.isFinite(draft.start)&&Number.isFinite(draft.end))zoomStudyWaveform(Math.max(1,Math.min(16,studyDuration()/Math.max(8,(draft.end-draft.start)*4))));});focus.title='Zoom to the selected passage with surrounding context';studyMain.querySelector('.study-toolbar').append(focus);
   const evidence=prototypeElement('div','prototype-study-evidence');evidence.id='prototypeStudyEvidence';byId('studyWaveViewport').after(evidence);
@@ -468,6 +477,7 @@ function arrangePrototypeSource() {
   basic.append(prototypeButton('Choose Audio to get started',()=>elements.chooseBtn.click(),'prototype-start-guide'));
   const keys=shortcutsCard.querySelector('dl');keys.replaceChildren();
   for(const [key,description] of [['Space','Play / pause (selection in Study)'],['← / →','Seek backward / forward 5 seconds'],['Shift + ← / →','Select previous / next bar'],[', / .','Select previous / next bar'],['+ / −','Transpose; zoom if no chart'],['0','Reset timeline zoom'],['N','Restore the detected key'],['A','Add a bar'],['D','Duplicate selected bar'],['S','Split selected bar'],['Delete','Delete selected bar'],['Esc','Dismiss / cancel selection']]){const term=document.createElement('dt'),kbd=document.createElement('kbd');kbd.textContent=key;term.append(kbd);keys.append(term,prototypeElement('dd','',description));}
+  shortcutsCard.append(prototypeElement('p','prototype-muted','Bar editing shortcuts work in Timeline and editable chart views; not in Performance, Help, Home, Passage Lab or Log. Ctrl, Alt and Command combinations are reserved for the system.'));
   shortcutsCard.append(prototypeElement('p','prototype-muted','Tempo Setup uses its own tap and range shortcuts; see the technical reference below.'));
   prependPrototypeIcon(basic.querySelector('h2'),'book');prependPrototypeIcon(shortcutsCard.querySelector('h2'),'keyboard');
   const tips=prototypePanel('Notation Tips'),example=prototypeElement('div','prototype-notation-example');example.id='prototypeNotationExample';const callouts=prototypeElement('div','prototype-notation-callouts');for(const label of ['Section label ↙','Bar numbers ↓','Chord symbol ↓'])callouts.append(prototypeElement('span','',label));body(tips).append(callouts,example);

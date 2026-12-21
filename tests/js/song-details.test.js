@@ -212,3 +212,15 @@ test('real saved session musical data survives Song/Bar switches without rewriti
   }
   assert.equal(fs.readFileSync(process.env.CHORDPILOT_QA_SESSION,'utf8'),original);
 });
+
+test('Charts Edit reuses the bound bar/export toolbar instead of hiding it in collapsed Song Details',()=>{
+ const e=environment(),tools=e.context.document.querySelector('.editor-toolbar'),home=tools.parentElement;
+ const preview=e.node('chartPreview');e.editor.append(preview);e.elements.chartPreview=preview;
+ e.state.editorPanel='table';e.compactWorkspace.mode='edit';e.context.syncSongDetailsVisibility();
+ assert.equal(tools.parentElement,e.editor);
+ e.compactWorkspace.mode='review';e.context.syncSongDetailsVisibility();
+ assert.equal(tools.parentElement,home);
+ e.compactWorkspace.mode='edit';e.context.syncSongDetailsVisibility();
+ e.state.editorPanel='analysis';e.context.syncSongDetailsVisibility();
+ assert.equal(tools.parentElement,home);
+});

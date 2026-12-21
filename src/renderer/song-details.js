@@ -1,8 +1,22 @@
 // One inspector, using the original bound Song controls and existing session data.
 const songDetailsWorkspace = {ready:false, open:false, returnFocus:null};
 
+function syncChartEditToolbar() {
+  if (!songDetailsWorkspace.ready || !songDetailsWorkspace.toolbarHome) return;
+  const tools = songDetailsWorkspace.toolbar;
+  const preview = elements.chartPreview;
+  const chartEdit = state.currentView === 'song' && state.editorPanel === 'table'
+    && compactWorkspace.mode === 'edit' && preview?.parentElement;
+  if (chartEdit) {
+    if (tools.parentElement !== preview.parentElement) preview.before(tools);
+  } else if (tools.parentElement !== songDetailsWorkspace.toolbarHome) {
+    songDetailsWorkspace.toolbarHome.append(tools);
+  }
+}
+
 function syncSongDetailsVisibility() {
   if (!songDetailsWorkspace.ready) return;
+  syncChartEditToolbar();
   const editor=elements.editorView, panel=document.getElementById('songDetailsInspector');
   if (state.currentView!=='song') songDetailsWorkspace.open=false;
   const open=songDetailsWorkspace.open, timeline=state.editorPanel==='analysis';
@@ -127,6 +141,7 @@ function syncSongDetails() {
   const noteHint=prototypeElement('small','prototype-muted');noteHint.id='songDetailsNotesHint';notes.setAttribute('aria-describedby',noteHint.id);notesLabel.append(notes);session.lastElementChild.append(notesLabel,noteHint);
   const advanced=prototypeElement('details','prototype-panel song-details-advanced');advanced.append(prototypeElement('summary','','Advanced song controls'),settings);
   const tools=document.querySelector('.editor-toolbar');tools.querySelector('.collapse-toggle').remove();tools.querySelector('strong').textContent='Bar editing & exports';advanced.append(tools);
+  songDetailsWorkspace.toolbar=tools; songDetailsWorkspace.toolbarHome=advanced;
   body.append(meta,music,source,session,advanced);elements.editorView.append(panel);
   panel.addEventListener('keydown',handleSongDetailsKeydown);
   // Escape also works while focus is in the timeline; form controls keep native key behavior.

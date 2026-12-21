@@ -139,8 +139,9 @@ function hideTooltip() {
 
 function setAnalysisActive(active, message = "Analyzing...") {
   state.isAnalyzing = Boolean(active);
+  state.analysisScope = active ? { audio: state.audio, chart: state.chart } : null;
   if (elements.analyzeBtn) {
-    elements.analyzeBtn.disabled = active;
+    elements.analyzeBtn.disabled = Boolean(active || !state.audio?.path || state.audio.exists === false);
     elements.analyzeBtn.classList.toggle("analyzing", active);
     elements.analyzeBtn.textContent = active ? "Analyzing..." : "Analyze";
   }
@@ -171,6 +172,13 @@ function setAnalysisActive(active, message = "Analyzing...") {
 function updateAnalysisProgressMessage(message) {
   if (!state.isAnalyzing || !message) return;
   const clean = String(message).trim();
+  if (clean.startsWith("analysis: complete") || clean.startsWith("analysis: failed")) {
+    // Web logs are broadcast to every tab. Only the initiating request
+    // knows when its own job settled and may release its controls.
+    return;
+  }
+  const scope = state.analysisScope;
+  if (scope && (scope.audio !== state.audio || scope.chart !== state.chart)) return;
   let label = null;
   if (clean.startsWith("analysis: queued")) label = "Queued for analysis...";
   else if (clean.startsWith("analysis: started")) label = "Analysis started...";
@@ -188,12 +196,6 @@ function updateAnalysisProgressMessage(message) {
   else if (clean.startsWith("analysis: still running")) {
     const match = clean.match(/still running \(([^)]+)\)/);
     label = match ? `Analyzing (${match[1]})...` : "Still analyzing...";
-  } else if (clean.startsWith("analysis: complete")) {
-    setAnalysisActive(false);
-    return;
-  } else if (clean.startsWith("analysis: failed")) {
-    setAnalysisActive(false);
-    return;
   }
 
   if (label) {
@@ -235,6 +237,8 @@ function beginLoading(message = "Working...") {
   elements.loadingText.textContent = message;
   elements.loadingOverlay.classList.remove("hidden");
   document.body.classList.add("loading");
+  const frame = document.querySelector?.(".app-frame");
+  if (frame) frame.inert = true;
   return () => endLoading();
 }
 
@@ -245,6 +249,8 @@ function endLoading() {
   }
   elements.loadingOverlay.classList.add("hidden");
   document.body.classList.remove("loading");
+  const frame = document.querySelector?.(".app-frame");
+  if (frame) frame.inert = false;
 }
 
 function clearLog() {
@@ -388,30 +394,37 @@ function applyDetailPaneWidth() {
 }
 
 function startArrangementResize(event) {
-  if (event.button !== 0) {
+  if (event.button !== 0 || event.isPrimary === false || elements.arrangementResizeHandle.classList.contains("active")) {
     return;
   }
   event.preventDefault();
   const startX = event.clientX;
+  const pointerId = event.pointerId;
   const startWidth = Number.parseFloat(elements.editorView.style.getPropertyValue("--detail-pane-width")) || state.detailPaneWidth;
   elements.arrangementResizeHandle.classList.add("active");
   document.body.classList.add("resizing-detail-pane");
 
   const onPointerMove = (moveEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
     state.detailPaneWidth = startWidth - (moveEvent.clientX - startX);
     applyDetailPaneWidth();
     applyTimelineZoom();
   };
 
-  const onPointerUp = () => {
+  const finish = (endEvent) => {
+    if (endEvent.type !== "blur" && endEvent.pointerId !== pointerId) return;
     elements.arrangementResizeHandle.classList.remove("active");
     document.body.classList.remove("resizing-detail-pane");
     window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    window.removeEventListener("blur", finish);
   };
 
   window.addEventListener("pointermove", onPointerMove);
-  window.addEventListener("pointerup", onPointerUp, { once: true });
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+  window.addEventListener("blur", finish);
 }
 
 function renderHome() {
@@ -552,6 +565,7 @@ function renderSourceInfo() {
   elements.sourceInfoPanel.innerHTML = "";
   if (!state.audio) {
     elements.sourceInfoPanel.innerHTML = "<span>No source audio selected</span>";
+    if (hasChart()) elements.sourceInfoPanel.textContent = "Source unavailable. Use Relink Audio to reconnect the original recording without replacing the chart.";
     return;
   }
 
@@ -616,6 +630,15 @@ function updateProjectIdentity(fallbackLabel) {
     state.audio?.name || ""
   ].filter(Boolean).join(" / ") || "Choose an MP3 or WAV to begin.";
 
+  if (elements.chooseBtn) {
+    const relink = typeof sourceNeedsRelink === "function" && sourceNeedsRelink();
+    const label = relink ? "Relink Audio" : "Choose Audio";
+    if (elements.chooseBtn.textContent.trim() !== label) {
+      elements.chooseBtn.textContent = label;
+      if (typeof refreshPrototypeControlIcons === "function") refreshPrototypeControlIcons();
+    }
+    elements.chooseBtn.title = relink ? "Reconnect the original recording without replacing the chart" : "Choose audio for a new project";
+  }
   elements.topbarTitle.textContent = title;
   elements.fileLabel.textContent = meta;
   elements.topbarCover.replaceChildren();
@@ -891,7 +914,7 @@ function updateButtons() {
     elements.mergeChordEventsBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length - 1;
   }
   elements.deleteBarBtn.disabled = !chartReady || state.selectedIndex < 0;
-  const canReanalyze = Boolean(state.audio?.path) && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy;
+  const canReanalyze = Boolean(state.audio?.path) && state.audio.exists !== false && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy;
   elements.reanalyzeChordsBtn.disabled = !canReanalyze;
   elements.reanalyzeLyricsBtn.disabled = !canReanalyze || !chartReady;
   elements.reanalyzeAllBtn.disabled = !canReanalyze;
@@ -959,7 +982,7 @@ function getChartDuration() {
   }
   const audioDuration = Number(elements.audioPlayer.duration);
   if (Number.isFinite(audioDuration) && audioDuration > 0) {
-    return audioDuration;
+    return audioDuration * (Number(state.audioPreview?.tempoRate) || 1);
   }
   const last = state.chart?.bars?.at(-1);
   return Math.max(1, Number(last?.start || 0) + secondsPerBar());
@@ -1020,13 +1043,18 @@ function timelineBeatLabel(bar, index, time) {
   return beat ? `${beat} / ${beats}` : "-";
 }
 
+// Both the timeline and its controls operate in original recording seconds.
+function timelineSourceCursor() {
+  return state.unlinkedSourceTime ?? (Number(elements.audioPlayer.currentTime) || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+}
+
 function updateTimelineTransportInfo() {
   if (!elements.timelineTransportInfo) {
     return;
   }
 
   const rate = Number(state.audioPreview?.tempoRate) || 1;
-  const time = (elements.audioPlayer.currentTime || 0) * rate;
+  const time = timelineSourceCursor();
   const duration = Number(elements.audioPlayer.duration) * rate;
   const playState = elements.audioPlayer.paused ? (time > 0 ? "Paused" : "Stopped") : "Playing";
   elements.timelineTransportInfo.classList.toggle("playing", playState === "Playing");
@@ -1044,7 +1072,7 @@ function updateTimelineTransportInfo() {
   elements.timelineChordText.textContent = active ? `${displayChordSymbol(active.chord)}${bar.section ? ` - ${bar.section}` : ""}` : "-";
 }
 
-function setTimelineZoom(value, anchorTime = elements.audioPlayer.currentTime || 0, anchorClientX = null) {
+function setTimelineZoom(value, anchorTime = timelineSourceCursor(), anchorClientX = null) {
   const wasFit=Boolean(state.timelineFit);state.timelineFit=false;
   const previous = state.timelineZoom;
   state.timelineZoom = Math.max(1, Math.min(8, Number(value) || 1));
@@ -1074,7 +1102,7 @@ function handleTimelineWheel(event) {
   const bodyRect = body?.getBoundingClientRect();
   const anchorTime = bodyRect?.width
     ? Math.max(0, Math.min(1, (event.clientX - bodyRect.left) / bodyRect.width)) * duration
-    : elements.audioPlayer.currentTime || 0;
+    : timelineSourceCursor();
   const zoomStep = event.deltaY < 0 ? 0.25 : -0.25;
   setTimelineZoom(state.timelineZoom + zoomStep, anchorTime, event.clientX);
 }

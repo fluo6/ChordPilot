@@ -51,6 +51,10 @@
     .alpha-chart-print-number { position:absolute; z-index:5; color:#526268; font:10px 'Segoe UI',sans-serif; white-space:nowrap; }
     @media print {
       .alpha-chart { padding:0; }
+      .alpha-chart-header { margin-bottom:5px; gap:4px; }
+      .alpha-chart-heading { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:10px; row-gap:2px; }
+      .alpha-chart-heading strong { flex-basis:100%; }
+      .alpha-chart-footer { margin:4px 0 5px; }
       .alpha-chart-screen { display:none !important; }
       .alpha-chart-header label,.alpha-chart-header button,.alpha-chart-controls { display:none !important; }
       .alpha-chart-print { display:block; }
@@ -161,6 +165,10 @@
     }
     const heading=sheet.querySelector('.alpha-chart-header');heading?.after(panel);
   }
+  function seekScoreSource(time){
+    if(state.unlinkedSourceTime!=null){state.unlinkedSourceTime=time;updateActiveBarFromPlayback();updatePlayhead();}
+    else {elements.audioPlayer.currentTime=time/(Number(state.audioPreview?.tempoRate)||1);syncStemTimes({isSeek:true});}
+  }
   function drawOverlay(){
     if(!runtime?.api.boundsLookup)return;
     const {api,fixture,overlay,converted}=runtime;
@@ -201,7 +209,7 @@
             `${event.instruments.join(' + ')} · original hit times retained`;
           hit.setAttribute('aria-label',hit.title);place(hit,noteBounds.noteHeadBounds);nodes.append(hit);
           const seek=fixture.kind!=='drums'?source.notes[event.sourceIndex]?.start:event.hits?.[0]?.time;
-          hit.addEventListener('click',()=>{selectBar(entry.bar,false);if(Number.isFinite(seek))elements.audioPlayer.currentTime=seek/(Number(state.audioPreview?.tempoRate)||1);});
+          hit.addEventListener('click',()=>{selectBar(entry.bar,false);if(Number.isFinite(seek))seekScoreSource(seek);});
           runtime.noteNodes.push({node:hit,entry});
         }
       }
@@ -225,7 +233,7 @@
       const label=document.createElement('button');label.type='button';label.className='alpha-chart-chord';
       appendIrealChord(label,chord.label??displayChordSymbol(chord.chord));label.title=`${chord.originalChords?.join(' → ')||chord.chord} · ${chord.start.toFixed(3)}s`;nodes.append(label);
       pendingChords.push({label,chord,barBounds,x});
-      label.addEventListener('click',()=>{selectBar(chord.bar,false);elements.audioPlayer.currentTime=chord.start/(Number(state.audioPreview?.tempoRate)||1);});
+      label.addEventListener('click',()=>{selectBar(chord.bar,false);seekScoreSource(chord.start);});
       runtime.chordNodes.push({node:label,index:chord.bar});
     }
     const cursor=document.createElement('div');cursor.className='alpha-chart-cursor';nodes.append(cursor);runtime.cursor=cursor;
@@ -364,8 +372,7 @@
     }
     destroyAlphaTabChart();
     let view,converted;
-    try{view=buildSheet(container,fixture);if(!view.engine)return;converted=AlphaTabScore.createScore(alphaTab,fixture,{barsPerLine:chartBarsPerLine()});showTabDiagnostics(view.sheet,fixture,converted);
-      const display=view.sheet.querySelector('[aria-label="Bass notation display"]');if(display&&converted.effectiveMode!==fixture.mode)display.value=converted.effectiveMode;}
+    try{view=buildSheet(container,fixture);if(!view.engine)return;converted=AlphaTabScore.createScore(alphaTab,fixture,{barsPerLine:chartBarsPerLine()});showTabDiagnostics(view.sheet,fixture,converted);}
     catch(error){return showAlphaTabError(container,error);}
     let api;
     try{api=new alphaTab.AlphaTabApi(view.engine,nativeSettings(chartBarsPerLine(),kind));}
@@ -401,7 +408,7 @@
       }
       if(runtime!==current)return false;
       current.ready=true;current.resizeObserver=new ResizeObserver(()=>{
-        if(runtime!==current)return;const width=Math.round(api.container.width||0);
+        if(runtime!==current||(typeof chartWorkspace!=='undefined'&&chartWorkspace.printing))return;const width=Math.round(api.container.width||0);
         if(width>0&&width!==current.width){current.width=width;api.render();}
       });current.resizeObserver.observe(container);current.width=Math.round(api.container.width||0);
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
