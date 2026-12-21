@@ -21,8 +21,7 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
           (chart.melody.source || 'vocals')===(result.source || 'vocals') &&
           JSON.stringify(chart.melody.events)===JSON.stringify(result.events))
         result.voice_review=chart.melody.voice_review;
-      const estimate=result.source==='vocals_lead' && chart.stems?.extra_stems?.some(stem =>
-        stem?.name==='vocals_lead' && stem.model==='Karaoke 2 estimate');
+      const estimate=result.source==='vocals_lead' && StemManifest.isolatedLeadLane(chart.stems)?.model==='Karaoke 2 estimate';
       chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':estimate?' · lead estimate (may include backing voices)':result.source==='vocals_lead'?' · isolated lead':''}`);
     }
     addJob(`${label} complete`,'done');

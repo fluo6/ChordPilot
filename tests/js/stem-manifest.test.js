@@ -111,3 +111,15 @@ test("an explicitly missing lane cannot displace combined accompaniment or solo 
   assert.equal(piano.path, item("/original", "piano").path);
   assert.ok(manifest.manifest.lanes.some(lane => lane.id === "piano"));
 });
+
+test("manifest uses the playable row rather than stale duplicate vocal provenance", () => {
+  const source={ok:true,stems:[{name:"vocals",path:"mix.wav"}],extra_stems:[
+    {name:"vocals_lead",path:"missing.wav",exists:false,model:"imported-original"},
+    {name:"vocals_lead",path:"estimate.wav",model:"Karaoke 2 estimate"},
+    {name:"vocals_backing",path:"back.wav",model:"Karaoke 2 estimate"}],
+    manifest:{version:1,lanes:[{id:"vocals_lead",model:"imported-original",role:"lead_vocal",mode:"solo"}]}};
+  const result=withStemManifest(source);
+  assert.equal(result.manifest.lanes.find(l=>l.id==="vocals_lead").model,"Karaoke 2 estimate");
+  assert.equal(result.manifest.lanes.find(l=>l.id==="vocals_backing").role,"backing_vocal");
+  assert.deepEqual(result.extra_stems,source.extra_stems);
+});

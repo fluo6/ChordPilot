@@ -792,3 +792,10 @@ test("optional lanes never play unshifted originals under a transformed mix, and
   api.syncStemTimes({ isSeek: true });
   assert.equal(piano.audio.currentTime, 9);
 });
+
+test("estimated vocal lane labels explicitly distinguish generated estimates from isolated sources", () => {
+  const api=loadScript("src/renderer/stems.js",["stemLaneLabel"]);
+  assert.equal(api.stemLaneLabel("vocals_lead",true,"lead_vocal","Karaoke 2 estimate"),"Lead vocal estimate");
+  assert.equal(api.stemLaneLabel("vocals_backing",true,"backing_vocal","Karaoke 2 estimate"),"Backing vocals estimate");
+  assert.equal(api.stemLaneLabel("vocals_lead",true,"lead_vocal","imported-original"),"Lead vocal");
+});

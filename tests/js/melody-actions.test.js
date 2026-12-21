@@ -1,11 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadScript}=require('./helpers/load-script');
+const StemManifest=require('../../src/renderer/stem-manifest');
 function setup(analyzeMelody){
   const state={chart:{melody:{ok:true,events:[{midi:60}]}},audio:{path:'song'}};
   const nop=()=>{};
   const api=loadScript('src/renderer/melody-actions.js',['analyzeMelody','prepareMelodyStems','preserveMelodyAnalysis'],{
-    state,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,
-    appendLog:nop,setStatus:nop,showErrorDialog:nop,renderHome:nop,renderStems:nop});
+    state,StemManifest,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,
+    appendLog:nop,setStatus:message=>{state.status=message;},showErrorDialog:nop,renderHome:nop,renderStems:nop});
   return {state,...api};
 }
 test('failed melody jobs retain the previous score and expose useful diagnostics',async()=>{
@@ -58,4 +59,14 @@ test('a fallback to combined vocals cannot inherit a lead identity review',async
   Object.assign(api.state.chart.melody,{source:'vocals_lead',fingerprint:'same',voice_review:{melody_fingerprint:'same'}});
   await api.analyzeMelody(true,'vocals_lead');
   assert.equal(api.state.chart.melody.voice_review,undefined);
+});
+
+test("melody review status follows the selected available lead, not a stale duplicate estimate",async()=>{
+  const api=setup(async()=>({ok:true,events:[],source:'vocals_lead'}));
+  api.state.chart.stems={ok:true,extra_stems:[
+    {name:'vocals_lead',path:'missing.wav',exists:false,model:'Karaoke 2 estimate'},
+    {name:'vocals_lead',path:'valid.wav',model:'imported'}
+  ]};
+  await api.analyzeMelody(true,'vocals_lead');
+  assert.match(api.state.status,/isolated lead$/);
 });

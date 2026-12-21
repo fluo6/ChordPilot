@@ -447,3 +447,72 @@ test("drum velocity template binds the chosen saved source and reports actionabl
   await assert.rejects(async () => services.prepareDrumVelocityReview({ sessionPath, outputPath }), /Needs current drum analysis/);
   assert.deepEqual(calls,[["python","prepare-drum-velocity-review",sessionPath,outputPath]]);
 });
+
+test("session reopen excludes exactly rewrapped combined vocal audio from lead/backing lanes", async t => {
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(_command,args){
+    return fakeChild({stdout:JSON.stringify({ok:true,events:[],path:args[1]})});
+  }});
+  const combined=path.join(root,"vocals.wav"), lead=path.join(root,"lead.wav"), backing=path.join(root,"backing.wav");
+  // Real RIFF PCM payload with optional independent metadata; no perceptual threshold.
+  const chunk=(id,data)=>{const h=Buffer.alloc(8);h.write(id);h.writeUInt32LE(data.length,4);return Buffer.concat([h,data,Buffer.alloc(data.length%2)]);};
+  const wav=(samples,metadata)=>{const fmt=Buffer.alloc(16);fmt.writeUInt16LE(1,0);fmt.writeUInt16LE(1,2);fmt.writeUInt32LE(44100,4);fmt.writeUInt32LE(88200,8);fmt.writeUInt16LE(2,12);fmt.writeUInt16LE(16,14);
+    const body=Buffer.concat([Buffer.from("WAVE"),chunk("fmt ",fmt),...(metadata?[chunk("JUNK",Buffer.from(metadata))]:[]),chunk("data",samples)]);
+    const h=Buffer.alloc(8);h.write("RIFF");h.writeUInt32LE(body.length,4);return Buffer.concat([h,body]);};
+  const pcm=Buffer.from([1,2,3,4,5,6,7,8]);fs.writeFileSync(combined,wav(pcm));
+  fs.writeFileSync(lead,wav(pcm,"different wrapper"));fs.copyFileSync(combined,backing);
+  const session=path.join(root,"session.json");fs.writeFileSync(session,JSON.stringify({audio:{path:combined},chart:{stems:{ok:true,stems:[{name:"vocals",path:combined}],extra_stems:[{name:"vocals_lead",path:lead},{name:"vocals_backing",path:backing}]}}}));
+  const original=fs.readFileSync(session);
+  const opened=(await services.readSessionFile(session)).session;
+  assert.deepEqual(opened.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
+  assert.deepEqual(opened.chart.stems.extra_stems.map(s=>s.path),[lead,backing]);
+  const fallback=await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead",sourcePaths:{vocals:combined,vocals_lead:lead}});
+  assert.equal(fallback.source,"vocals");assert.equal(fallback.source_fallback,"vocals_lead");
+  // Actual differing sample must stay available regardless of container metadata.
+  const changed=Buffer.from(pcm);changed[0]=9;fs.writeFileSync(lead,wav(changed,"different wrapper"));
+  fs.unlinkSync(backing);
+  const reopened=(await services.readSessionFile(session)).session;
+  assert.deepEqual(reopened.chart.stems.extra_stems.map(s=>s.exists),[true,false]);
+  assert.equal((await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead"})).source,"vocals_lead");
+  assert.deepEqual(original,fs.readFileSync(session));
+});
+
+
+test("lossless WAV re-encoding cannot masquerade as isolated vocal estimates", async t => {
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(_command,args){
+    return fakeChild({stdout:JSON.stringify({ok:true,events:[],path:args[1]})});
+  }});
+  const combined=path.join(root,"vocals.wav"), lead=path.join(root,"lead.wav"), backing=path.join(root,"backing.wav");
+  const samples=Array.from({length:49167},(_,i)=>(i*373%65536)-32768);
+  const wav=(bits,values,format=1,ext=false)=>{
+    const width=bits/8,fmt=Buffer.alloc(ext?40:16),pcm=Buffer.alloc(values.length*width);
+    fmt.writeUInt16LE(ext?0xfffe:format,0);fmt.writeUInt16LE(1,2);fmt.writeUInt32LE(44100,4);fmt.writeUInt32LE(44100*width,8);fmt.writeUInt16LE(width,12);fmt.writeUInt16LE(bits,14);
+    if(ext){fmt.writeUInt16LE(22,16);fmt.writeUInt16LE(bits,18);fmt.writeUInt32LE(4,20);Buffer.from(format===1?"0100000000001000800000aa00389b71":"0300000000001000800000aa00389b71","hex").copy(fmt,24);}
+    values.forEach((v,i)=>{if(format===3){if(width===4)pcm.writeFloatLE(v/32768,i*width);else pcm.writeDoubleLE(v/32768,i*width);}else pcm.writeIntLE(v*2**(bits-16),i*width,width);});
+    const chunk=(id,data)=>{const h=Buffer.alloc(8);h.write(id);h.writeUInt32LE(data.length,4);return Buffer.concat([h,data,Buffer.alloc(data.length%2)]);};
+    const body=Buffer.concat([Buffer.from("WAVE"),chunk("fmt ",fmt),chunk("data",pcm)]),h=Buffer.alloc(8);h.write("RIFF");h.writeUInt32LE(body.length,4);return Buffer.concat([h,body]);
+  };
+  fs.writeFileSync(combined,wav(16,samples));fs.writeFileSync(lead,wav(24,samples,1,true));fs.writeFileSync(backing,wav(32,samples,3));
+  const session=path.join(root,"session.json");fs.writeFileSync(session,JSON.stringify({audio:{path:combined},chart:{stems:{ok:true,stems:[{name:"vocals",path:combined}],extra_stems:[{name:"vocals_lead",path:lead},{name:"vocals_backing",path:backing}]}}}));
+  const original=fs.readFileSync(session);
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
+  assert.equal((await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead"})).source,"vocals");
+  const changed=[...samples];changed[changed.length-1]+=1;
+  fs.writeFileSync(lead,wav(24,changed,1,true));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[true,false]);
+  assert.equal((await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead"})).source,"vocals_lead");
+  // IEEE signed zero is numerically identical audio even with the same WAV encoding.
+  const signedZeros=samples.map(v=>v===0?-0:v);
+  fs.writeFileSync(combined,wav(32,samples,3));fs.writeFileSync(lead,wav(32,signedZeros,3));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
+  assert.equal((await services.analyzeMelody({audioPath:combined,melodySource:"vocals_lead"})).source,"vocals");
+  const different=[...signedZeros];different[samples.indexOf(0)]=.0001;
+  fs.writeFileSync(lead,wav(32,different,3));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[true,false]);
+  fs.writeFileSync(combined,wav(64,samples,3,true));fs.writeFileSync(lead,wav(64,signedZeros,3,true));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
+  fs.writeFileSync(lead,wav(64,different,3,true));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[true,false]);
+  fs.writeFileSync(combined,wav(32,samples,3));fs.writeFileSync(lead,wav(64,samples,3,true));
+  assert.deepEqual((await services.readSessionFile(session)).session.chart.stems.extra_stems.map(s=>s.exists),[false,false]);
+  assert.deepEqual(fs.readFileSync(session),original);
+});

@@ -35,10 +35,11 @@ const stemRoleLabels = new Map([
   ["winds", "Winds"], ["brass", "Brass"], ["strings", "Strings"],
   ["acoustic_guitar", "Acoustic guitar"], ["electric_guitar", "Electric guitar"]
 ]);
-function stemLaneLabel(name, hasIsolatedAccompaniment = false, role) {
+function stemLaneLabel(name, hasIsolatedAccompaniment = false, role, model) {
   if (name === "other_residual") return "Remaining accompaniment";
   if (name === "other" && hasIsolatedAccompaniment) return "Other (combined)";
-  return stemRoleLabels.get(role) || name;
+  const label = stemRoleLabels.get(role) || name;
+  return model === "Karaoke 2 estimate" && (role === "lead_vocal" || role === "backing_vocal") ? label + " estimate" : label;
 }
 
 function clearStems() {
@@ -202,7 +203,7 @@ function createStemVolumeInput(player, output = null) {
   input.max = "1";
   input.step = "0.01";
   input.value = String(player.volume);
-  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role)} volume`;
+  input.title = `${stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role, player.lane?.model)} volume`;
   input.setAttribute("aria-label", input.title);
   input.setAttribute("aria-valuetext", `${Math.round(player.volume * 100)}%`);
   if (output) output.textContent = `${Math.round(player.volume * 100)}%`;
@@ -226,7 +227,7 @@ function renderTableStemMixer() {
     const label = document.createElement("label");
     label.className = "table-stem-volume";
     const name = document.createElement("span");
-    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role);
+    name.textContent = stemLaneLabel(player.stem.name, state.stemPlayers.some(item => item.isExtra), player.lane?.role, player.lane?.model);
     const output = document.createElement("output");
     label.append(name, createStemVolumeInput(player, output), output);
     mixer.append(label);
