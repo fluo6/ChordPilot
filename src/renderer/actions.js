@@ -726,29 +726,12 @@ function midiExportData(chart, track = 'all') {
     bars: chart.bars.map((bar, index) => {
       const end = barEnd(index);
       const bassReviewed = bassEdits && Array.isArray(bar.transcription_review?.bass?.events);
-      const bass = bassReviewed
-        ? effectiveTranscriptionEvents(chart, bar, end, 'bass').map((note, _, edited) => {
-          if (note.end !== end || (note.attack_start ?? note.start) !== note.start) return note;
-          const next = chart.bars[index + 1]?.bass_events || [];
-          const matches = (bar.bass_events || []).filter(source => source?.midi === note.midi &&
-            source.end === end && Number.isFinite(source.attack_start) &&
-            next.some(tail => tail?.midi === note.midi && tail.start === end && tail.attack_start === source.attack_start));
-          if (matches.length !== 1) return note;
-          const overlapStart = Math.max(bar.start, matches[0].start);
-          if (edited.some(other => other !== note && other.midi === note.midi &&
-              other.start < end && other.end > overlapStart)) return note;
-          return {...note, attack_start: matches[0].attack_start};
-        }) : bar.bass_events;
+      const bass = bassReviewed ? effectiveTranscriptionEvents(chart,bar,end,'bass',index) : bar.bass_events;
+      const fields = ['start','end','midi','attack_start'];
+      if (bassReviewed) fields.push('reviewed_start','reviewed_end');
       return {
         start: bar.start, time_signature: bar.time_signature,
-        bass_events: wants('bass') ? events(bass, ['start','end','midi','attack_start']).map(note => {
-          if (!bassReviewed) return note;
-          const originals = (bar.bass_events || []).filter(raw => raw?.midi === note.midi &&
-            (raw.attack_start ?? raw.start) === (note.attack_start ?? note.start));
-          if (!originals.some(raw => raw.start === note.start)) note.reviewed_start = true;
-          if (!originals.some(raw => raw.end === note.end)) note.reviewed_end = true;
-          return note;
-        }) : []
+        bass_events: wants('bass') ? events(bass,fields) : []
       };
     }),
     drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
@@ -769,10 +752,11 @@ async function exportChart(format) {
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
     const track = format === 'midi' ? document.getElementById('midiExportTrack')?.value : undefined;
-    const editedBendMode = track === 'all-edited-with-contour' ? 'all-reviewed'
+    const editedCombined = ['all-edited-with-contour-and-drum-velocity', 'all-edited-with-contour-and-drum-velocity-piano'].includes(track);
+    const editedBendMode = editedCombined || track === 'all-edited-with-contour' ? 'all-reviewed'
       : track === 'melody-edited-with-contour' ? 'melody-reviewed' : null;
-    const combinedMode = track === 'all-with-contour-and-drum-velocity-piano' ? 'with-accompaniment'
-      : track === 'all-with-contour-and-drum-velocity' ? 'tracks' : undefined;
+    const combinedMode = ['all-edited-with-contour-and-drum-velocity-piano','all-with-contour-and-drum-velocity-piano'].includes(track) ? 'with-accompaniment'
+      : editedCombined || track === 'all-with-contour-and-drum-velocity' ? 'tracks' : undefined;
     const reviewedBendTrack = ['melody-with-contour','melody-edited-with-contour'].includes(track) ? 'melody'
       : ['all-with-contour','all-edited-with-contour'].includes(track) ? 'all' : null;
     const editedProjection = editedBendMode ? midiExportData(state.chart, editedBendMode) : undefined;
@@ -782,14 +766,21 @@ async function exportChart(format) {
       }
       editedProjection.melody.fingerprint = state.chart.melody.fingerprint;
       editedProjection.melody.source = state.chart.melody.source;
+      if (editedCombined) {
+        if (!state.chart.drums?.ok || !state.chart.drums.fingerprint || state.chart.drums.stale)
+          throw Error('Reanalyse Drums before matching reviewed velocities to edits.');
+        editedProjection.drums.fingerprint = state.chart.drums.fingerprint;
+      }
     }
     const result = combinedMode
-      ? await window.chordPilot.exportReviewedMelodyMidi('all', null, combinedMode)
+      ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode)
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
       : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format);
     setStatus(result ? (combinedMode
-      ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks and the saved vocal contour.`
+      ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined
+        ? ` Drum attacks skipped: ${result.skipped_reviewed_attacks}. Contours matched: ${result.matched_contours}, skipped: ${result.unmatched_contours}.`
+        : ' Included the saved vocal contour.')
       : editedProjection
       ? `Exported MIDI. Contours matched: ${result.matched_contours}; skipped on changed notes: ${result.unmatched_contours}.`
       : `Exported ${format.toUpperCase()}`) : "Export cancelled");

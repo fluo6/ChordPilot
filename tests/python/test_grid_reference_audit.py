@@ -94,3 +94,26 @@ class GridAudit(unittest.TestCase):
                        {"beats_available":False}, {"beats_available":3}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "timing output"):
                 grid.audit(control(), {**predicted(),**change}, [.07])
+
+    def test_optional_trace_dates_each_unmatched_and_matched_point(self):
+        ref, found = control(), predicted()
+        stats = grid.audit(ref, found, [.05, .07], trace_points=True)
+        row = stats["downbeat"]["point_scores"]["50ms"]
+        self.assertEqual(row["windows"][0], {"bounds": [0, 4], "matched": [[0,0]], "missed_reference": [], "extra_prediction": []})
+        self.assertEqual(row["windows"][1]["missed_reference"], [7])
+        self.assertEqual(row["windows"][1]["matched"], [[5,5],[9,9]])
+        self.assertEqual(stats["beat"]["point_scores"]["70ms"]["windows"][1]["extra_prediction"], [11])
+        self.assertNotIn("windows", grid.audit(ref, found, [.05])["beat"]["point_scores"]["50ms"])
+        self.assertNotIn(12.5, [v for w in row["windows"] for v in w["extra_prediction"]])
+
+    def test_trace_preserves_cardinality_not_nearest_match_or_cross_window(self):
+        ref, found = control(), predicted()
+        ref.update(windows={"beat":[[0,4],[4,10]]}, points={"beat":[1,1.08,4]}, uncertain={},no_pulse=[])
+        found.update(beats=[.95,1.02,3.999],downbeats=[],downbeats_available=False)
+        result = grid.audit(ref,found,[.07],trace_points=True)
+        row = result["beat"]["point_scores"]["70ms"]
+        self.assertEqual(row["matched"],2)
+        self.assertEqual(row["windows"][0]["matched"],[[1,.95],[1.08,1.02]])
+        self.assertEqual(row["windows"][0]["extra_prediction"],[3.999])
+        self.assertEqual(row["windows"][1]["missed_reference"],[4])
+        self.assertEqual(result["downbeat"],{"scoring_status":"unsupported","reference_count":0})

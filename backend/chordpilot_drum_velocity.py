@@ -81,6 +81,31 @@ def match_reviewed_drums(raw_session, evidence):
     return chart, accepted
 
 
+def matched_projection_velocities(source_chart, projected_chart, velocities):
+    """A MIDI tick alone cannot identify a reviewed attack after edits."""
+    source = source_chart.get("drums", {})
+    target = projected_chart.get("drums", {})
+    if (not isinstance(target, dict) or not target.get("ok") or target.get("stale")
+            or not isinstance(source, dict) or not source.get("ok") or source.get("stale") or not source.get("fingerprint")
+            or target.get("fingerprint") != source["fingerprint"]):
+        raise ValueError("The edited drum analysis must be current and match the saved session.")
+    _, tick_at = _clock(source_chart, source_chart.get("bars", []))
+
+    def identities(section):
+        unique = {}
+        for hit in _events(section):
+            if not isinstance(hit, dict):
+                continue
+            time, name = hit.get("time"), hit.get("instrument")
+            if not _number(time) or time < 0 or not isinstance(name, str) or name not in GM_DRUMS:
+                continue
+            key = tick_at(time), GM_DRUMS[name]
+            unique[key] = None if key in unique else (time, name)
+        return unique
+    original, edited = identities(source), identities(target)
+    return {k: v for k, v in velocities.items() if original.get(k) is not None and original[k] == edited.get(k)}
+
+
 def reviewed_drum_midi(raw_session, evidence):
     chart, accepted = match_reviewed_drums(raw_session, evidence)
     return render_midi(chart, reviewed_drum_velocities=accepted), len(accepted)

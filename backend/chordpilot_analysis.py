@@ -77,13 +77,29 @@ def _estimate_rhythm(audio: Any, sr: int, np: Any, options: dict[str, Any] | Non
         librosa = try_import('librosa')
         if librosa:
             try:
-                _, frames = librosa.beat.beat_track(onset_envelope=envelope, sr=sr,
-                                                   hop_length=hop, bpm=float(tempo), trim=False)
-                # Librosa's default trim can remove a real attack at t=0.
-                # Trim only unsupported endpoints, retaining interior gaps.
-                frames = np.asarray(frames, dtype=int)
-                supported = np.flatnonzero(envelope[frames] >= .1 * envelope.max())
-                frames = frames[supported[0]:supported[-1] + 1] if len(supported) else []
+                threshold = .1 * envelope.max()
+
+                def track(pad):
+                    tracked = np.pad(envelope, (pad, 0)) if pad else envelope
+                    _, frames = librosa.beat.beat_track(onset_envelope=tracked, sr=sr,
+                                                       hop_length=hop, bpm=float(tempo), trim=False)
+                    frames = np.asarray(frames, dtype=int) - pad
+                    frames = frames[frames >= 0]
+                    # Trim only unsupported endpoints, retaining interior gaps.
+                    supported = np.flatnonzero(envelope[frames] >= threshold)
+                    return frames[supported[0]:supported[-1] + 1] if len(supported) else []
+
+                frames = track(0)
+                # Some librosa versions omit frame zero even with trim=False.
+                # Retry only for a measured peak one beat before the first tracked
+                # pulse. Preserve already tracked openings and later beat counts.
+                period = 60 * sr / (tempo * hop)
+                if (len(frames) >= 2 and frames[0] > 1 and abs(frames[0] - period) <= 1.5
+                        and envelope[0] >= threshold and envelope[0] > envelope[1]):
+                    retry = track(1)
+                    if (len(retry) == len(frames) + 1 and retry[0] == 0
+                            and np.all(np.abs(retry[1:] - frames) <= 1)):
+                        frames = retry
                 beats = [float(index) * hop / sr for index in frames]
                 engine = 'librosa onset beat tracking'
             except Exception as exc:
@@ -773,6 +789,8 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     known_key = str(options.get("known_key") or "").strip()
     normalized_mode = "high-quality" if mode in {"high-quality", "hq", "stems"} else "fast"
     cache_mode = f"{normalized_mode}-{options_cache_suffix(display_options)}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1-low-reference-v2-bass-f0-v2-rhythm-v2"
+    if options['rhythm_engine'] == 'onset':
+        cache_mode += '-opening-v1'
     cache_mode += f'-structure-{STRUCTURE_VERSION}'
     if options['rhythm_engine'] == 'beat_this_steady':
         cache_mode += '-steady-v2'

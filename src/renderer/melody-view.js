@@ -159,11 +159,18 @@ function melodyControls(container) {
   button.textContent=state.melodyBusy?'Analysing Melody…':ready?'Analyse Melody':'Prepare Vocal Stem';
   button.disabled=Boolean(state.melodyBusy||state.drumBusy||state.isAnalyzing||state.study?.busy);
   button.onclick=()=>ready?analyzeMelody():prepareMelodyStems();controls.append(button);
-  if(ready&&state.chart?.melody?.ok){const refresh=document.createElement('button');refresh.type='button';refresh.textContent='Reanalyse Melody';
-    refresh.disabled=button.disabled;refresh.onclick=()=>analyzeMelody(true);controls.append(refresh);}
   const leadLane=StemManifest.isolatedLeadLane(state.chart?.stems);
+  const estimated=leadLane?.model==='Karaoke 2 estimate';
+  const usingLead=state.chart?.melody?.source==='vocals_lead';
+  if (state.chart?.melody?.ok && (ready || (usingLead && leadLane))) {
+    const refresh=document.createElement('button');
+    refresh.type='button';
+    refresh.textContent=usingLead ? (estimated?'Reanalyse Lead Estimate':'Reanalyse Isolated Lead') : 'Reanalyse Melody';
+    refresh.disabled=button.disabled;
+    refresh.onclick=()=>analyzeMelody(true,usingLead?'vocals_lead':'vocals');
+    controls.append(refresh);
+  }
   if (leadLane) {
-    const estimated=leadLane.model==='Karaoke 2 estimate';
     const lead=document.createElement('button');lead.type='button';
     lead.textContent=estimated?'Analyse Lead Estimate':'Analyse Isolated Lead';
     lead.title=estimated?'Use the generated estimate, which can contain backing voices. Fall back to combined vocals if unavailable.'

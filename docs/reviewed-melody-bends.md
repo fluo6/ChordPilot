@@ -25,3 +25,7 @@ Bends apply only to the Lead melody track and use a declared ±2 semitone range.
 Choose **Prepare Drum Review** and select the saved session. In the resulting JSON, replace only the reviewed `null` velocities with integers from 1 to 127. Keep all timing and identification fields intact. Ambiguous hits are excluded. Choose **MIDI + Drum Velocity Review** to apply the review to the original save.
 
 For both reviews together, use **Saved tracks + reviewed bends and drum velocity** with the same saved session for both files. The chart piano variant adds generated accompaniment. The CLI equivalents add `--reviewed-drum-velocities checked-drums.json` and optionally `--generated-accompaniment` to the all-tracks command above. Choose a fresh output filename.
+
+To include your current corrections, choose **Edited tracks + reviewed bends and drum velocity**. Select the original saved session and both review files. The tempo, beats, bars and analysis fingerprints must still match. The export keeps a reviewed velocity only for a unique strike at the original time on the same instrument. Even a small edit that rounds to the same MIDI tick drops the velocity. The status line reports how many strikes and contours matched.
+
+**Edited tracks + reviews and saved chart piano** adds piano from the selected save. Save chord changes and prepare matching reviews first if you want those changes in the piano part. The edited bass, drums and melody still come from the open chart.

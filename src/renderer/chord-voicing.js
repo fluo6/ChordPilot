@@ -36,10 +36,25 @@ function chordVoicing(frame, symbol, offset = 0) {
   const cells = Array.isArray(frame.debug?.cells) ? frame.debug.cells : [];
   const frames = frame.evidence?.voicing_frames ?? cells.flatMap(cell => cell?.evidence?.voicing_frames || []);
   if (!Array.isArray(frames) || frames.length < 2) return null;
-  const votes = new Map();
+  // Repeated imported/debug copies of one time interval are one observation.
+  // Conflicting notes at identical times are ambiguous, not a second vote.
+  const unique = new Map();
+  let malformed = 0;
   for (const snapshot of frames) {
     if (!snapshot || !Number.isFinite(snapshot.start) || !Number.isFinite(snapshot.end)
-        || snapshot.end <= snapshot.start) continue;
+        || snapshot.end <= snapshot.start) { malformed++; continue; }
+    const range = `${snapshot.start}:${snapshot.end}`;
+    const notes = Array.isArray(snapshot.midis) ? [...snapshot.midis].sort((a,b) => a-b) : null;
+    const identity = JSON.stringify(notes);
+    const prior = unique.get(range);
+    if (prior) {
+      if (prior.identity !== identity) prior.conflicted = true;
+    } else unique.set(range, {snapshot, identity, conflicted: false});
+  }
+  const observations = unique.size + malformed;
+  const votes = new Map();
+  for (const {snapshot, conflicted} of unique.values()) {
+    if (conflicted) continue;
     const pattern = voicingPattern(snapshot.midis, symbol, offset);
     if (!pattern) continue;
     const key = `${pattern}:${[...snapshot.midis].sort((a,b) => a-b).join(',')}`;
@@ -47,9 +62,9 @@ function chordVoicing(frame, symbol, offset = 0) {
     item.count++; votes.set(key, item);
   }
   const best = [...votes.values()].sort((a,b) => b.count - a.count)[0];
-  if (!best || best.count < 2 || best.count / frames.length < .6) return null;
+  if (!best || best.count < 2 || best.count / observations < .6) return null;
   return { label: `Possible ${best.pattern}`, midis: [...best.midis].sort((a,b) => a-b),
-    support: best.count / frames.length };
+    support: best.count / observations };
 }
 
 function renderChordVoicing(container, frame, symbol, offset = 0) {

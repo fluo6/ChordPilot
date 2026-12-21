@@ -7,6 +7,8 @@ if (midiTrackPicker && typeof window.chordPilot.exportReviewedMelodyMidi === "fu
   midiTrackPicker.add(new Option("Tracks with edits + bends on unchanged notes", "all-edited-with-contour"));
   midiTrackPicker.add(new Option("Saved tracks + reviewed bends and drum velocity", "all-with-contour-and-drum-velocity"));
   midiTrackPicker.add(new Option("Saved tracks + reviewed bends, drum velocity and chart piano", "all-with-contour-and-drum-velocity-piano"));
+  midiTrackPicker.add(new Option("Edited tracks + reviewed bends and drum velocity", "all-edited-with-contour-and-drum-velocity"));
+  midiTrackPicker.add(new Option("Edited tracks + reviews and saved chart piano", "all-edited-with-contour-and-drum-velocity-piano"));
 }
 initializeChordDisplay();
 initializeStudy();

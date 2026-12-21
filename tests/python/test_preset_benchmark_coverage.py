@@ -75,6 +75,25 @@ class PresetReportTests(unittest.TestCase):
         self.assertFalse(m.matches('CM7/E', 'Cm7/E')['exact'])
         self.assertFalse(m.matches('C7/D', 'C7/F')['exact'])
 
+
+    def test_explicit_major_sixth_is_a_lossless_alias_but_additions_remain_unsupported(self):
+        m = load_benchmark()
+        self.assertTrue(m.matches('C#maj6', 'Db6')['exact'])
+        self.assertTrue(m.matches('C#maj6/E#', 'Db6/F')['exact'])
+        for unsupported in ('C#maj6(#9)/E', 'C#maj6omit5'):
+            with self.assertRaisesRegex(ValueError, 'Unsupported reference'):
+                m.matches(unsupported, 'Db6')
+
+    def test_double_accidental_reference_is_lossless_but_mixed_accidentals_remain_invalid(self):
+        m = load_benchmark()
+        # Publisher JazzSAMBA track 12 includes Bbb7b5; pitch-class A, same altered fifth.
+        self.assertTrue(m.matches('Bbb7b5', 'A7b5')['exact'])
+        self.assertTrue(m.matches('F##7/Cbb', 'G7/Bb')['exact'])
+        self.assertFalse(m.matches('Bbb7b5', 'A7b13')['exact'])
+        for invalid in ('C#b7', 'C###7', 'Bbbb7', 'Bbb7alt'):
+            with self.assertRaisesRegex(ValueError, 'Unsupported reference'):
+                m.matches(invalid, 'C7')
+
     def test_unsupported_reference_in_gap_still_fails(self):
         m = load_benchmark()
         empty = {'duration': 4, 'tempo': 120, 'key': 'C', 'bars': []}

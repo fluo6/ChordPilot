@@ -120,6 +120,11 @@ def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: fl
     units = event_offset_quarters(chart, bar_start, event_start) / (4.0 / max(1, denominator))
     return f"{units:.3g}"
 
+def _saved_piano_events(chart):
+    return [event for index, bar in enumerate(chart.get("bars", []))
+            for event in (bar.get("chord_events") or bar_chord_events(chart, index))]
+
+
 def export_chart(chart_path: str, format_name: str, output_path: str, *,
                  reviewed_melody_contour: str | None = None, midi_track: str = 'all',
                  edited_midi_projection: str | None = None,
@@ -136,8 +141,8 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         raise ValueError('Generated accompaniment here requires the combined reviewed export.')
     if reviewed_drum_velocities is not None:
         if (format_key != 'midi' or destination.suffix.lower() != '.mid' or midi_track != 'all'
-                or edited_midi_projection is not None or reviewed_melody_contour is None):
-            raise ValueError('Combined reviewed drums and bends require all tracks from the unedited saved session and a new .mid file.')
+                or reviewed_melody_contour is None):
+            raise ValueError('Combined reviewed drums and bends require all tracks from the matching saved session and a new .mid file.')
         from chordpilot_drum_velocity import match_reviewed_drums
         with Path(reviewed_drum_velocities).open('rb') as handle:
             evidence = handle.read(8 * 1024 * 1024 + 1)
@@ -156,6 +161,8 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         chart = {**chart['chart'], 'midi_track': midi_track}
         contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
         inputs = [chart_path, reviewed_melody_contour]
+        if reviewed_drum_velocities is not None:
+            inputs.append(reviewed_drum_velocities)
         if edited_midi_projection is not None:
             inputs.append(edited_midi_projection)
             projection = json.loads(Path(edited_midi_projection).read_bytes())
@@ -180,7 +187,18 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                 index = identities.get((note['start'], note['end'], note['midi']))
                 if index is not None:
                     matching.append({**note, 'index': index})
-            result = {'matched_contours': len(matching), 'unmatched_contours': len(contour) - len(matching)}
+            result.update(matched_contours=len(matching), unmatched_contours=len(contour) - len(matching))
+            if velocities is not None:
+                from chordpilot_drum_velocity import matched_projection_velocities
+                retained = matched_projection_velocities(chart, projection, velocities)
+                result.update(reviewed_attacks=len(retained), skipped_reviewed_attacks=len(velocities)-len(retained))
+                velocities = retained
+            # The supplied edit contains performance lanes; generated chords must come
+            # from the original saved chart and only when the explicit option is on.
+            if reviewed_drum_velocities is not None:
+                projection.pop('accompaniment_events', None)
+                if generated_accompaniment:
+                    projection['accompaniment_events'] = _saved_piano_events(chart)
             contour = sorted(matching,key=lambda note: note['index'])
             chart = {**projection, 'midi_track': midi_track}
         for input_path in map(Path, inputs):
@@ -196,14 +214,10 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
     elif format_key == "midi":
-        if generated_accompaniment:
+        if generated_accompaniment and edited_midi_projection is None:
             # A nonempty saved list is authoritative, even when it leaves silent gaps.
             # Use the legacy bar summary only when there is no stored list.
-            bars = chart.get("bars", [])
-            chart["accompaniment_events"] = [
-                event for index, bar in enumerate(bars)
-                for event in (bar.get("chord_events") or bar_chord_events(chart, index))
-            ]
+            chart["accompaniment_events"] = _saved_piano_events(chart)
         midi = render_midi(chart, reviewed_melody_contour=contour, reviewed_drum_velocities=velocities)
         if velocities is not None:
             with destination.open('xb') as handle:

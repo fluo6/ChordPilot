@@ -17,9 +17,13 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
       if(!result?.ok||!Array.isArray(result.events))throw Error(result?.error || 'Melody analysis returned no result.');
       if(!current())return;
       if(chart.melody?.previous_reviews)result.previous_reviews=chart.melody.previous_reviews;
-      if(chart.melody?.voice_review?.melody_fingerprint===result.fingerprint&&JSON.stringify(chart.melody.events)===JSON.stringify(result.events))
+      if(result.fingerprint && chart.melody?.voice_review?.melody_fingerprint===result.fingerprint &&
+          (chart.melody.source || 'vocals')===(result.source || 'vocals') &&
+          JSON.stringify(chart.melody.events)===JSON.stringify(result.events))
         result.voice_review=chart.melody.voice_review;
-      chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':result.source==='vocals_lead'?' · isolated lead':''}`);
+      const estimate=result.source==='vocals_lead' && chart.stems?.extra_stems?.some(stem =>
+        stem?.name==='vocals_lead' && stem.model==='Karaoke 2 estimate');
+      chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':estimate?' · lead estimate (may include backing voices)':result.source==='vocals_lead'?' · isolated lead':''}`);
     }
     addJob(`${label} complete`,'done');
   }catch(error){appendLog(`melody: ${error.message}`);addJob(`${label} failed: ${error.message}`,'error');

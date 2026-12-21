@@ -5,11 +5,24 @@ const path = require("node:path");
 const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
-function usableLeadFile(lead, vocals) {
+async function audioDigest(file) {
+  const hash = crypto.createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function usableLeadFile(lead, vocals) {
   if (typeof lead !== "string" || !lead || (vocals && path.resolve(lead) === path.resolve(vocals))) return false;
   try {
-    const file = fs.lstatSync(lead);
-    return file.isFile() && file.size > 0;
+    const file = fs.lstatSync(lead, {bigint:true});
+    if (!file.isFile() || file.size === 0n) return false;
+    // Distinct paths may be hard links to the very same combined-vocals recording.
+    const parent = vocals ? fs.statSync(vocals, {bigint:true, throwIfNoEntry:false}) : undefined;
+    if (!parent || file.size !== parent.size) return true;
+    if (file.ino !== 0n && file.ino === parent.ino && file.dev === parent.dev) return false;
+    // A copied mix can have a new inode. Only compare content on explicit lead requests.
+    const [candidate, mix] = await Promise.all([audioDigest(lead), audioDigest(vocals)]);
+    return candidate !== mix;
   } catch { return false; }
 }
 
@@ -886,7 +899,7 @@ function createChordPilotServices({
     const registered=sourcePaths || (requestLead
       ? (typeof audioPath==='string' && studySourcePaths.get(path.resolve(audioPath))) || {}
       : resolveStudySourcePaths(audioPath,['vocals']));
-    const lead=requestLead && usableLeadFile(registered.vocals_lead,registered.vocals);
+    const lead=requestLead && await usableLeadFile(registered.vocals_lead,registered.vocals);
     const source=lead?'vocals_lead':'vocals';
     const file=lead?registered.vocals_lead:registered.vocals;
     if(!file || !fs.existsSync(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');
@@ -919,8 +932,8 @@ function createChordPilotServices({
     const args = ["export", sessionPath, "midi", outputPath,
       "--reviewed-melody-contour", contourPath, "--midi-track", track];
     if (drumReviewPath != null) {
-      if (typeof drumReviewPath !== "string" || !path.isAbsolute(drumReviewPath) || track !== "all" || editedProjection) {
-        throw Error("Combined review needs all tracks and a matching drum review for the unedited saved session.");
+      if (typeof drumReviewPath !== "string" || !path.isAbsolute(drumReviewPath) || track !== "all") {
+        throw Error("Choose all tracks and a drum review from the same saved session.");
       }
       args.push("--reviewed-drum-velocities", drumReviewPath);
       if (generatedAccompaniment === true) args.push("--generated-accompaniment");

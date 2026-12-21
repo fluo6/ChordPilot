@@ -125,6 +125,35 @@ class BeatTrackingTests(unittest.TestCase):
                 self.assertEqual(len(actual), len(expected))
                 np.testing.assert_allclose(actual, expected, atol=hop / sr)
 
+    def test_tracker_can_use_frame_zero_without_publishing_padding(self):
+        library = Mock()
+        # Simulate an implementation that cannot return its first input frame.
+        def track(*, onset_envelope, **kwargs):
+            peaks = np.flatnonzero(onset_envelope)
+            return 120, peaks[peaks > 0]
+
+        library.beat.beat_track.side_effect = track
+        for start in (0, 25, 50):
+            envelope = np.zeros(400)
+            envelope[start:350:50] = 1
+            with self.subTest(start=start), patch.object(analysis, 'try_import', return_value=library), \
+                    patch.object(analysis, 'onset_envelope', return_value=envelope):
+                result = analysis.estimate_rhythm(np.zeros(400), 100, np, {'onset_hop':1, 'beat_offset':.1})
+                self.assertEqual(result['beat_times'], [(i+10)/100 for i in range(start,350,50)])
+                self.assertEqual(result['tempo_beats'], 'librosa onset beat tracking')
+
+    def test_tracked_opening_near_zero_keeps_its_original_clock(self):
+        library = Mock()
+        library.beat.beat_track.return_value = (120, np.array([1, 51, 101]))
+        envelope = np.zeros(150)
+        envelope[0] = 1
+        envelope[[1, 51, 101]] = .7
+        with patch.object(analysis, 'try_import', return_value=library), \
+                patch.object(analysis, 'onset_envelope', return_value=envelope):
+            result = analysis.estimate_rhythm(np.zeros(150), 100, np, {'onset_hop':1})
+        self.assertEqual(result['beat_times'], [.01, .51, 1.01])
+        library.beat.beat_track.assert_called_once()
+
     def test_installed_librosa_keeps_opening_attack_and_excludes_silent_tail(self):
         if not analysis.try_import('librosa'):
             self.skipTest('optional librosa is unavailable in this interpreter')

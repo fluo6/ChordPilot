@@ -52,3 +52,10 @@ test('isolated melody request is explicit and preservation follows actual analyz
   const same={stems:{...stems,stems:[{name:'vocals',path:'new-combined'}]}};
   api.preserveMelodyAnalysis(same,old);assert.equal(same.melody.stale,false);
 });
+
+test('a fallback to combined vocals cannot inherit a lead identity review',async()=>{
+  const api=setup(async()=>({ok:true,source:'vocals',source_fallback:'vocals_lead',fingerprint:'same',events:[{midi:60}]}));
+  Object.assign(api.state.chart.melody,{source:'vocals_lead',fingerprint:'same',voice_review:{melody_fingerprint:'same'}});
+  await api.analyzeMelody(true,'vocals_lead');
+  assert.equal(api.state.chart.melody.voice_review,undefined);
+});

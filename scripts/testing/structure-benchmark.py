@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import tempfile
 import sys
@@ -96,7 +97,8 @@ def evaluate(reference,prediction):
     if ref_hash and pred_hash and ref_hash!=pred_hash:
         raise ValueError('Recording content hashes must match; do not compare different recordings.')
     reference_status=reference.get('annotation_status','unspecified')
-    original=prediction.get('chart',prediction)
+    window=reference.get('evaluation_window')
+    original=prediction.get('chart',prediction.get('prediction',prediction))
     if 'bar_starts' in reference:
         bar_starts, grid_source = reference['bar_starts'], 'reference'
     else:
@@ -105,27 +107,49 @@ def evaluate(reference,prediction):
     reference,prediction = _document(reference),_document(prediction)
     duration = reference.get('duration')
     if prediction.get('duration') != duration:raise ValueError('Recording durations must match; do not silently rescale references.')
-    for document in (reference,prediction):
+    if window is None:
+        lo,hi=0.,duration
+    elif (isinstance(window,list) and len(window)==2 and
+          all(type(x) in (float,int) and math.isfinite(x) for x in window) and 0<=window[0]<window[1]<=duration):
+        lo,hi=window
+    else:
+        raise ValueError('evaluation_window must be a valid [start,end] interval on the source clock.')
+
+    def checked(document,start,end):
         rows=[{**row,'id':row.get('id',str(i))} for i,row in enumerate(document.get('segments',[]))]
-        if not validate_segments(rows,duration):raise ValueError('Reference and prediction must be valid complete source-time partitions.')
-    ref,pred=reference['segments'],prediction['segments']
-    boundaries=lambda rows: [row['start'] for row in rows]+([duration] if rows else [])
-    baseline=[{'start':0,'end':duration,'group':'A'}] if duration else []
-    legacy=None
+        if any(type(row.get(k)) not in (int,float) for row in rows for k in ('start','end')):
+            raise ValueError('Segments must use numeric source times.')
+        relative=[{**r,'start':r['start']-start,'end':r['end']-start} for r in rows]
+        if not validate_segments(relative,end-start):
+            raise ValueError('Reference and prediction must each partition their complete declared source-time range.')
+        return rows
+    def clip(rows):
+        return [{**r,'start':max(lo,r['start']),'end':min(hi,r['end'])}
+                for r in rows if r['start']<hi and r['end']>lo]
+    ref=checked(reference,lo,hi)
+    pred=clip(checked(prediction,0.,duration))
+    boundaries=lambda rows: [row['start'] for row in rows]+([hi] if rows else [])
+    baseline=[{'start':lo,'end':hi,'group':'A'}] if hi>lo else []
+    legacy=legacy_groups=None
     if (isinstance(bar_starts,list) and bar_starts
             and all(type(value) in (int,float) and 0 <= value < duration for value in bar_starts)
             and all(a < b for a,b in zip(bar_starts,bar_starts[1:]))):
         # Historical baseline exists only in the evaluator, never in inference.
-        index=0;cuts=[0.];lengths=(4,8,8,8,8,8,8,4)
+        plan=((4,'intro'),(8,'verse'),(8,'chorus'),(8,'verse'),(8,'chorus'),(8,'bridge'),(8,'chorus'),(4,'outro'))
+        index=step=0;start=0.;template=[]
         while index<len(bar_starts):
-            for length in lengths:
-                index+=length
-                if index<len(bar_starts) and 0<bar_starts[index]<duration:cuts.append(bar_starts[index])
-        cuts.append(duration)
-        legacy={str(t):boundary_metrics(boundaries(ref),cuts,t) for t in (.5,3.)}
+            length,label=plan[step%len(plan)];index+=length;step+=1
+            end=bar_starts[index] if index<len(bar_starts) else duration
+            if end>start:template.append({'start':start,'end':end,'group':label})
+            start=end
+        scored_template=clip(template)
+        legacy={str(t):boundary_metrics(boundaries(ref),boundaries(scored_template),t) for t in (.5,3.)}
+        legacy_groups=group_metrics(ref,scored_template)
     elif grid_source != 'unavailable':
         grid_source = 'invalid ' + grid_source
-    return {'duration':duration,'segments':{'reference':len(ref),'predicted':len(pred)},
+    return {'duration':duration,'scored_seconds':hi-lo,'scored_source_window':[lo,hi],
+            'one_group_boundaries':{str(t):boundary_metrics(boundaries(ref),boundaries(baseline),t) for t in (.5,3.)},
+            'legacy_template_groups':legacy_groups,'segments':{'reference':len(ref),'predicted':len(pred)},
             'boundaries':{str(t):boundary_metrics(boundaries(ref),boundaries(pred),t) for t in (.5,3.)},
             'groups':group_metrics(ref,pred),'one_group_baseline':group_metrics(ref,baseline),
             'roles':role_metrics(ref,pred),'reference_status':reference_status,

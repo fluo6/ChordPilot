@@ -6,19 +6,28 @@ import re
 from pathlib import Path
 
 
-def match(reference, predicted, tolerance):
+def match(reference, predicted, tolerance, *, trace=None):
     """Maximum-cardinality monotonic match for sorted point times and fixed tolerance."""
     i = j = count = 0
     while i < len(reference) and j < len(predicted):
         delta = predicted[j] - reference[i]
         if abs(delta) <= tolerance + 1e-12:
+            if trace is not None:
+                trace["matched"].append([reference[i], predicted[j]])
             i += 1
             j += 1
             count += 1
         elif delta < 0:
+            if trace is not None:
+                trace["extra_prediction"].append(predicted[j])
             j += 1
         else:
+            if trace is not None:
+                trace["missed_reference"].append(reference[i])
             i += 1
+    if trace is not None:
+        trace["extra_prediction"].extend(predicted[j:])
+        trace["missed_reference"].extend(reference[i:])
     return count
 
 
@@ -38,7 +47,7 @@ def validate_spans(spans, duration):
         raise ValueError("expected ordered, nonoverlapping half-open windows")
 
 
-def audit(reference, prediction, tolerances):
+def audit(reference, prediction, tolerances, *, trace_points=False):
     source = reference["source_sha256"]
     duration = reference["duration_s"]
     if not re.fullmatch(r"[a-f0-9]{64}", source) or source != prediction["source_sha256"]:
@@ -93,8 +102,14 @@ def audit(reference, prediction, tolerances):
         if windows:
             row["point_scores"] = {}
             for tolerance in tolerances:
-                total = sum(match(r, p, tolerance) for r, p in parts)
+                # Optional time pairs use the same monotonic match, never a new offset
+                # fit or nearest-neighbour pass. Excluded uncertainty is never a miss.
+                traces = [dict(bounds=w, matched=[], missed_reference=[], extra_prediction=[])
+                          for w in windows] if trace_points else None
+                total = sum(match(r, p, tolerance, trace=traces[i] if traces is not None else None)
+                            for i, (r, p) in enumerate(parts))
                 row["point_scores"][f"{tolerance * 1000:g}ms"] = dict(
+                    **({"windows": traces} if traces is not None else {}),
                     reference=n_ref, predicted=n_pred, matched=total,
                     precision=total / n_pred if n_pred else None,
                     recall=total / n_ref if n_ref else None,
@@ -108,9 +123,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("prediction", type=Path)
+    parser.add_argument("--trace-points", action="store_true",
+                        help="list matched, missed reference and extra prediction times within each scored window")
     args = parser.parse_args()
     read = lambda path: json.loads(path.read_text(encoding="utf-8"))
-    print(json.dumps(audit(read(args.reference), read(args.prediction), [.05, .07]), indent=2))
+    print(json.dumps(audit(read(args.reference), read(args.prediction), [.05, .07], trace_points=args.trace_points), indent=2))
 
 
 if __name__ == "__main__":
