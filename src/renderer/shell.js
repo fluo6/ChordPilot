@@ -1005,26 +1005,19 @@ function setTimelineFollow(value) {
 
 function formatTimelineTransportTime(value) {
   const total = Math.max(0, Number(value) || 0);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = Math.floor(total % 60);
-  const centiseconds = Math.floor((total % 1) * 100);
+  const ticks = Math.floor(total * 100 + 1e-8);
+  const hours = Math.floor(ticks / 360000);
+  const minutes = Math.floor((ticks % 360000) / 6000);
+  const seconds = Math.floor((ticks % 6000) / 100);
+  const centiseconds = ticks % 100;
   const clock = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centiseconds).padStart(2, "0")}`;
   return hours ? `${hours}:${clock}` : clock;
 }
 
 function timelineBeatLabel(bar, index, time) {
-  const beats = beatsPerBar(bar);
-  const start = Number(bar?.start) || 0;
-  const tempo = Number(state.chart?.tempo) || 120;
-  const fallbackLength = (60 / tempo) * beats;
-  const end = Math.max(start, barEndTime(index) || start + fallbackLength);
-  const beatLength = (end - start) / Math.max(1, beats);
-  if (!Number.isFinite(beatLength) || beatLength <= 0) {
-    return "-";
-  }
-  const beat = Math.max(1, Math.min(beats, Math.floor((Math.max(0, time - start) / beatLength)) + 1));
-  return `${beat} / ${beats}`;
+  const beat = beatNumberAtTime(index, time);
+  const { beats } = chordBeatLayout(bar, barEndTime(index), { time_signature: state.chart.time_signature });
+  return beat ? `${beat} / ${beats}` : "-";
 }
 
 function updateTimelineTransportInfo() {
@@ -1032,19 +1025,23 @@ function updateTimelineTransportInfo() {
     return;
   }
 
-  const time = elements.audioPlayer.currentTime || 0;
-  const duration = Number(elements.audioPlayer.duration);
+  const rate = Number(state.audioPreview?.tempoRate) || 1;
+  const time = (elements.audioPlayer.currentTime || 0) * rate;
+  const duration = Number(elements.audioPlayer.duration) * rate;
   const playState = elements.audioPlayer.paused ? (time > 0 ? "Paused" : "Stopped") : "Playing";
   elements.timelineTransportInfo.classList.toggle("playing", playState === "Playing");
   elements.timelinePlayState.textContent = playState;
   const displayDuration = Number.isFinite(duration) ? duration : (hasChart() ? getChartDuration() : 0);
   elements.timelineTimeText.textContent = `${formatTimelineTransportTime(time)} / ${formatTimelineTransportTime(displayDuration)}`;
 
-  const index = findActiveBarIndex(time);
+  const index = findPlaybackBarIndex(time);
   const bar = hasChart() && index >= 0 ? state.chart.bars[index] : null;
   elements.timelineBarText.textContent = bar ? String(bar.number || index + 1) : "-";
   elements.timelineBeatText.textContent = bar ? timelineBeatLabel(bar, index, time) : "-";
-  elements.timelineChordText.textContent = bar ? `${barChordText(bar)}${bar.section ? ` - ${bar.section}` : ""}` : "-";
+  const events = bar ? chordEventsForBar(index, { readOnly: true }) : [];
+  const terminalEnd = bar && index === state.chart.bars.length - 1 ? playbackBarEndTime(index) : undefined;
+  const active = events[activeChordEvent(events, time, terminalEnd)];
+  elements.timelineChordText.textContent = active ? `${displayChordSymbol(active.chord)}${bar.section ? ` - ${bar.section}` : ""}` : "-";
 }
 
 function setTimelineZoom(value, anchorTime = elements.audioPlayer.currentTime || 0, anchorClientX = null) {

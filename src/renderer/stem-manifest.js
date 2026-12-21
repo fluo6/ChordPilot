@@ -6,10 +6,14 @@ const StemManifest = (() => {
   const rows = value => Array.isArray(value) ? value : [];
   const inferredRoles = new Map([
     ["other", "accompaniment"], ["other_residual", "residual_accompaniment"],
-    ["vocals", "vocals"], ["vocals_lead", "lead_vocal"], ["drums", "drums"], ["bass", "bass"], ["piano", "keys"], ["guitar", "guitar"]
+    ["vocals", "vocals"], ["vocals_lead", "lead_vocal"], ["vocals_backing", "backing_vocal"], ["drums", "drums"], ["bass", "bass"], ["piano", "keys"], ["guitar", "guitar"]
   ]);
   const parts = new Set(["piano", "guitar", "other_residual"]);
   const usable = stem => stem && stem.exists !== false && stem.status !== "missing" && (stem.id || stem.path || stem.url);
+
+  function combinedVocalLane(bundle) {
+    return rows(bundle?.stems).find(stem => stem?.name === "vocals" && usable(stem));
+  }
 
   function isolatedLeadLane(bundle) {
     if (!bundle?.ok) return undefined;
@@ -24,7 +28,9 @@ const StemManifest = (() => {
     for (const [stemRows, isExtra] of [[rows(bundle.stems), false], [rows(bundle.extra_stems), true]]) {
       for (const stem of stemRows) {
         const id = cleanId(stem?.name);
-        if (id && !candidates.has(id)) candidates.set(id, { isExtra, stem });
+        if (id && (!candidates.has(id) || (!usable(candidates.get(id).stem) && usable(stem)))) {
+          candidates.set(id, { isExtra, stem });
+        }
       }
     }
     const overrides = new Map();
@@ -39,8 +45,8 @@ const StemManifest = (() => {
     }
     const lanes = [...candidates].map(([id, { isExtra, stem }]) => {
       const old = overrides.get(id);
-      const role = cleanId(old?.role) || cleanId(stem?.role) || inferredRoles.get(id) || "other_instrument";
-      const laneModel = cleanModel(old?.model) || cleanModel(stem?.model)
+      const role = cleanId(stem?.role) || cleanId(old?.role) || inferredRoles.get(id) || "other_instrument";
+      const laneModel = cleanModel(stem?.model) || cleanModel(old?.model)
         || (id === "vocals" ? cleanModel(bundle.vocal_model) : "") || model;
       const knownPart = isExtra && parts.has(id);
       const parent = cleanId(old?.parent) || (knownPart ? "other" : "");
@@ -76,6 +82,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, isolatedLeadLane };
+  return { withStemManifest, mixStemPlayers, usable, combinedVocalLane, isolatedLeadLane };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

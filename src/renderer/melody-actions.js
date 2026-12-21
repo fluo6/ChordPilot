@@ -1,5 +1,5 @@
 function hasVocalStem(chart=state.chart) {
-  return Boolean(chart?.stems?.ok&&chart.stems.stems?.some(stem=>stem.name==='vocals'&&(stem.path||stem.id)&&stem.status!=='missing'));
+  return Boolean(chart?.stems?.ok && StemManifest.combinedVocalLane(chart.stems));
 }
 
 async function runMelodyJob(prepare=false,force=false,source='vocals') {
@@ -21,8 +21,7 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
           (chart.melody.source || 'vocals')===(result.source || 'vocals') &&
           JSON.stringify(chart.melody.events)===JSON.stringify(result.events))
         result.voice_review=chart.melody.voice_review;
-      const estimate=result.source==='vocals_lead' && chart.stems?.extra_stems?.some(stem =>
-        stem?.name==='vocals_lead' && stem.model==='Karaoke 2 estimate');
+      const estimate=result.source==='vocals_lead' && StemManifest.isolatedLeadLane(chart.stems)?.model==='Karaoke 2 estimate';
       chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':estimate?' · lead estimate (may include backing voices)':result.source==='vocals_lead'?' · isolated lead':''}`);
     }
     addJob(`${label} complete`,'done');
@@ -36,7 +35,7 @@ async function prepareMelodyStems(){return runMelodyJob(true);}
 function preserveMelodyAnalysis(chart,previousChart) {
   if(!previousChart?.melody?.ok)return;
   const isolated=previousChart.melody.source==='vocals_lead';
-  const vocal=value=>isolated?value?.stems?.extra_stems?.find(stem=>stem.name==='vocals_lead'&&stem.exists!==false&&stem.status!=='missing'):value?.stems?.stems?.find(stem=>stem.name==='vocals');
+  const vocal = value => isolated ? StemManifest.isolatedLeadLane(value?.stems) : StemManifest.combinedVocalLane(value?.stems);
   const before=vocal(previousChart),after=vocal(chart);
   const same=before&&after&&(before.id||before.path)===(after.id||after.path);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};

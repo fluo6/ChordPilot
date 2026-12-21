@@ -19,7 +19,8 @@ function renderTimeline() {
     ensureStemPlayersForTimeline(state.chart.stems);
   }
   const extraStems = Array.isArray(state.chart.stems?.extra_stems) ? state.chart.stems.extra_stems : [];
-  const extraLabel = extraStems.length ? ` (+${extraStems.length} isolated)` : "";
+  const extraCount = new Set(extraStems.filter(StemManifest.usable).map(stem => stem.name)).size;
+  const extraLabel = extraCount ? ` (+${extraCount} extra)` : "";
   const stemText = stems.length ? ` - ${stems.length} stems${extraLabel}` : "";
   const lyricCount = lyricEntries().length;
   const lyricText = lyricCount ? ` - ${lyricCount} lyric lines` : "";
@@ -43,14 +44,16 @@ function renderTimeline() {
   elements.visualStemLanes.appendChild(fullMixLane);
 
   const descriptions = typeof StemManifest === "undefined" ? [] : StemManifest.withStemManifest(state.chart.stems)?.manifest?.lanes || [];
-  const roles = new Map(descriptions.map(lane => [lane.id, lane.role]));
-  const seen = new Set();
-  [...stems, ...extraStems].forEach((stem) => {
-    if (!stem?.name || seen.has(stem.name)) return;
-    seen.add(stem.name);
+  const laneMetadata = new Map(descriptions.map(lane => [lane.id, lane]));
+  const selected = new Map();
+  for (const stem of [...stems, ...extraStems]) {
+    if (stem?.name && (!selected.has(stem.name) || (!StemManifest.usable(selected.get(stem.name)) && StemManifest.usable(stem)))) selected.set(stem.name, stem);
+  }
+  selected.forEach((stem) => {
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
-    const displayName = stemLaneLabel(stem.name, extraStems.length > 0, roles.get(stem.name));
+    const meta = laneMetadata.get(stem.name);
+    const displayName = stemLaneLabel(stem.name, extraStems.length > 0, meta?.role, meta?.model) + (StemManifest.usable(stem) ? "" : " (unavailable)");
     buildLane(lane, { name: stem.name, displayName, waveform: stem.waveform || [], type: "waveform" });
     elements.visualStemLanes.appendChild(lane);
   });

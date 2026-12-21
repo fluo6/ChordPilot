@@ -2,29 +2,10 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
-const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
-async function audioDigest(file) {
-  const hash = crypto.createHash("sha256");
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-async function usableLeadFile(lead, vocals) {
-  if (typeof lead !== "string" || !lead || (vocals && path.resolve(lead) === path.resolve(vocals))) return false;
-  try {
-    const file = fs.lstatSync(lead, {bigint:true});
-    if (!file.isFile() || file.size === 0n) return false;
-    // Distinct paths may be hard links to the very same combined-vocals recording.
-    const parent = vocals ? fs.statSync(vocals, {bigint:true, throwIfNoEntry:false}) : undefined;
-    if (!parent || file.size !== parent.size) return true;
-    if (file.ino !== 0n && file.ino === parent.ino && file.dev === parent.dev) return false;
-    // A copied mix can have a new inode. Only compare content on explicit lead requests.
-    const [candidate, mix] = await Promise.all([audioDigest(lead), audioDigest(vocals)]);
-    return candidate !== mix;
-  } catch { return false; }
-}
+const { usableLeadFile } = require("./vocal-source");
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
 
@@ -693,19 +674,28 @@ function createChordPilotServices({
     });
   }
 
-  function enrichChartPayload(payload) {
+  async function enrichChartPayload(payload) {
     if (payload && payload.stems) {
       if (Array.isArray(payload.stems.stems)) {
-        payload.stems.stems = payload.stems.stems.map((stem) => ({
-          ...stem,
-          url: stem.path ? makeUrl(stem.path) : "",
-        }));
+        payload.stems.stems = payload.stems.stems.map((stem) => {
+          if (stem.name === "vocals" && stem.path) {
+            const file = fs.statSync(stem.path, {throwIfNoEntry:false});
+            const exists = Boolean(file?.isFile() && file.size);
+            return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
+          }
+          return { ...stem, url: stem.path ? makeUrl(stem.path) : "" };
+        });
       }
       if (Array.isArray(payload.stems.extra_stems)) {
-        payload.stems.extra_stems = payload.stems.extra_stems.map((stem) => ({
-          ...stem,
-          ...(stem.path ? { exists: fs.existsSync(stem.path) } : {}),
-          url: stem.path ? makeUrl(stem.path) : "",
+        const combined = combinedVocalLane(payload.stems)?.path;
+        payload.stems.extra_stems = await Promise.all(payload.stems.extra_stems.map(async (stem) => {
+          const isVoicePart = stem.name === "vocals_lead" || stem.name === "vocals_backing";
+          const exists = stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : fs.existsSync(stem.path));
+          return {
+            ...stem,
+            ...(stem.path ? { exists } : {}),
+            url: exists ? makeUrl(stem.path) : "",
+          };
         }));
       }
       payload.stems = withStemManifest(payload.stems);
@@ -822,7 +812,7 @@ function createChordPilotServices({
   }
 
   async function analyze({ audioPath, mode = "fast", options = {} } = {}) {
-    const chart = enrichChartPayload(
+    const chart = await enrichChartPayload(
       await runBackend([
         "analyze",
         audioPath,
@@ -849,7 +839,9 @@ function createChordPilotServices({
   function rememberStudySources(audioPath, chart) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
-    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead').map((stem) => [stem.name, stem.path]));
+    const paths = Object.fromEntries(stems.filter((stem) => stem?.path && stem.name !== 'vocals_lead' && stem.name !== 'vocals').map((stem) => [stem.name, stem.path]));
+    const combined = combinedVocalLane({stems});
+    if (combined?.path) paths.vocals = combined.path;
     const lead = isolatedLeadLane(chart?.stems);
     if (lead?.path) paths.vocals_lead = lead.path;
     studySourcePaths.set(path.resolve(audioPath), paths);
@@ -880,7 +872,7 @@ function createChordPilotServices({
       }
       if (options.dereverb === true) cliArgs.push('--dereverb');
     }
-    const stems = enrichChartPayload({stems:await runBackend(cliArgs)}).stems;
+    const stems = (await enrichChartPayload({stems:await runBackend(cliArgs)})).stems;
     if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
     rememberStudySources(audioPath,{stems});
     return stems;
@@ -1002,7 +994,7 @@ function createChordPilotServices({
       };
     }
     if (session?.chart) {
-      session.chart = enrichChartPayload(session.chart);
+      session.chart = await enrichChartPayload(session.chart);
     }
     rememberStudySources(session?.audio?.path, session?.chart);
     return { path: sessionPath, session };

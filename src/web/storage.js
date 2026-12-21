@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { withStemManifest, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
@@ -412,7 +412,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
     const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
     const associations = { ...(record.study_stems || {}) };
+    const combined = combinedVocalLane({stems});
+    if (!combined && stems?.some(stem => stem.name === 'vocals')) delete associations.vocals;
     for (const stem of stems || []) {
+      if (stem.name === "vocals" && stem !== combined) continue;
       const media = readMedia(stem.id);
       if (!media || media.kind !== "stem" || !["bass", "other", "vocals", "drums"].includes(stem.name)) {
         throw new StorageError("INVALID_STUDY", "Selected stem is unavailable.");
@@ -578,6 +581,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!Array.isArray(stems)) return stems;
     return Promise.all(stems.map(async (stem) => {
       const safeStem = redactPaths(stem);
+      // A rejected copy still exists on disk. Registering it would restore
+      // its media URL and make it playable again on the next session open.
+      if (optional && stem?.exists === false && !stem.id) return safeStem;
       let media;
       try { media = await normalizeMedia(stem, "stem", options); }
       catch (error) {

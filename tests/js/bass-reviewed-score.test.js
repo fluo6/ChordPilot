@@ -38,3 +38,37 @@ for(const strings of [4,5]){
  assert.equal(read(chart,strings).ties,0);
  });
 }
+
+function withinBar(firstEnd,secondStart) {
+ return {duration:2,time_signature:'4/4',tempo:120,bars:[{number:1,start:0,bass_events:[
+  {start:0,end:firstEnd,midi:40,attack_start:0,confidence:1},
+  {start:secondStart,end:.9,midi:43,attack_start:secondStart,confidence:1}
+ ]}]};
+}
+function writtenGap(chart,strings){
+ const bar=chart.bars[0],notes=grid.bassChartNotes(chart,strings)[0],model=grid.bassRhythm(notes,bar,chart.duration,chart);
+ const fixture={kind:'bass',chart,strings,mode:'both',measures:[{bar,number:1,start:0,end:chart.duration,notes,model,chords:[]}]};
+ const score=createScore(alpha,fixture),{tickToTime}=require('../../src/renderer/alphatab-score.js');
+ return score.audit.filter(a=>a.source.sourceIndex===null).map(a=>[tickToTime(fixture,a.beat.absolutePlaybackStart),tickToTime(fixture,a.beat.absolutePlaybackStart+a.beat.playbackDuration)]);
+}
+for(const strings of [4,5]){
+ test('a representable rest from a reviewed release is not filled by score articulation smoothing on '+strings+' strings',()=>{
+  const chart=withinBar(.34,.34),raw=JSON.stringify(chart.bars[0].bass_events);
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:0,end:.30,midi:40},{start:.34,end:.9,midi:43}]);
+  const exported=midiExportData(chart,'bass-reviewed').bars[0].bass_events;
+  assert.equal(exported[0].end,.30);assert.equal(exported[0].reviewed_end,true);assert.equal(exported[1].start,.34);
+  assert.ok(writtenGap(chart,strings).some(([a,b])=>Math.abs(a-.25)<1e-6&&Math.abs(b-.375)<1e-6),'score has no representable rest from the corrected release');
+  assert.equal(JSON.stringify(chart.bars[0].bass_events),raw);
+ });
+ test('a representable rest from a reviewed next onset is not filled by score articulation smoothing on '+strings+' strings',()=>{
+  const chart=withinBar(.30,.30);
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:0,end:.30,midi:40},{start:.34,end:.9,midi:43}]);
+  const exported=midiExportData(chart,'bass-reviewed').bars[0].bass_events;
+  assert.equal(exported[0].end,.30);assert.equal(exported[1].start,.34);assert.equal(exported[1].reviewed_start,true);
+  assert.ok(writtenGap(chart,strings).some(([a,b])=>Math.abs(a-.25)<1e-6&&Math.abs(b-.375)<1e-6),'score has no representable rest from the corrected onset');
+ });
+ test('unchanged automatic articulation gaps still smooth on '+strings+' strings',()=>{
+  const chart=withinBar(.30,.34);
+  assert.equal(writtenGap(chart,strings).some(([a,b])=>Math.abs(a-.25)<1e-6&&Math.abs(b-.375)<1e-6),false);
+ });
+}

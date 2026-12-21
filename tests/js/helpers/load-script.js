@@ -5,6 +5,9 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..", "..", "..");
 
 function loadScript(relativePath, exportNames, globals = {}) {
+  if (relativePath === "src/renderer/bars.js" && !globals.chordBeatLayout) {
+    globals = {...globals, chordBeatLayout:loadScript("src/renderer/chart-layout.js",["chordBeatLayout"]).chordBeatLayout};
+  }
   const filename = path.join(root, relativePath);
   const prelude = relativePath === "src/renderer/stems.js"
     ? fs.readFileSync(path.join(root, "src/renderer/stem-manifest.js"), "utf8") + "\n" : "";
