@@ -215,8 +215,10 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     let release=quantize(note.end,held(note));
     const next=notes[index+1],gap=next ? next.start-note.end : Infinity;
     // A detector-sized articulation gap inside a held phrase is not a written
-    // rest. Short notes retain the finer grid and their separate source IDs.
-    if(held(note) && gap>=0 && gap<=Math.min(.05,(barEnd-bar.start)/beats*.12)) {
+    // rest, unless a performer explicitly corrected one of its edges.
+    // Short notes retain the finer grid and their separate source IDs.
+    if(held(note) && !note.reviewed_end && !next?.reviewed_start
+      && gap>=0 && gap<=Math.min(.05,(barEnd-bar.start)/beats*.12)) {
       release=quantize(next.start,held(next));
     }
     const end=Math.max(0,Math.min(totalUnits-remaining,Math.max(release,confirmedShort(note)?start+1:0)));
