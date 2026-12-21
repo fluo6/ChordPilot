@@ -19,3 +19,19 @@ test('combined reviewed export asks native picker, not the unsaved chart path', 
   assert.deepEqual(plain(dispatched),[['all',null,'with-accompaniment']]);
   assert.match(statuses.at(-1), /3 reviewed drum attacks/);
 });
+test('edited combined mode uses a sanitised projection and forwards current fingerprints', async () => {
+  const called=[], errors=[], statuses=[];
+  const chart={bars:[],title:'Test',beat_times:[],melody:{ok:true,source:'vocals',fingerprint:'voice'},drums:{ok:true,fingerprint:'kit'},privateMedia:'/private.wav'};
+  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{
+    state:{chart},hasChart:()=>true,syncMetaToState:()=>{},beginLoading:()=>()=>{},setStatus:s=>statuses.push(s),
+    showErrorDialog:(_,error)=>errors.push(String(error)),document:{getElementById:()=>({value:'all-edited-with-contour-and-drum-velocity-piano'})},
+    reviewedDrumTrack:()=>[],reviewedMelodyTrack:()=>[],
+    window:{chordPilot:{exportReviewedMelodyMidi:(...args)=>{called.push(plain(args));return {reviewed_attacks:2,skipped_reviewed_attacks:1,matched_contours:3,unmatched_contours:4};}}}
+  });
+  await exportChart('midi');
+  assert.deepEqual(errors,[]);assert.equal(called.length,1);const [track,p,mode]=called[0];
+  assert.equal(track,'all');assert.equal(mode,'with-accompaniment');assert.equal(p.midi_track,'all');
+  assert.equal(p.drums.fingerprint,'kit');assert.equal(p.melody.fingerprint,'voice');assert.equal(p.melody.source,'vocals');assert.equal('privateMedia' in p,false);
+  assert.match(statuses.at(-1),/Drum attacks skipped: 1.*Contours matched: 3, skipped: 4/);
+  chart.drums.stale=true;await exportChart('midi');assert.equal(called.length,1);assert.match(errors.at(-1), /Reanalyse Drums/);
+});

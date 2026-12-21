@@ -346,8 +346,8 @@ ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplat
 
 ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedProjection, combinedMode) => {
   if (!["melody", "all"].includes(track)) throw Error("Choose lead melody or all detected tracks.");
-  if (combinedMode != null && (!["tracks", "with-accompaniment"].includes(combinedMode) || track !== "all" || editedProjection)) {
-    throw Error("Combined review needs all tracks from the unedited saved session.");
+  if (combinedMode != null && (!["tracks", "with-accompaniment"].includes(combinedMode) || track !== "all")) {
+    throw Error("Combined review needs all tracks from the matching saved session.");
   }
   const chooseJson = async (title) => {
     const result = await dialog.showOpenDialog(mainWindow, {

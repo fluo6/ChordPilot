@@ -17,11 +17,28 @@ function transcriptionBasis(chart,bar,end,kind) {
     transcriptionRawEvents(chart,bar,end,kind).map(event=>fields.map(field=>event[field]))]);
 }
 
-function effectiveTranscriptionEvents(chart,bar,end,kind) {
+function effectiveTranscriptionEvents(chart,bar,end,kind,bassPhraseBar) {
   const entry=bar.transcription_review?.[kind];
-  const source=kind!=='chords' && entry?.events && entry.basis===transcriptionBasis(chart,bar,end,kind)
-    ? entry.events : transcriptionRawEvents(chart,bar,end,kind);
-  return JSON.parse(JSON.stringify(source));
+  const valid=kind!=='chords' && entry?.events && entry.basis===transcriptionBasis(chart,bar,end,kind);
+  const source=valid ? entry.events : transcriptionRawEvents(chart,bar,end,kind);
+  const result=JSON.parse(JSON.stringify(source));
+  if(!valid || kind!=='bass' || !Number.isInteger(bassPhraseBar))return result;
+  // Keep the raw review editor untouched. Both exported MIDI and the displayed
+  // phrase must resolve the same original attack and the same edited edges.
+  const raw=bar.bass_events || [],next=chart.bars[bassPhraseBar+1]?.bass_events || [];
+  for(const note of result) {
+    if(note.end===end && (note.attack_start ?? note.start)===note.start) {
+      const matches=raw.filter(source=>source?.midi===note.midi && source.end===end && Number.isFinite(source.attack_start) &&
+        next.some(tail=>tail?.midi===note.midi && tail.start===end && tail.attack_start===source.attack_start));
+      if(matches.length===1 && !result.some(other=>other!==note && other.midi===note.midi &&
+        other.start<end && other.end>Math.max(bar.start,matches[0].start)))note.attack_start=matches[0].attack_start;
+    }
+    const originals=raw.filter(source=>source?.midi===note.midi &&
+      (source.attack_start ?? source.start)===(note.attack_start ?? note.start));
+    if(!originals.some(source=>source.start===note.start))note.reviewed_start=true;
+    if(!originals.some(source=>source.end===note.end))note.reviewed_end=true;
+  }
+  return result;
 }
 
 function captureDetectedChords(bar,end,offset=0) {
@@ -125,7 +142,7 @@ function hasReviewedBassEvents(chart,bar,end) {
 }
 
 function reviewedBassTrack(chart) {
-  return chart.bars.flatMap((bar,i)=>effectiveTranscriptionEvents(chart,bar,chart.bars[i+1]?.start ?? chart.duration,'bass'));
+  return chart.bars.flatMap((bar,i)=>effectiveTranscriptionEvents(chart,bar,chart.bars[i+1]?.start ?? chart.duration,'bass',i));
 }
 
 function reviewedMelodyTrack(chart) {

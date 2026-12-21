@@ -35,9 +35,12 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   const notes = [];
   const merge=source=>source.sort((a,b)=>a.start-b.start).reduce((merged,note)=>{
     const previous=merged.at(-1);
-    if(previous?.midi===note.midi && note.start<=previous.end+.005
+    // Preserve an explicitly edited rest, even when the display grid cannot draw it.
+    const joinTolerance=previous?.reviewed_end || note.reviewed_start ? 0 : .005;
+    if(previous?.midi===note.midi && note.start<=previous.end+joinTolerance
       && (note.attack_start===undefined || note.attack_start===previous.attack_start)) {
-      previous.end=Math.max(previous.end,note.end);
+      if(note.end>previous.end){previous.end=note.end;previous.reviewed_end=note.reviewed_end;}
+      else if(note.end===previous.end && note.reviewed_end)previous.reviewed_end=true;
       if(note.manual || previous.manual) {previous.manual=true;delete previous.confidence;}
     }
     else merged.push({...note});
@@ -69,8 +72,8 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   const merged=merge(notes);
   if(Array.isArray(bassEvents)) for(const note of merged) {
     const sameAttack=other=>note.attack_start===undefined || note.attack_start===other.attack_start;
-    if(note.start===bar.start && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.start<bar.start && other.end>=bar.start-.005)) note.continuesFromPrevious=true;
-    if(note.end===barEnd && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.end>barEnd && other.start<=barEnd+.005)) note.continuesToNext=true;
+    if(note.start===bar.start && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.start<bar.start && other.end>=bar.start-(other.reviewed_end || note.reviewed_start ? 0 : .005))) note.continuesFromPrevious=true;
+    if(note.end===barEnd && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.end>barEnd && other.start<=barEnd+(note.reviewed_end || other.reviewed_start ? 0 : .005))) note.continuesToNext=true;
   }
   return Array.isArray(bassEvents) ? merged : bassFingerings(merged,strings);
 }
