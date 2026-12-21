@@ -241,3 +241,19 @@ test("only a missing web source triggers relink, not a failed encoder",async()=>
     assert.deepEqual(errors,code==="MEDIA_NOT_FOUND"?[]:["Operation failed"]);
   }
 });
+
+test("relink preserves the source cursor through cancellation and a new preview", async () => {
+  const { state, bridge, master, api } = previewSession();
+  state.audio = null;
+  state.unlinkedSourceTime = 10;
+  Object.defineProperty(master, "src", { set() { this.currentTime = 0; } });
+  bridge.chooseAudio = async () => null;
+  await api.applyAudioPreview();
+  assert.equal(state.unlinkedSourceTime, 10);
+  bridge.chooseAudio = async () => source("restored.wav");
+  api.context.audioTempoRate = () => .8;
+  bridge.processAudio = async () => ({ ...preview("restored.wav"), tempoRate: .8 });
+  await api.applyAudioPreview();
+  assert.equal(master.currentTime, 12.5);
+  assert.equal(state.unlinkedSourceTime, null);
+});

@@ -380,3 +380,21 @@ test("Passage Lab auditions the same first playable take as Timeline, after any 
     assert.equal(studyOriginalSources().bass, expected);
   }
 });
+
+test("web range requests identify the auditioned take and exclude missing lanes", async () => {
+  let request;
+  const env = environment({ bridge: { isWebRuntime: true, async analyzeRange(payload) {
+    request = payload;
+    return { range: [1, 2], sources: payload.sources };
+  } } });
+  const first = { name: "bass", id: "first", url: "/first" };
+  env.state.chart.stems.stems = [first, { name: "bass", id: "second", url: "/second" }];
+  env.state.study.draft.sources = ["bass"];
+  env.setStudyRange(1, 2);
+  await env.analyzeStudySelection();
+  assert.deepEqual(plain(request.expectedStemIds), { bass: "first" });
+  request = null;
+  env.state.chart.stems.stems = [{ ...first, status: "missing" }];
+  await env.analyzeStudySelection();
+  assert.equal(request, null);
+});

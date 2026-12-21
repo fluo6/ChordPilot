@@ -166,6 +166,7 @@
     async analyzeRange(payload = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,
+        expectedStemIds: payload.expectedStemIds,
         start: payload.start, end: payload.end, options: payload.options || {}
       });
       return result.result;

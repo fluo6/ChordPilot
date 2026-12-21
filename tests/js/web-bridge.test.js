@@ -129,17 +129,18 @@ test("analyze translates renderer audio references into media IDs", async () => 
   }]);
 });
 
-test("range analysis sends only semantic sources and opaque original media ID", async () => {
+test("range analysis sends semantic sources and opaque media IDs without local paths", async () => {
   let body;
   const runtime = bridgeEnvironment({ fetch: async (url, init) => {
     assert.equal(url, "/api/analyze-range"); body = JSON.parse(init.body);
     return response({ result: { chord: "C/E" } });
   } });
-  const result = await runtime.bridge.analyzeRange({ audioPath: "source-id", sources: ["bass", "other"], start: .2, end: .8, options: { song_key: "C" }, sourcePaths: { bass: "/untrusted.wav" } });
+  const result = await runtime.bridge.analyzeRange({ audioPath: "source-id", sources: ["bass", "other"], start: .2, end: .8, options: { song_key: "C" }, expectedStemIds: { bass: "a", other: "b" }, sourcePaths: { bass: "/untrusted.wav" } });
   assert.equal(result.chord, "C/E");
   assert.equal(body.mediaId, "source-id");
   assert.deepEqual(body.sources, ["bass", "other"]);
   assert.equal(body.sourcePaths, undefined);
+  assert.deepEqual(body.expectedStemIds, { bass: "a", other: "b" });
 });
 
 test("onBackendLog closes EventSource when unsubscribed", () => {

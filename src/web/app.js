@@ -334,15 +334,15 @@ function createWebApp({
   }));
 
   app.post("/api/analyze-range", asyncRoute(async (req, res) => {
-    const { mediaId, sources, start, end, options = {} } = req.body || {};
+    const { mediaId, sources, expectedStemIds, start, end, options = {} } = req.body || {};
     try { validateStudyInputs(sources, start, end); } catch (error) { throw new HttpError(400, "INVALID_STUDY", error.message); }
     if (!options || typeof options !== "object" || Array.isArray(options)) throw new HttpError(400, "INVALID_STUDY", "Study settings must be an object.");
     await resolveMedia(mediaId);
-    storage.resolveStudySources(mediaId, sources);
+    storage.resolveStudySources(mediaId, sources, expectedStemIds);
     logBroker.publish("study: queued");
     const result = await queue.enqueue("Local Study", async () => {
       const media = await resolveMedia(mediaId);
-      const sourcePaths = storage.resolveStudySources(mediaId, sources);
+      const sourcePaths = storage.resolveStudySources(mediaId, sources, expectedStemIds);
       logBroker.publish("study: started");
       try {
         return await services.analyzeRange({ audioPath: media.path, sourcePaths, start, end, options });

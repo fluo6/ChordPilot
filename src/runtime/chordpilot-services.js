@@ -845,7 +845,10 @@ function createChordPilotServices({
   function rememberStudySources(audioPath, chart) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
-    const paths = Object.fromEntries(preferredRows(stems).filter((stem) => stem?.path && stem.exists !== false && stem.status !== "missing" && stem.name !== 'vocals_lead' && stem.name !== 'vocals').map((stem) => [stem.name, stem.path]));
+    const paths = Object.fromEntries(preferredRows(stems)
+      .filter(stem => stem.path && stem.exists !== false && stem.status !== "missing"
+        && stem.name !== "vocals_lead" && stem.name !== "vocals")
+      .map(stem => [stem.name, stem.path]));
     const combined = combinedVocalLane({stems});
     if (combined?.path) paths.vocals = combined.path;
     const lead = isolatedLeadLane(chart?.stems);

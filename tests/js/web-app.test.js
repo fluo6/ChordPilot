@@ -1441,3 +1441,23 @@ test('melody endpoint selects only a registered canonical lead on opt-in, and fa
   const fallback=await postJson(runtime,'/api/analyze-melody',{mediaId:song.id,melodySource:'vocals_lead'});
   assert.equal(fallback.status,200);assert.deepEqual(Object.keys(calls.at(-1).sourcePaths),['vocals']);
 });
+
+test("web study refuses a saved take superseded by another analysis of the same song", async t => {
+  let calls = 0;
+  const runtime = await startTestServer(t, { services: {
+    async analyzeRange() { calls++; return { chord: "C" }; }
+  } });
+  const song = await uploadFixture(runtime);
+  const storage = runtime.storage;
+  const sourcePath = storage.resolveMedia(song.id).path;
+  const register = () => storage.registerExisting({ sourcePath, originalName: "bass.wav", kind: "stem" });
+  const a = await register(), b = await register();
+  const request = { mediaId: song.id, sources: ["bass"], start: .2, end: .8, expectedStemIds: { bass: a.id } };
+  storage.associateStudyStems(song.id, [{ name: "bass", id: a.id }]);
+  assert.equal((await postJson(runtime, "/api/analyze-range", request)).status, 200);
+  storage.associateStudyStems(song.id, [{ name: "bass", id: b.id }]);
+  const stale = await postJson(runtime, "/api/analyze-range", request);
+  assert.equal(stale.status, 400);
+  assert.match(stale.body.error.message, /changed/);
+  assert.equal(calls, 1);
+});

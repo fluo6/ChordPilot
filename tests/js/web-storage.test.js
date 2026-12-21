@@ -461,3 +461,33 @@ test("web study registration clears missing or removed alternatives instead of r
   assert.throws(()=>storage.associateStudyStems(song.id,[row(b),row(song)]),/unavailable/);
   assert.equal(selected(),bPath);
 });
+
+test("a truncated stem cannot supersede a playable take on reopen", async t => {
+  const { storage } = await makeStorage(t);
+  const sourcePath = storage.createTempPath(".wav");
+  fs.writeFileSync(sourcePath, "audio");
+  const register = kind => storage.registerExisting({ sourcePath, originalName: "song.wav", kind });
+  const song = await register("source"), a = await register("stem"), b = await register("stem");
+  const stems = [a, b].map(({ id }) => ({ id, name: "bass" }));
+  fs.truncateSync(storage.resolveMedia(a.id).path);
+  storage.associateStudyStems(song.id, stems);
+  assert.equal(storage.resolveStudySources(song.id, ["bass"]).bass, storage.resolveMedia(b.id).path);
+  const saved = await storage.saveSession({ app: "ChordPilot", version: 1, audio: song, chart: { stems: { ok: true, stems } } });
+  assert.equal(saved.session.chart.stems.stems[0].exists, false);
+  assert.ok(saved.session.chart.stems.stems[1].url);
+});
+
+test("an unavailable native bass path leaves the next take usable on web analysis", async t => {
+  const { storage } = await makeStorage(t);
+  const sourcePath = storage.createTempPath(".wav");
+  fs.writeFileSync(sourcePath, "audio");
+  const song = await storage.registerExisting({ sourcePath, originalName: "song.wav", kind: "source" });
+  const chart = await storage.normalizeChart({ stems: { ok: true, stems: [
+    { name: "bass", path: sourcePath + ".gone", exists: false },
+    { name: "bass", path: sourcePath, exists: true }
+  ] } });
+  const [missing, available] = chart.stems.stems;
+  assert.ok(!missing.path && !missing.url && !missing.id);
+  storage.associateStudyStems(song.id, chart.stems.stems);
+  assert.equal(storage.resolveStudySources(song.id, ["bass"]).bass, storage.resolveMedia(available.id).path);
+});

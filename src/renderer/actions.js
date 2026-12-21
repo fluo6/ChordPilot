@@ -3,6 +3,7 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.sessionPath = null;
   if (typeof resetStudyState === "function") resetStudyState();
   state.audio = audio;
+  state.unlinkedSourceTime = null;
   if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
   state.chart = null;
   state.audioPreview = null;
@@ -84,9 +85,13 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     return false;
   }
   const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
+  const sourceTime = state.unlinkedSourceTime ??
+    (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   state.audio = linkedAudio;
+  state.unlinkedSourceTime = null;
   state.audioPreview = null;
   elements.audioPlayer.src = audio.url;
+  elements.audioPlayer.currentTime = sourceTime;
   elements.analyzeBtn.disabled = false;
   updateProjectIdentity("Source audio linked.");
   renderSourceInfo();
@@ -883,7 +888,7 @@ function buildSessionPayload() {
       bassNotationMode: ['tab','notation'].includes(state.bassNotationMode) ? state.bassNotationMode : 'both',
       melodyNotation: melodyNotationSettings(state.melodyNotation),
       detailSectionLayout: state.detailSectionLayout,
-      currentTime: (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
+      currentTime: state.unlinkedSourceTime ?? (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
     }
   };
 }
@@ -968,12 +973,18 @@ function restoreSessionPayload(session) {
 
   clearStems();
   if (typeof restoreStemMixer === "function") restoreStemMixer(session.ui?.stemMixer, state.chart?.stems);
-  if (state.audio?.url && state.audio.exists !== false) {
+  const savedTime = Number(session.ui?.currentTime);
+  const currentTime = Number.isFinite(savedTime) && savedTime > 0 ? savedTime : 0;
+  const sourceReady = state.audio?.url && state.audio.exists !== false;
+  // No media clock is available until the user links the missing source.
+  state.unlinkedSourceTime = sourceReady ? null : currentTime;
+  if (sourceReady) {
     elements.audioPlayer.src = state.audio.url;
     elements.analyzeBtn.disabled = false;
     updateProjectIdentity();
   } else {
     elements.audioPlayer.removeAttribute("src");
+    elements.audioPlayer.load?.();
     elements.analyzeBtn.disabled = true;
     updateProjectIdentity("Session has no audio file.");
   }
@@ -988,8 +999,7 @@ function restoreSessionPayload(session) {
   applyDetailPaneWidth();
   applyTimelineZoom({ render: true });
 
-  const currentTime = Number(session.ui?.currentTime);
-  if (Number.isFinite(currentTime) && currentTime > 0 && state.audio?.url) {
+  if (sourceReady && currentTime > 0) {
     elements.audioPlayer.currentTime = currentTime;
   }
   updateRowState({ scroll: true });

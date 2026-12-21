@@ -392,7 +392,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       kind: String(stored.kind || "generated"),
       name: sanitizeName(stored.name, "media"),
       extension,
-      size: Number(stored.size) || stats.size,
+      size: stats.size,
       url: `/api/media/${mediaId}`,
       createdAt: String(stored.createdAt || "")
     }, filePath);
@@ -411,8 +411,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
     const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-    // Only backend-normalized complete manifests reach this method. Rebuild, rather
-    // than retain an old association when a lane vanishes on reanalysis.
+    // Rebuild from the backend manifest so removed lanes lose their associations.
     const associations = {};
     const available = [];
     for (const stem of stems || []) {
@@ -459,7 +458,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return resolveStudySources(mediaId, ['vocals']);
   }
 
-  function resolveStudySources(mediaId, names) {
+  function resolveStudySources(mediaId, names, expectedStemIds) {
     const { validateStudyInputs } = require("../runtime/chordpilot-services");
     try { validateStudyInputs(names, 0, 1); } catch (error) { throw new StorageError("INVALID_STUDY", error.message); }
     const source = readMedia(mediaId);
@@ -468,8 +467,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const associations = JSON.parse(fs.readFileSync(metadataPath, "utf8")).study_stems || {};
     return Object.fromEntries(names.map((name) => {
       const media = name === "full_mix" ? source : associations[name] ? readMedia(associations[name]) : null;
-      if (!media || (name !== "full_mix" && media.kind !== "stem")) {
+      if (!media || (name !== "full_mix" && (media.kind !== "stem" || !media.size))) {
         throw new StorageError("INVALID_STUDY", `Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      }
+      // Reopened sessions and other tabs can have older takes. The client
+      // can veto a mismatch, but cannot supply a file or change the association.
+      if (name !== "full_mix" && expectedStemIds !== undefined && expectedStemIds?.[name] !== media.id) {
+        throw new StorageError("INVALID_STUDY", `The ${name} take has changed. Prepare stems again or choose Full Mix.`);
       }
       return [name, media.path];
     }));
@@ -592,7 +596,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       const safeStem = redactPaths(stem);
       // A rejected copy still exists on disk. Registering it would restore
       // its media URL and make it playable again on the next session open.
-      if (optional && stem?.exists === false && !stem.id) return safeStem;
+      if (stem?.exists === false && !stem.id) return safeStem;
       let media;
       try { media = await normalizeMedia(stem, "stem", options); }
       catch (error) {
@@ -673,7 +677,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   function hydrateMedia(value) {
     if (!value?.id) return value || null;
     const media = resolveMedia(value.id);
-    if (!media) return { ...referenceFrom(value), exists: false };
+    if (!media || !media.size) return { ...referenceFrom(value), exists: false };
     return privatePath({ ...publicRecord(media), exists: true }, media.path);
   }
 
