@@ -90,3 +90,11 @@ test("web melody pins the first usable combined and selected lead take", async (
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].expectedStemIds)),{vocals:"v"});
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1].expectedStemIds)),{vocals:"v",vocals_lead:"l"});
 });
+
+test("web melody prefers playable URL-backed vocal rows over unhydrated duplicates", async () => {
+  const calls=[];const api=setup(async p=>{calls.push(p);return {ok:true,events:[]};});
+  api.context.window.chordPilot.isWebRuntime=true;
+  api.state.chart.stems={ok:true,stems:[{name:"vocals",id:"unhydrated"},{name:"vocals",id:"playable",url:"/api/media/playable"}],extra_stems:[{name:"vocals_lead",id:"unhydrated-lead"},{name:"vocals_lead",id:"playable-lead",url:"/api/media/playable-lead"}]};
+  await api.analyzeMelody(false,"vocals_lead");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].expectedStemIds)),{vocals:"playable",vocals_lead:"playable-lead"});
+});

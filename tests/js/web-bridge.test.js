@@ -640,8 +640,9 @@ test("large pretty native session imports by compacting whitespace without chang
 test("oversized native import still enforces compact size and rejects malformed data", async () => {
   const oversized = new Blob([JSON.stringify({app:"ChordPilot",version:1,chart:{notes:"x".repeat(32*1024*1024)}})]);
   const malformed = new Blob(["{"," ".repeat(32*1024*1024)]);
+  const nonSession = new Blob([JSON.stringify({not:"ChordPilot"})," ".repeat(33*1024*1024)]);
   let uploaded=0;
-  for (const [file,pattern] of [[oversized,/too large even without formatting/],[malformed,/invalid/],[{size:97*1024*1024,text:()=>{throw Error("must not read")}},/too large to import/]]) {
+  for (const [file,pattern] of [[oversized,/too large even without formatting/],[malformed,/invalid/],[nonSession,/invalid/],[{size:97*1024*1024,text:()=>{throw Error("must not read")}},/too large to import/]]) {
     const runtime=bridgeEnvironment({
       window:{chordPilotSessionDialog:{choose:opts=>opts.onImport(file)}},
       fetch:async url=>{if(url==="/api/sessions/import")uploaded++;return response({sessions:[]});}

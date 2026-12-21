@@ -459,6 +459,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       }
       return { ...(vocals?.kind === 'stem' && vocals.size > 0 ? { vocals: vocals.path } : {}), vocals_lead: lead.path };
     }
+    if (expectedStemIds !== undefined && expectedStemIds?.vocals_lead && ids.vocals_lead !== expectedStemIds.vocals_lead) {
+      throw new StorageError('INVALID_STUDY', 'The vocal take has changed. Prepare stems again or choose combined vocals.');
+    }
     return resolveStudySources(mediaId, ['vocals'], expectedStemIds);
   }
 

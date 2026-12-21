@@ -7,7 +7,7 @@ function setup(analyzeDrums){
   const noop=()=>{};
   const ctx={state,elements:{},window:{chordPilot:{analyzeDrums}},hasChart:()=>true,setStatus:noop,appendLog:noop,addJob:noop,
     setAnalysisActive:active=>{state.isAnalyzing=active;},updateButtons:noop,renderBars:noop,renderStems:noop,renderHome:noop,showErrorDialog:noop};
-  return {state,...loadScript('src/renderer/drum-actions.js',['analyzeDrums'],ctx)};
+  return {state,...loadScript('src/renderer/drum-actions.js',['analyzeDrums','hasDrumStem'],ctx)};
 }
 test('drum result preserves edited chart and failed rerun preserves previous hits',async()=>{
   const result={ok:true,events:[{time:.1,instrument:'kick'}]};
@@ -30,6 +30,9 @@ test("web drum transcription pins the same playable take as the mixer",async()=>
   app.context.window.chordPilot.isWebRuntime=true;
   app.context.StemManifest=require("../../src/renderer/stem-manifest");
   app.state.chart.stems.stems=[{name:"drums",id:"missing",exists:false},{name:"drums",id:"d",url:"d.wav"},{name:"drums",id:"duplicate",url:"duplicate.wav"}];
+  assert.equal(app.hasDrumStem(),true);
   await app.analyzeDrums();
   assert.deepEqual(JSON.parse(JSON.stringify(call.expectedStemIds)),{drums:"d"});
+  app.state.chart.stems.stems=[{name:"drums",id:"missing",path:"missing",exists:false}];
+  assert.equal(app.hasDrumStem(),false);
 });

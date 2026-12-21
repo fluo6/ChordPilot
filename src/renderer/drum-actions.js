@@ -1,5 +1,5 @@
 function hasDrumStem(chart = state.chart) {
-  return Boolean(chart?.stems?.ok && chart.stems.stems?.some(stem => stem.name === 'drums' && (stem.path || stem.id) && stem.status !== 'missing'));
+  return Boolean(chart?.stems?.ok && chart.stems.stems?.some(stem => stem.name === 'drums' && (stem.path || stem.id || stem.url) && stem.exists !== false && stem.status !== 'missing'));
 }
 
 async function runDrumJob(prepare = false, force = false) {

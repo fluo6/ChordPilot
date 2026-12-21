@@ -103,7 +103,12 @@
       let session;
       try { session = JSON.parse(await file.text()); }
       catch (_error) { throw new Error("Session data is invalid."); }
+      const root = session && typeof session === "object" && !Array.isArray(session) && session.session && typeof session.session === "object" && !Array.isArray(session.session) ? session.session : session;
+      if (!root || typeof root !== "object" || Array.isArray(root) || root.app !== "ChordPilot" || root.version !== 1) {
+        throw new Error("Session data is invalid.");
+      }
       file = new Blob([JSON.stringify(session)], { type: "application/json" });
+      session = null;
       if (file.size >= limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
     }
     return browserSession(await uploadFile("/api/sessions/import", "session", file));
