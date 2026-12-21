@@ -266,3 +266,20 @@ test("rounded final source duration extends only the terminal playback clock",()
  audioPlayer.duration=2.004; // source/analysis mismatch, not millisecond rounding
  assert.equal(api.findPlaybackBarIndex(2.0002),-1);
 });
+
+test("only the final bar accepts a rounded endpoint and playback does not copy or edit evidence", () => {
+  const makeBar = start => ({start, chord:"C", chord_events:[
+    {start, end:start + 1, chord:"C"}, {start:start + 1, end:start + 2, chord:"G", evidence:{detail:[1]}}
+  ]});
+  const first = makeBar(0), last = makeBar(2.0004);
+  last.chord_events[1].end = 4;
+  const state = {chart:{bars:[first, last], duration:4.0004}};
+  const api = loadScript("src/renderer/bars.js", ["chordEventsForBar", "validStoredChordEvents"],
+    {state, hasChart:() => true, barChordEvents:events.barChordEvents});
+  assert.equal(api.chordEventsForBar(0).length, 1);
+  assert.equal(api.validStoredChordEvents(first, 0), false);
+  assert.equal(api.validStoredChordEvents(last, 1), true);
+  assert.equal(api.chordEventsForBar(1, {readOnly:true}), last.chord_events);
+  api.chordEventsForBar(1)[1].evidence.detail.push(2);
+  assert.deepEqual(last.chord_events[1].evidence.detail, [1]);
+});

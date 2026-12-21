@@ -2,7 +2,7 @@ function copyChordEvent(event) {
   return typeof structuredClone === "function" ? structuredClone(event) : JSON.parse(JSON.stringify(event));
 }
 
-function barChordEvents(bar, endTime) {
+function barChordEvents(bar, endTime, { readOnly = false, allowRoundedEnd = true } = {}) {
   if (!bar || typeof bar !== "object") return [];
   const start = Number(bar.start);
   const end = Number(endTime);
@@ -12,7 +12,7 @@ function barChordEvents(bar, endTime) {
     // The backend persists chord endpoints to milliseconds, while a decoded
     // file duration can retain fractional samples. Accept only the actual
     // rounded final endpoint, never arbitrary internal gaps/overlaps.
-    const sameEnd = value => Math.abs(value - end) <= 1e-6 || Math.abs(value - Math.round(end * 1000) / 1000) <= 1e-6;
+    const sameEnd = value => Math.abs(value - end) <= 1e-6 || (allowRoundedEnd && Math.abs(value - Math.round(end * 1000) / 1000) <= 1e-6);
     const valid = source.every((event, index) => {
       if (!event || typeof event !== "object") return false;
       const eventStart = Number(event.start);
@@ -21,7 +21,9 @@ function barChordEvents(bar, endTime) {
       previousEnd = eventEnd;
       return true;
     });
-    if (valid && sameEnd(previousEnd)) return source.map(copyChordEvent);
+    // Playback only reads these events. Editors still get independent copies of
+    // all nested evidence and alternatives.
+    if (valid && sameEnd(previousEnd)) return readOnly ? source : source.map(copyChordEvent);
   }
   const chord = typeof bar.chord === "string" && bar.chord.trim() ? bar.chord : "N.C.";
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];

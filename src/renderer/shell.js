@@ -1016,7 +1016,7 @@ function formatTimelineTransportTime(value) {
 
 function timelineBeatLabel(bar, index, time) {
   const beat = beatNumberAtTime(index, time);
-  const { beats } = chordBeatLayout(bar, barEndTime(index), state.chart);
+  const { beats } = chordBeatLayout(bar, barEndTime(index), { time_signature: state.chart.time_signature });
   return beat ? `${beat} / ${beats}` : "-";
 }
 
@@ -1038,7 +1038,7 @@ function updateTimelineTransportInfo() {
   const bar = hasChart() && index >= 0 ? state.chart.bars[index] : null;
   elements.timelineBarText.textContent = bar ? String(bar.number || index + 1) : "-";
   elements.timelineBeatText.textContent = bar ? timelineBeatLabel(bar, index, time) : "-";
-  const events = bar ? chordEventsForBar(index) : [];
+  const events = bar ? chordEventsForBar(index, { readOnly: true }) : [];
   const terminalEnd = bar && index === state.chart.bars.length - 1 ? playbackBarEndTime(index) : undefined;
   const active = events[activeChordEvent(events, time, terminalEnd)];
   elements.timelineChordText.textContent = active ? `${displayChordSymbol(active.chord)}${bar.section ? ` - ${bar.section}` : ""}` : "-";

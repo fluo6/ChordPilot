@@ -38,10 +38,10 @@ function findPlaybackBarIndex(time) {
   return -1;
 }
 
-function chordEventsForBar(index) {
+function chordEventsForBar(index, { readOnly = false } = {}) {
   if (!hasChart() || index < 0 || index >= state.chart.bars.length) return [];
   const bar = state.chart.bars[index];
-  return barChordEvents(bar, barEndTime(index));
+  return barChordEvents(bar, barEndTime(index), { readOnly, allowRoundedEnd: index === state.chart.bars.length - 1 });
 }
 
 function getSelectedChordEvent(index = state.selectedIndex) {
@@ -64,7 +64,7 @@ function selectedChordTarget(index = state.selectedIndex) {
 
 function validStoredChordEvents(bar, index) {
   if (!Array.isArray(bar?.chord_events) || !bar.chord_events.length) return false;
-  return JSON.stringify(bar.chord_events) === JSON.stringify(barChordEvents(bar, barEndTime(index)));
+  return JSON.stringify(bar.chord_events) === JSON.stringify(chordEventsForBar(index));
 }
 
 function syncBarChordSummary(bar) {
@@ -168,7 +168,7 @@ function stabilizedChordFrame(display) {
 function updateActiveBarFromPlayback() {
   const originalTime = Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const nextIndex = findPlaybackBarIndex(originalTime);
-  const events = chordEventsForBar(nextIndex);
+  const events = chordEventsForBar(nextIndex, { readOnly: true });
   const terminalEnd = hasChart() && nextIndex === state.chart.bars.length - 1 ? playbackBarEndTime(nextIndex) : undefined;
   const nextEventIndex = activeChordEvent(events, originalTime, terminalEnd);
   const nextBeatNumber = beatNumberAtTime(nextIndex, originalTime);
@@ -177,8 +177,8 @@ function updateActiveBarFromPlayback() {
     && nextEventIndex === state.activeChordEventIndex
     && nextBeatNumber === state.activeBeatNumber
     && nextSpectrumStart === state.activeDetailSpectrumStart
-    && nextIndex === state.selectedIndex
-    && Math.max(0, nextEventIndex) === state.selectedChordEventIndex) {
+    && (nextIndex < 0 || (nextIndex === state.selectedIndex
+      && Math.max(0, nextEventIndex) === state.selectedChordEventIndex))) {
     // Bass source-cell timing remains independent of manual chord boundaries.
     if (nextIndex >= 0 && typeof renderDetailBass === "function") {
       renderDetailBass(state.chart.bars[nextIndex], barEndTime(nextIndex), originalTime);
@@ -1128,7 +1128,9 @@ function beatNumberAtTime(barIndex, time) {
   if (!hasChart() || barIndex < 0 || barIndex >= state.chart.bars.length) return 0;
   const bar = state.chart.bars[barIndex], end = playbackBarEndTime(barIndex);
   if (!Number.isFinite(time) || time < Number(bar.start) || time >= end) return 0;
-  const { anchors, beats } = chordBeatLayout(bar, end, state.chart);
+  // Only the nominal count and fallback subdivisions are needed here.
+  // Avoid sorting the full song's beat stream on every transport tick.
+  const { anchors, beats } = chordBeatLayout(bar, end, { time_signature: state.chart.time_signature });
   // An incomplete measured stream still defines the only known beat transitions.
   // Do not manufacture extra beats from the nominal meter in that situation.
   if (Array.isArray(state.chart.beat_times) && state.chart.beat_times.length) {
