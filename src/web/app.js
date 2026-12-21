@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { HttpError, asyncRoute } = require("./http-errors");
-const { validateStudyInputs } = require("../runtime/chordpilot-services");
+const { validateStudyInputs, normalizeYoutubeUrl } = require("../runtime/chordpilot-services");
 const { sanitizePublicLogText } = require("./work-queue");
 const { redactLocationMetadata } = require("./storage");
 const { getBuildInfo } = require("../runtime/build-info");
@@ -55,6 +55,12 @@ function apiError(error) {
   }
   if (error.code === "INVALID_SESSION") {
     return new HttpError(400, "INVALID_SESSION", "Session data is invalid.");
+  }
+  if (error.code === "BEAT_THIS_UNAVAILABLE") {
+    return new HttpError(422, error.code, "Beat This! is unavailable. Install its optional dependencies or select Onset tracking.");
+  }
+  if (error.code === "DEMUCS_UNAVAILABLE") {
+    return new HttpError(422, error.code, "Demucs is not installed. Install it before separating stems.");
   }
   if (error.code === "INVALID_CACHE_SCOPE") {
     return new HttpError(400, "INVALID_CACHE_SCOPE", "Invalid cache scope.");
@@ -313,9 +319,13 @@ function createWebApp({
   }));
 
   app.post("/api/youtube", asyncRoute(async (req, res) => {
+    let url;
+    try { url = normalizeYoutubeUrl(req.body?.url); }
+    catch (error) { throw new HttpError(400, "INVALID_YOUTUBE_URL", error.message); }
+    if (!url) throw new HttpError(400, "INVALID_YOUTUBE_URL", "Paste a YouTube link first.");
     const audio = await queue.enqueue("youtube", async () => {
-      const downloaded = await services.downloadYoutubeAudio(req.body?.url);
-      return normalizeAudio(downloaded, null, { copy: false, kind: "source" });
+      const downloaded = await services.downloadYoutubeAudio(url);
+      return downloaded ? normalizeAudio(downloaded, null, { copy: false, kind: "source" }) : null;
     });
     res.json({ audio });
   }));
@@ -420,6 +430,9 @@ function createWebApp({
             mode: req.body?.mode || "fast",
             options: req.body?.options || {}
           });
+          // The backend derives a title from its input filename. Uploaded
+          // media use private UUID filenames; restore only that fallback title.
+          if (result?.title === path.parse(media.path).name) result.title = path.parse(media.name).name || "Untitled";
           const normalizedChart = await storage.normalizeChart(result, { copy: true });
           if (normalizedChart?.stems?.ok) storage.associateStudyStems(media.id, normalizedChart.stems.stems, normalizedChart.stems.extra_stems);
           return normalizedChart;

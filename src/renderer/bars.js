@@ -166,7 +166,7 @@ function stabilizedChordFrame(display) {
 }
 
 function updateActiveBarFromPlayback() {
-  const originalTime = Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+  const originalTime = state.unlinkedSourceTime ?? (state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1));
   const nextIndex = findPlaybackBarIndex(originalTime);
   const events = chordEventsForBar(nextIndex, { readOnly: true });
   const terminalEnd = hasChart() && nextIndex === state.chart.bars.length - 1 ? playbackBarEndTime(nextIndex) : undefined;
@@ -521,11 +521,12 @@ function renderLyricsReferencePanel() {
       text.textContent = String(line.text || "").trim();
       button.append(time, text);
       button.addEventListener("click", () => {
-        elements.audioPlayer.currentTime = Math.max(0, start);
         const index = findActiveBarIndex(start);
-        if (index >= 0) {
-          selectBar(index, true);
-        }
+        if (index >= 0) selectBar(index, false);
+        if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = Math.max(0, start);
+        else elements.audioPlayer.currentTime = Math.max(0, start / (Number(state.audioPreview?.tempoRate) || 1));
+        syncStemTimes({ isSeek: true });
+        updateActiveBarFromPlayback();
         updatePlayhead();
       });
       list.appendChild(button);
@@ -678,9 +679,21 @@ function appendChordBeatTrack(parent, index, ireal = false) {
   });
 }
 
+function chordChartHeader() {
+  const header = document.createElement("div");
+  header.className = "ireal-header";
+  const title = document.createElement("strong");
+  title.textContent = typeof chartDisplayTitle==='function'?chartDisplayTitle(state.chart,state.audio || {}):state.chart?.title || "Untitled";
+  const metadata = document.createElement("span");
+  metadata.textContent = `${chartKeyText(state.chart) || "?"} · ${state.chart?.tempo || "?"} BPM`;
+  header.append(title, metadata);
+  return header;
+}
+
 function renderMeasureGridPreview(container) {
   const grid = document.createElement("div");
   grid.className = "measure-grid-chart";
+  grid.appendChild(chordChartHeader());
   let lastSection='';
   chartRows().forEach((row) => {
     if(row[0].section && row[0].sectionId!==lastSection) {
@@ -719,14 +732,7 @@ function renderMeasureGridPreview(container) {
 function renderIrealPreview(container) {
   const chart = document.createElement("div");
   chart.className = "ireal-chart";
-  const header = document.createElement("div");
-  header.className = "ireal-header";
-  const title = document.createElement("strong");
-  title.textContent = typeof chartDisplayTitle==='function'?chartDisplayTitle(state.chart,state.audio || {}):state.chart?.title || "Untitled";
-  const metadata = document.createElement("span");
-  metadata.textContent = `${chartKeyText(state.chart) || "?"} · ${state.chart?.tempo || "?"} BPM`;
-  header.append(title, metadata);
-  chart.appendChild(header);
+  chart.appendChild(chordChartHeader());
 
   let lastSection='';
   chartRows().forEach((row) => {
@@ -923,7 +929,7 @@ function updateDetailPane() {
   const followsPlayback = state.selectedIndex === state.activeIndex
     && state.selectedChordEventIndex === state.activeChordEventIndex;
   const detailTime = followsPlayback
-    ? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1)
+    ? (state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1))
     : Number(event?.start ?? bar.start);
   const spectrumFrame = detailSpectrumFrame(display, detailTime);
   if (typeof renderDetailBass === "function") renderDetailBass(bar, barEndTime(state.selectedIndex), detailTime);
@@ -1485,18 +1491,40 @@ function selectBar(index, seek, eventIndex = 0) {
   state.selectedChordEventIndex = Number.isInteger(eventIndex) && eventIndex >= 0 && eventIndex < events.length ? eventIndex : 0;
   const event = events[state.selectedChordEventIndex];
   if (seek && Number.isFinite(event?.start ?? state.chart.bars[index].start)) {
-    elements.audioPlayer.currentTime = Math.max(0, Number(event?.start ?? state.chart.bars[index].start) / (Number(state.audioPreview?.tempoRate) || 1));
+    const sourceTime = Math.max(0, Number(event?.start ?? state.chart.bars[index].start));
+    if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = sourceTime;
+    else elements.audioPlayer.currentTime = sourceTime / (Number(state.audioPreview?.tempoRate) || 1);
     syncStemTimes({ isSeek: true });
+    if (state.unlinkedSourceTime != null) {
+      updateActiveBarFromPlayback();
+      updatePlayhead();
+    }
   }
   updateRowState({ scroll: true });
 }
 
 function updateBarStart(index,value) {
-  const bar=state.chart?.bars?.[index],start=Number(value);
-  if(!bar || !Number.isFinite(start) || start<0 || start>=state.chart.duration || state.chart.bars.some(item=>item!==bar && item.start===start))return false;
-  if(typeof SongStructure!=='undefined')SongStructure.ensure(state.chart);
-  const selected=state.chart.bars[state.selectedIndex],active=state.chart.bars[state.activeIndex];
-  bar.start=start;state.chart.bars.sort((left,right)=>Number(left.start)-Number(right.start));renumberBars();
+  const chart=state.chart, bar=chart?.bars?.[index], start=Number(value);
+  if(!bar || (typeof value==="string" && !value.trim()) || !Number.isFinite(start) || start<0 || start>=chart.duration || chart.bars.some(item=>item!==bar && item.start===start))return false;
+  if (bar.start===start) return true;
+  const newIndex=chart.bars.filter(item=>item!==bar && item.start<start).length;
+  const low=Math.max(0,Math.min(index,newIndex)-1), high=Math.max(index,newIndex);
+  // Include both old/new predecessors and every interval crossed by the move.
+  // All helpers live in actions.js in the app; the fallback supports minimal
+  // embedded chart readers that only load bars.js.
+  const firstStart=newIndex===0 ? start : index===0 ? chart.bars[1].start : chart.bars[0].start;
+  const evidence=typeof captureMeasureEvidence==="function"
+    ? chart.bars.slice(low,high+1).map((item,i)=>captureMeasureEvidence(item,chart.bars[low+i+1]?.start ?? chart.duration,firstStart)) : [];
+  if(evidence.some(snapshot=>!snapshot))return false;
+  if(typeof SongStructure!=='undefined')SongStructure.ensure(chart);
+  const selected=chart.bars[state.selectedIndex],active=chart.bars[state.activeIndex];
+  bar.start=start;chart.bars.sort((left,right)=>Number(left.start)-Number(right.start));
+  if(evidence.length)for(let i=low;i<=high;i++){
+    const owner=chart.bars[i],end=chart.bars[i+1]?.start ?? chart.duration;
+    restoreChordMeasureEvidence(owner,end,evidence);
+    restoreMeasureEvidence(owner,end,evidence);
+  }
+  renumberBars();
   if(selected)state.selectedIndex=state.chart.bars.indexOf(selected);
   if(active)state.activeIndex=state.chart.bars.indexOf(active);
   if(typeof SongStructure!=='undefined')SongStructure.project(state.chart,true);

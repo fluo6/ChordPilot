@@ -3,11 +3,13 @@ const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 const helpers = loadScript("src/renderer/chord-events.js", ["barChordEvents", "summarizeChordEvents", "splitChordEvent", "mergeChordEvents", "splitEventsAtBoundary", "shiftChordEventTimes", "retimeChordEvents"]);
 
+const review = loadScript("src/renderer/transcription-review.js", ["transcriptionBasis", "transcriptionRawEvents", "effectiveTranscriptionEvents", "setTranscriptionCorrection", "transcriptionReviewStatus"]);
+
 function environment(bars, selectedIndex = 0) {
   const state = { chart: { duration: 4, bars }, selectedIndex, activeIndex: selectedIndex, selectedChordEventIndex: 0 };
   const endTime = (index) => Number(state.chart.bars[index + 1]?.start ?? state.chart.duration);
   const env = loadScript("src/renderer/actions.js", ["splitSelectedChordEvent", "mergeSelectedChordEvents", "splitBar", "mergeBar", "addBar", "duplicateBar", "deleteBar"], {
-    ...helpers, state, cloneBar: (bar) => JSON.parse(JSON.stringify(bar)), getSelectedBar: () => state.chart.bars[state.selectedIndex],
+    ...helpers, ...review, state, cloneBar: (bar) => JSON.parse(JSON.stringify(bar)), getSelectedBar: () => state.chart.bars[state.selectedIndex],
     hasChart: () => state.chart.bars.length > 0, secondsPerBar: () => 2,
     barEndTime: endTime,
     renumberBars() {}, renderBars() {}, syncMetaToState() {},
@@ -163,4 +165,63 @@ test("accepting a timeline alternative uses the manual correction path and keeps
   assert.equal(second.chord,"G");
   assert.equal(bar.savedOriginal[0].chord,"C");
   assert.equal(bar.savedOriginal[0].chord_confidence,.87);
+});
+
+const bassBars=()=>[
+  {start:0,chord:"C",chord_events:[{start:0,end:2,chord:"C"}],bass_events:[
+    {start:.2,end:.7,midi:40,attack_start:.2,confidence:.8},
+    {start:.8,end:1.3,midi:43,attack_start:.8,confidence:.9},
+    {start:1.5,end:1.9,midi:45,attack_start:1.5,confidence:.7}
+  ]},
+  {start:2,chord:"F",chord_events:[{start:2,end:4,chord:"F"}],bass_events:[
+    {start:2.1,end:2.5,midi:48,attack_start:2.1,confidence:.7}
+  ]}
+];
+for(const action of ["splitBar","addBar","duplicateBar"])test(action+" keeps measured bass notes at source time, partitioning the crossing note",()=>{
+  const e=environment(bassBars());
+  e[action]();
+  const [a,b,c]=e.state.chart.bars;
+  assert.deepEqual(plain(a.bass_events.map(n=>[n.start,n.end,n.midi,n.attack_start])),[[.2,.7,40,.2],[.8,1,43,.8]]);
+  assert.deepEqual(plain(b.bass_events.map(n=>[n.start,n.end,n.midi,n.attack_start])),[[1,1.3,43,.8],[1.5,1.9,45,1.5]]);
+  assert.deepEqual(plain(c.bass_events),bassBars()[1].bass_events);
+});
+test("merging bars retains measured bass from both original source intervals",()=>{
+  const e=environment(bassBars());e.mergeBar();
+  assert.deepEqual(plain(e.state.chart.bars[0].bass_events),bassBars().flatMap(b=>b.bass_events));
+});
+test("removing an internal bar boundary preserves measured bass in the enlarged preceding bar",()=>{
+  const e=environment(bassBars(),1);e.deleteBar();
+  assert.deepEqual(plain(e.state.chart.bars[0].bass_events),bassBars().flatMap(b=>b.bass_events));
+});
+test("splitting and remerging manually reviewed bass preserves the corrections but requires reverification",()=>{
+  const e=environment(bassBars());
+  const chart=e.state.chart,bar=chart.bars[0];
+  review.setTranscriptionCorrection(chart,bar,2,"bass",[{start:.2,end:.7,midi:41},{start:.8,end:1.3,midi:43},{start:1.5,end:1.9,midi:46}]);
+  e.splitBar();
+  const [a,b]=chart.bars;
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(chart,a,1,"bass").map(n=>[n.start,n.end,n.midi])),[[.2,.7,41],[.8,1,43]]);
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(chart,b,2,"bass").map(n=>[n.start,n.end,n.midi])),[[1,1.3,43],[1.5,1.9,46]]);
+  assert.equal(review.transcriptionReviewStatus(chart,a,1,"bass"),"Unverified");
+  e.mergeBar();
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(chart,chart.bars[0],2,"bass").map(n=>[n.start,n.end,n.midi])),[[.2,.7,41],[.8,1,43],[1,1.3,43],[1.5,1.9,46]]);
+});
+test("merging an edited drum or melody bar retains corrections from both original intervals",()=>{
+  const e=environment(bassBars()),chart=e.state.chart;
+  chart.drums={ok:true,events:[{time:.5,instrument:"kick"},{time:2.5,instrument:"snare"}]};
+  chart.melody={ok:true,events:[{start:.3,end:.6,midi:60},{start:2.3,end:2.6,midi:62}]};
+  review.setTranscriptionCorrection(chart,chart.bars[1],4,"drums",[{time:2.5,instrument:"tom"}]);
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,"melody",[{start:.3,end:.6,midi:61}]);
+  e.mergeBar();
+  const bar=chart.bars[0];
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(chart,bar,4,"drums").map(n=>[n.time,n.instrument])),[[.5,"kick"],[2.5,"tom"]]);
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(chart,bar,4,"melody").map(n=>[n.start,n.end,n.midi])),[[.3,.6,61],[2.3,2.6,62]]);
+});
+
+test("a stale manual correction cannot be lost through a structural bar edit",()=>{
+  const e=environment(bassBars()),chart=e.state.chart,bar=chart.bars[0];
+  review.setTranscriptionCorrection(chart,bar,2,"bass",[{start:.2,end:.7,midi:41}]);
+  bar.bass_events[0].midi=42;
+  const before=JSON.stringify(chart.bars);
+  e.splitBar(); assert.equal(JSON.stringify(chart.bars),before);
+  e.mergeBar(); assert.equal(JSON.stringify(chart.bars),before);
 });

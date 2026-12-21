@@ -179,3 +179,70 @@ test('setup keyboard events preserve native checkbox Space and Escape returns fo
 test('obsolete settings heading collapse handler is removed', () => {
   assert.doesNotMatch(read('compact-workspace.js'), /querySelector\('\.analysis-options \.section-title strong'\)\.addEventListener/);
 });
+
+test('failed lyric refresh retains existing automatic and manual lyric evidence and reports a failed job', async()=>{
+ const env=environment(['lyrics']);env.state.chart.duration=4;
+ env.state.chart.bars=[{start:0,chord:'C',lyrics:'Prior automatic cue',lyrics_source:'detected',lyric_confidence:.8},{start:2,chord:'F',lyrics:'Manual cue',lyrics_source:'manual'}];
+ env.state.chart.lyrics={ok:true,lines:[{start:0,end:1,text:'Prior automatic cue'}],source:'saved'};
+ const before=JSON.stringify(env.state.chart);
+ env.context.window.chordPilot.analyze=async()=>({bars:[],lyrics:{ok:false,lines:[],error:'Optional lyric model missing'}});
+ // legacy success renders these after clobbering lyrics; stub only the paint functions
+ env.context.renderTimeline=()=>{};env.context.renderChartPreview=()=>{};env.context.updateRowState=()=>{};
+ await env.context.reanalyzeSection('lyrics');
+ assert.equal(JSON.stringify(env.state.chart),before);assert.equal(env.state.jobs[0].status,'error');assert.equal(env.errors.length,1);assert.match(env.errors[0][1],/Lyrics unavailable.*Optional lyric model missing/i);
+});
+
+for (const edit of ['title','manual lyric','bar structure','none']) {
+  test('finishing a chord refresh respects concurrent '+edit, async()=>{
+    const env=environment(), chart=env.state.chart;
+    chart.title='Original'; chart.bars=[{start:0,chord:'C',lyrics:'Original lyric'}];
+    let release; env.context.window.chordPilot.analyze=()=>new Promise(resolve=>release=resolve);
+    env.context.preserveMelodyAnalysis=()=>{};env.context.applyAnalyzedChart=result=>env.state.chart=result;
+    const pending=env.context.reanalyzeSection('chords');
+    assert.equal(env.state.isAnalyzing,true);
+    if(edit==='title') chart.title='New title';
+    if(edit==='manual lyric') Object.assign(chart.bars[0],{lyrics:'New lyric',lyrics_source:'manual'});
+    if(edit==='bar structure') chart.bars.push({start:2,chord:'F'});
+    release({title:'Decoder',bars:[{start:0,chord:'D'}]});await pending;
+    if(edit==='manual lyric'||edit==='bar structure'){
+      assert.equal(env.state.chart, chart);assert.equal(env.state.jobs[0].status,'error');
+      assert.match(env.errors[0][1],/chart changed/i);
+    }else{
+      assert.equal(env.state.chart.title,edit==='title'?'New title':'Original');
+      assert.equal(env.state.chart.bars[0].chord,'D');assert.equal(env.state.chart.bars[0].lyrics,'Original lyric');
+      assert.equal(env.state.jobs[0].status,'done');
+    }
+  });
+}
+
+for(const scenario of ['split','merge autos','manual collision','manual and auto collide','cleared manual','same grid','before first bar','legacy cue','ambiguous legacy']) {
+  test('chord refresh lyric ownership: '+scenario,async()=>{
+    const env=environment(),old=env.state.chart;
+    const bars=starts=>starts.map(start=>({start,chord:'C'}));
+    old.duration=8;old.bars=bars([0,2,4,6]);
+    const manual=(i,text)=>Object.assign(old.bars[i],{lyrics:text,lyrics_source:'manual'});
+    const lines=[{start:.4,end:.6,text:'one',confidence:.8},{start:1.4,end:1.6,text:'two',confidence:.6}];
+    Object.assign(old.bars[0],{lyrics:'one / two',lyrics_source:'auto'});
+    old.lyrics={ok:true,lines};
+    let times=[0,1,2,4,6], rejects=false, expected;
+    const cue=(t,text,type)=>[t,text,type];const one=cue(0,'one','auto'),two=cue(1,'two','auto');
+    if(scenario==='split'){manual(1,'manual');expected=[one,two,cue(2,'manual','manual')];}
+    if(scenario==='merge autos'){
+      old.bars[0].lyrics='one';Object.assign(old.bars[1],{lyrics:'two',lyrics_source:'auto'});lines[1].start=2.4;lines[1].end=2.6;
+      times=[0,4,6];expected=[cue(0,'one / two','auto')];
+    }
+    if(scenario==='manual collision'){times=[0,4,6];manual(0,'first');manual(1,'second');rejects=true;}
+    if(scenario==='manual and auto collide'){times=[0,4,6];manual(0,'hold');Object.assign(old.bars[1],{lyrics:'two',lyrics_source:'auto'});lines[1].start=2.4;lines[1].end=2.6;rejects=true;}
+    if(scenario==='cleared manual'){manual(0,'');expected=[cue(0,'','manual')];}
+    if(scenario==='same grid'){times=[0,2,4,6];manual(1,'keep');expected=[cue(0,'one / two','auto'),cue(2,'keep','manual')];}
+    if(scenario==='before first bar'){times=[1,2,4,6];rejects=true;}
+    if(scenario==='legacy cue'){Object.assign(old.bars[3],{lyrics:'historical'});expected=[one,two,cue(6,'historical','')];}
+    if(scenario==='ambiguous legacy'){Object.assign(old.bars[3],{lyrics:'historical'});times=[0,1,2,4];rejects=true;}
+    const original=JSON.stringify(old),ref=JSON.stringify(old.lyrics);
+    env.context.window.chordPilot.analyze=async()=>({duration:8,bars:bars(times)});
+    env.context.preserveMelodyAnalysis=()=>{};env.context.applyAnalyzedChart=result=>env.state.chart=result;
+    await env.context.reanalyzeSection('chords');
+    if(rejects){assert.equal(env.state.chart,old);assert.equal(JSON.stringify(old),original);assert.equal(env.state.jobs[0].status,'error');assert.match(env.errors[0][1],/lyric/i);}
+    else {assert.equal(env.state.jobs[0].status,'done');assert.deepEqual(env.state.chart.bars.filter(b=>b.lyrics||b.lyrics_source==='manual').map(b=>cue(b.start,b.lyrics,b.lyrics_source||'')),expected);assert.equal(JSON.stringify(env.state.chart.lyrics),ref);}
+  });
+}

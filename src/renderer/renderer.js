@@ -21,7 +21,7 @@ elements.analyzeBtn.addEventListener("click", event => openAnalysisSetup(event))
 elements.openSessionBtn.addEventListener("click", openSession);
 elements.saveSessionBtn.addEventListener("click", saveSession);
 elements.saveSessionAsBtn.addEventListener("click", () => saveSession({ saveAs: true }));
-elements.homeNewProjectBtn.addEventListener("click", chooseAudio);
+elements.homeNewProjectBtn.addEventListener("click", () => chooseAudio({ newProject: true }));
 elements.youtubeStartForm.addEventListener("submit", startFromYoutubeLink);
 elements.homeOpenSessionBtn.addEventListener("click", openSession);
 elements.homeGoSongBtn.addEventListener("click", () => openEditorPanel("analysis"));
@@ -335,7 +335,9 @@ function checkInitialQueueState() {
       .then((data) => {
         if (data?.queue?.active > 0) {
           const label = data.queue.label || "Analysis running in backend...";
-          setAnalysisActive(true, label.startsWith("analysis: ") ? `Analyzing (${label.slice(10)})...` : label);
+          // A health snapshot may describe another tab or an already-finished job.
+          // Keep it visible in the log without claiming a local operation.
+          appendLog(`backend: queue was active on opening (${label})`);
         }
       })
       .catch(() => {});

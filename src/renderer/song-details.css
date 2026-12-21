@@ -64,3 +64,9 @@
   }
 }
 @media print { #songDetailsInspector,.song-details-toggle,.song-header-facts { display:none!important; } }
+
+@media screen {
+  /* Chart Edit owns the original toolbar outside the narrow Song Details drawer. */
+  .bars-panel > .editor-toolbar .export-actions { margin-left:0; align-items:center; }
+  .bars-panel > .editor-toolbar #midiExportTrack { width: min(265px,100%); min-width:0; }
+}

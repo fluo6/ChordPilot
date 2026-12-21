@@ -5,7 +5,7 @@ function setup(analyzeMelody){
   const state={chart:{melody:{ok:true,events:[{midi:60}]}},audio:{path:'song'}};
   const nop=()=>{};
   const api=loadScript('src/renderer/melody-actions.js',['analyzeMelody','prepareMelodyStems','preserveMelodyAnalysis'],{
-    state,StemManifest,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,
+    state,StemManifest,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,finishJob:nop,
     appendLog:nop,setStatus:message=>{state.status=message;},showErrorDialog:nop,renderHome:nop,renderStems:nop});
   return {state,...api};
 }

@@ -35,6 +35,7 @@ function syncCompactWorkspace() {
   const byId = id => document.getElementById(id);
   const reading = compactWorkspace.mode === 'read';
   elements.editorView.dataset.chartMode = compactWorkspace.mode;
+  if (typeof syncChartEditToolbar === 'function') syncChartEditToolbar();
   elements.editorView.dataset.chartInspector = String(compactWorkspace.chartInspector && !reading);
   elements.editorView.dataset.detailInspector = String(compactWorkspace.detailInspector);
   applyCompactInspectorWidth();
@@ -67,7 +68,10 @@ function syncCompactWorkspace() {
         button.dataset.endIndex=String(end ?? sections.find(next=>next.index>index)?.index ?? state.chart.bars.length);
         button.addEventListener('click', () => {
           selectBar(index,!Number.isFinite(start));
-          if(Number.isFinite(start)){elements.audioPlayer.currentTime=start/(Number(state.audioPreview?.tempoRate)||1);syncStemTimes({isSeek:true});}
+          if(Number.isFinite(start)){
+            if(state.unlinkedSourceTime!=null){state.unlinkedSourceTime=start;updateActiveBarFromPlayback();updatePlayhead();}
+            else {elements.audioPlayer.currentTime=start/(Number(state.audioPreview?.tempoRate)||1);syncStemTimes({isSeek:true});}
+          }
           const target = elements.chartPreview.querySelector(`[data-index="${index}"]`)
             || elements.barsBody.querySelector(`[data-index="${index}"]`);
           target?.scrollIntoView({block: 'nearest', inline: 'nearest'});

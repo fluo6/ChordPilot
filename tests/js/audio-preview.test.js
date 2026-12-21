@@ -257,3 +257,50 @@ test("relink preserves the source cursor through cancellation and a new preview"
   assert.equal(master.currentTime, 12.5);
   assert.equal(state.unlinkedSourceTime, null);
 });
+
+test("full reanalysis keeps a user-edited song title",async()=>{
+ const {api,state,master,errors}=previewSession();
+ state.chart.title="Manual title";
+ Object.assign(api.context,{
+   elements:{audioPlayer:master,analysisModeInput:{value:"fast"}},
+   window:{chordPilot:{analyze:async()=>({title:"source-file",bars:[{chord:"F"}],tempo:120})}},
+   clearLog:noop,openEditorPanel:noop,appendLog:noop,addJob:noop,setAnalysisActive:noop,
+   collectAnalysisOptions:()=>({}),preserveMelodyAnalysis:noop,renderMeta:noop,renderBars:noop,
+   renderStems:noop,chartKeyText:()=>"F",finishJob:noop,renderHome:noop});
+ await api.analyzeAudio();
+ assert.deepEqual(errors,[]);assert.equal(state.chart.title,"Manual title");assert.equal(state.chart.bars[0].chord,"F");
+});
+
+for(const scenario of [
+  {name:'primary mute',lane:'vocals',muted:true,failed:'drums',reject:true},
+  {name:'custom primary gain',lane:'vocals',muted:false,gain:.25,failed:'drums',reject:true},
+  {name:'active piano component',lane:'piano',muted:false,failed:'piano',reject:true},
+  {name:'primary bass solo',lane:'bass',muted:false,solo:'bass',failed:'drums',reject:true},
+  {name:'muted piano solo',lane:'piano',muted:true,solo:'piano',failed:'piano',reject:true},
+  {name:'piano solo with a missing base',lane:'piano',muted:true,solo:'piano',failed:'drums',reject:true},
+  {name:'complete primary solo',lane:'bass',muted:false,solo:'bass',failed:'horn',reject:false},
+  {name:'optional solo-only with missing base',lane:'horn',muted:true,solo:'horn',failed:'drums',reject:false},
+  {name:'optional solo with underlying base mute',lane:'vocals',muted:true,solo:'horn',failed:'drums',reject:true},
+  {name:'optional solo-only lane',lane:'horn',muted:true,solo:'horn',failed:'horn',reject:false},
+  {name:'unrestricted fallback',lane:'vocals',muted:false,failed:'drums',reject:false},
+  {name:'all transformed lanes ready',lane:'vocals',muted:true,failed:null,reject:false}
+])test('preview respects '+scenario.name+' when a stem encoder succeeds or fails',async()=>{
+  const f=previewSession();f.open('song.wav');
+  const row=name=>({name,...source(name+'.wav')});
+  const base=['vocals','drums','bass','other'].map(row),extra=['piano','guitar','other_residual','horn'].map(row);
+  f.state.chart.stems={ok:true,stems:base,extra_stems:extra};
+  f.state.stemPlayers=[...base,...extra].map(stem=>({stem,volume:.8,muted:extra.includes(stem)}));
+  const selected=f.state.stemPlayers.find(p=>p.stem.name===scenario.lane);
+  selected.muted=scenario.muted;selected.volume=scenario.gain??.8;
+  f.state.useStemMixPlayback=true;f.state.soloStem=scenario.solo??null;
+  const status=[];
+  const {missingRestrictedPreviewStem}=loadScript('src/renderer/stems.js',['missingRestrictedPreviewStem'],{state:f.state,window:{chordPilot:{}}});
+  Object.assign(f.api.context,{missingRestrictedPreviewStem,setStatus:v=>status.push(v),appendLog(){}});
+  f.bridge.processAudio=async({audioPath})=>{if(audioPath===scenario.failed+'.wav')throw Error('unavailable');return preview(audioPath)};
+  await f.api.applyAudioPreview();
+  assert.equal(f.master.src,scenario.reject?'song.wav':'preview-song.wav');
+  assert.equal(f.state.audioPreview===null,scenario.reject);
+  assert.equal(f.state.soloStem,scenario.solo??null);
+  assert.equal(selected.muted,scenario.muted);assert.equal(selected.volume,scenario.gain??.8);
+  if(scenario.reject)assert.match(status.at(-1),new RegExp('no matching '+scenario.failed+' stem'));
+});

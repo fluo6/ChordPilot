@@ -81,7 +81,8 @@ const StemManifest = (() => {
     const available = players.filter(p => usable(p.stem));
     if (solo) {
       const player = available.find(p => p.stem.name === solo);
-      return player && (!player.muted || player.isExtra || (player.lane && player.lane.mode !== "base")) ? [player] : [];
+      // Solo is an audition, not a change to the stored mute in the normal mix.
+      return player ? [player] : [];
     }
     const selected = available.filter(p => !p.muted && p.lane?.mode !== "solo");
     const decomposed = new Set(selected.filter(p => p.lane?.mode === "component").map(p => p.lane.parent));

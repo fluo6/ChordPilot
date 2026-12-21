@@ -1,0 +1,37 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {loadScript}=require('./helpers/load-script');
+const noop=()=>{};
+function fixture({audio=null,answer={url:'new-url',path:'new-path',name:'same.mp3'}}={}) {
+ const chart={title:'Saved work',bars:[{chord:'C'}],stems:{ok:false}},studies=[{name:'loop'}];
+ const state={audio,chart,studies,sessionPath:'saved',unlinkedSourceTime:12.5,audioPreview:null,selectedIndex:0,activeIndex:0};
+ const media={src:'',currentTime:0};const errors=[];
+ const api=loadScript('src/renderer/actions.js',['chooseAudio'],{
+   state,elements:{audioPlayer:media,analyzeBtn:{},loadingText:{}},window:{chordPilot:{chooseAudio:async()=>answer}},
+   hasChart:()=>Boolean(state.chart),beginLoading:()=>noop,resetStudyState:()=>{state.studies=[]},clearStems:noop,
+   updateProjectIdentity:noop,renderMeta:noop,renderSourceInfo:noop,renderBars:noop,renderTimeline:noop,renderStems:noop,
+   applyPlaybackRate:noop,openEditorPanel:noop,renderHome:noop,renderStudy:noop,updatePlayhead:noop,
+   addJob:noop,setStatus:noop,showErrorDialog:(_,message)=>errors.push(message)
+ });
+ return {state,chart,studies,media,api,errors};
+}
+test('toolbar chooses the missing source without deleting the loaded chart, studies, session ID or cursor',async()=>{
+ for(const audio of [null,{path:'expired',exists:false}]){
+  const {api,state,chart,studies,media}=fixture({audio});
+  await api.chooseAudio();
+  assert.equal(state.chart,chart); assert.equal(state.studies,studies);
+  assert.equal(state.sessionPath,'saved');assert.equal(state.audio.exists,true);
+  assert.equal(media.currentTime,12.5);assert.equal(state.unlinkedSourceTime,null);
+ }
+});
+test('Home New Project explicitly starts fresh despite a missing-source chart',async()=>{
+ const {api,state}=fixture();
+ await api.chooseAudio({newProject:true});assert.equal(state.chart,null);assert.equal(state.sessionPath,null);assert.equal(state.studies.length,0);
+});
+test('cancelling or replacing the session while the relink dialog is open never discards either chart',async()=>{
+ const {api,state,chart,studies}=fixture({answer:null});
+ await api.chooseAudio();assert.equal(state.chart,chart);assert.equal(state.studies,studies);assert.equal(state.unlinkedSourceTime,12.5);
+ let select;api.context.window.chordPilot.chooseAudio=()=>new Promise(resolve=>select=resolve);
+ const pending=api.chooseAudio();const next={bars:[{chord:'F'}]};state.chart=next;state.audio={path:'other',url:'other'};select({path:'stale',url:'stale'});
+ await pending;assert.equal(state.chart,next);assert.equal(state.audio.path,'other');
+});

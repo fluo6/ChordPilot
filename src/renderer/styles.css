@@ -3171,7 +3171,7 @@ table {
   gap: 2px;
   max-width: 900px;
   min-width: 580px;
-  padding: 12px 14px 14px 48px;
+  padding: 12px 14px 14px 56px;
 }
 
 .ireal-header {
@@ -3184,6 +3184,8 @@ table {
 
 .ireal-header strong { font-size: 20px; font-weight: 400; }
 .ireal-header span { color: #555; font-family: "Segoe UI", sans-serif; font-size: 11px; }
+.measure-grid-chart .ireal-header span { color: #a6b3c1; }
+@media print { .measure-grid-chart .ireal-header span { color: #555; } }
 
 .ireal-row {
   display: grid;
@@ -3361,7 +3363,7 @@ table {
 /* Compact chord-chart paper; timed events and all labels remain in the musical model. */
 #chartPreview > .ireal-chart { max-width:900px; }
 .ireal-section-label {
-  position:absolute;left:-44px;top:5px;width:40px;box-sizing:border-box;
+  position:absolute;left:-52px;top:5px;width:48px;box-sizing:border-box;
   color:#c44636;font:600 9px/1.15 "Segoe UI",sans-serif;overflow-wrap:anywhere;
   border-left:2px solid #db6c5b;padding:2px 3px;break-after:avoid;
 }
@@ -3429,7 +3431,7 @@ table {
 
 @media print {
   :root { color-scheme: light !important; background: white !important; }
-  html, body { display: block !important; height: auto !important; overflow: visible !important; background: white !important; color: #171717; }
+  html, body { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: white !important; color: #171717; }
   body { margin: 0; padding: 0; }
   body > :not(.app-frame), .app-frame > :not(#editorView),
   #editorView > :not(.table-workspace), .table-workspace > :not(.bars-panel),
@@ -3441,7 +3443,7 @@ table {
     border: 0 !important; background: white !important; transform: none !important;
   }
   #chartPreview { overflow: visible !important; display: block; width: var(--chart-paper-width); max-width: none; padding: 0; background: white !important; border: 0 !important; }
-  #chartPreview.hidden, #barsTable.hidden { display: none !important; } #chartPreview .ireal-chart { border: 0; box-shadow: none; padding: 0 0 0 44px; } #chartPreview .drum-controls{ display: none; }
+  #chartPreview.hidden, #barsTable.hidden { display: none !important; } #chartPreview .ireal-chart { border: 0; box-shadow: none; padding: 0 0 0 52px; } #chartPreview .drum-controls{ display: none; }
   #chartPreview button { print-color-adjust: exact; }
   #chartPreview .active, #chartPreview .selected { background: transparent !important; box-shadow: none !important; }
   #chartPreview .active::after { display: none; }
@@ -3452,8 +3454,10 @@ table {
   #chartPreview .drum-current path, #chartPreview .bass-current path { fill: #171717 !important; stroke: #171717 !important; }
   #chartPreview .bass-current text { fill: #171717 !important; }
   #chartPreview .measure-cell, #chartPreview .chordpro-chart { background: white !important; color: #171717 !important; border-color: #bbb !important; }
+  #chartPreview > .chordpro-chart { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  #chartPreview .chordpro-measure { display: inline-block; max-width: 100%; white-space: pre-wrap; vertical-align: top; }
   #chartPreview .measure-cell strong { color: #171717 !important; }
-  #chartPreview .measure-cell span, #chartPreview .measure-cell em { color: #555 !important; } #chartPreview .ireal-chart, #chartPreview .measure-grid-chart { display: block; } #chartPreview .ireal-row { margin-bottom: 2px; } #chartPreview .measure-grid-row { margin-bottom: 16px; } #chartPreview .chart-section-label { margin-bottom: 10px; } #chartPreview .chart-section-label { color: #444; border-color: #bbb; background: transparent; }
+  #chartPreview .measure-cell span, #chartPreview .measure-cell em { color: #555 !important; } #chartPreview .ireal-chart, #chartPreview .measure-grid-chart { display: block; } #chartPreview .ireal-row { margin-bottom: 1px; } #chartPreview .measure-grid-row { margin-bottom: 16px; } #chartPreview .chart-section-label { margin-bottom: 10px; } #chartPreview .chart-section-label { color: #444; border-color: #bbb; background: transparent; }
   #barsTable { min-width: 0; width: 100%; color: #171717; }
   #barsTable tr { break-inside: avoid; }
   #barsTable input, #barsTable button { color: #171717 !important; background: white !important; }

@@ -575,3 +575,16 @@ test("malformed nonvocal paths cannot prevent a valid session from reopening",as
     assert.equal(services.resolveStudySourcePaths(mix,["bass"]).bass,mix);
   }
 });
+
+test('missing optional model errors are typed without retry or exposing backend stderr',async t=>{
+ for(const [method,payload,expected] of [
+  ['analyze','Beat This! is optional. Install its packages/checkpoint as described in docs/beat-tracking.md, or select Onset tracking.','BEAT_THIS_UNAVAILABLE'],
+  ['prepareStems','Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.','DEMUCS_UNAVAILABLE'],
+  ['analyze','Stem separation failed: Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.','DEMUCS_UNAVAILABLE']
+ ]){
+  let calls=0;const {root,services}=makeServices(t,{pythonCandidates:[{command:'one'},{command:'two'}],spawnImpl(){calls++;return fakeChild({stdout:JSON.stringify({ok:false,error:payload}),stderr:'private /home/user/audio.wav',code:1})}});
+  const audioPath=path.join(root,'song.wav');fs.writeFileSync(audioPath,'fixture');
+  await assert.rejects(services[method]({audioPath}),err=>err.code===expected&&!err.message.includes('/home/user'));
+  assert.equal(calls,1);
+ }
+});

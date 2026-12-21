@@ -1,3 +1,9 @@
+// Pointer selection is a transport action. Keep native button focus for
+// keyboard activation, but let the global Space shortcut work after a mouse click.
+function focusTimelineTransport(event) {
+  if (event.detail > 0) elements.timelineViewport.focus({ preventScroll: true });
+}
+
 function renderTimeline() {
   elements.chordLane.innerHTML = "";
   elements.lyricLane.innerHTML = "";
@@ -96,7 +102,10 @@ function buildLane(lane, options) {
       soloBtn.type = "button";
       soloBtn.textContent = "S";
       soloBtn.title = `Solo ${displayName}`;
-      soloBtn.addEventListener("click", () => {
+      soloBtn.addEventListener("click", (event) => {
+        // Mouse activation should return Space to the transport, while
+        // keyboard activation keeps the native button focus.
+        if (event.detail > 0) soloBtn.blur();
         enableStemMixPlayback();
         state.soloStem = state.soloStem === options.name ? null : options.name;
         if (state.stemMixMemory) state.stemMixMemory.previewOmittedSolo = false;
@@ -116,7 +125,9 @@ function buildLane(lane, options) {
         muteBtn.type = "button";
         muteBtn.textContent = "M";
         muteBtn.title = `Mute ${displayName}`;
-        muteBtn.addEventListener("click", () => {
+        muteBtn.setAttribute("aria-description", "Mute in the mix; Solo auditions this lane regardless of its mix mute.");
+        muteBtn.addEventListener("click", (event) => {
+          if (event.detail > 0) muteBtn.blur();
           enableStemMixPlayback();
           player.muted = !player.muted;
           applyStemMix();
@@ -167,7 +178,7 @@ function buildLane(lane, options) {
     marker.style.left = `${left}%`;
     const displayChord = barChordText(bar);
     marker.title = `Bar ${bar.number}: ${displayChord}`;
-    marker.addEventListener("click", () => selectBar(index, true));
+    marker.addEventListener("click", event => { selectBar(index, true); focusTimelineTransport(event); });
     body.appendChild(marker);
 
     if (options.type === "chord") {
@@ -209,6 +220,7 @@ function buildLane(lane, options) {
           event.stopPropagation();
           selectBar(index, true, eventIndex);
           showChordSuggestion(index, region);
+          focusTimelineTransport(event);
         });
         body.appendChild(region);
       });
@@ -229,7 +241,8 @@ function buildLane(lane, options) {
         region.textContent = line.text;
         region.title = `${formatSeconds(start)}s - ${formatSeconds(end)}s${Number.isFinite(Number(line.confidence)) ? ` - ${formatConfidence(line.confidence)}` : ""}`;
         region.addEventListener("click", () => {
-          elements.audioPlayer.currentTime = Math.max(0, start);
+          if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = Math.max(0, start);
+          else elements.audioPlayer.currentTime = Math.max(0, start / (Number(state.audioPreview?.tempoRate) || 1));
           const barIndex = findActiveBarIndex(start);
           if (barIndex >= 0) {
             state.selectedIndex = barIndex;
@@ -431,7 +444,8 @@ function buildBeatLane() {
     marker.style.left = `${percentAt(time)}%`;
     marker.title = downbeat ? `Downbeat ${formatSeconds(time)}s` : `Beat ${formatSeconds(time)}s`;
     marker.addEventListener("click", () => {
-      elements.audioPlayer.currentTime = Math.max(0, time);
+      if (state.unlinkedSourceTime != null) state.unlinkedSourceTime = Math.max(0, time);
+      else elements.audioPlayer.currentTime = Math.max(0, time / (Number(state.audioPreview?.tempoRate) || 1));
       syncStemTimes({ isSeek: true });
       updateActiveBarFromPlayback();
       updatePlayhead();
@@ -472,7 +486,7 @@ function updatePlayhead() {
     return;
   }
   const duration = getChartDuration();
-  const originalTime = Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+  const originalTime = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const progress = Math.max(0, Math.min(1, originalTime / duration));
   const left = body.offsetLeft + (body.offsetWidth * progress);
   elements.playhead.style.left = `${left}px`;
@@ -508,7 +522,7 @@ function updateBeatHighlight() {
   if (!beats.length) {
     return;
   }
-  const time = elements.audioPlayer.currentTime || 0;
+  const time = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   let active = 0;
   for (let index = 0; index < beats.length; index += 1) {
     if (time >= beats[index] - 0.04) {

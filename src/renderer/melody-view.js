@@ -157,8 +157,11 @@ function melodyControls(container) {
   const controls=document.createElement('div');controls.className='alpha-chart-controls';container.append(controls);
   const ready=hasVocalStem(),button=document.createElement('button');button.type='button';
   button.textContent=state.melodyBusy?'Analysing Melody…':ready?'Analyse Melody':'Prepare Vocal Stem';
-  button.disabled=Boolean(state.melodyBusy||state.drumBusy||state.isAnalyzing||state.study?.busy);
+  const busy=Boolean(state.melodyBusy||state.drumBusy||state.isAnalyzing||state.study?.busy);
+  const missingSource=!state.audio?.path || state.audio.exists===false;
+  button.disabled=busy||missingSource;
   button.onclick=()=>ready?analyzeMelody():prepareMelodyStems();controls.append(button);
+  if(missingSource){button.title='Relink the original recording to analyse melody.';const hint=document.createElement('span');hint.className='study-muted';hint.textContent=button.title;controls.append(hint);}
   const leadLane=StemManifest.isolatedLeadLane(state.chart?.stems);
   const estimated=leadLane?.model==='Karaoke 2 estimate';
   const usingLead=state.chart?.melody?.source==='vocals_lead';
@@ -166,7 +169,7 @@ function melodyControls(container) {
     const refresh=document.createElement('button');
     refresh.type='button';
     refresh.textContent=usingLead ? (estimated?'Reanalyse Lead Estimate':'Reanalyse Isolated Lead') : 'Reanalyse Melody';
-    refresh.disabled=button.disabled;
+    refresh.disabled=button.disabled;if(missingSource)refresh.title=button.title;
     refresh.onclick=()=>analyzeMelody(true,usingLead?'vocals_lead':'vocals');
     controls.append(refresh);
   }
@@ -175,14 +178,14 @@ function melodyControls(container) {
     lead.textContent=estimated?'Analyse Lead Estimate':'Analyse Isolated Lead';
     lead.title=estimated?'Use the generated estimate, which can contain backing voices. Fall back to combined vocals if unavailable.'
       :'Use the registered isolated lead stem; fall back to combined vocals if unavailable.';
-    lead.disabled=button.disabled;lead.onclick=()=>analyzeMelody(false,'vocals_lead');controls.append(lead);
+    lead.disabled=button.disabled;if(missingSource)lead.title+=' ' + button.title;lead.onclick=()=>analyzeMelody(false,'vocals_lead');controls.append(lead);
   }
   const settings=melodyNotationSettings(state.melodyNotation),rhythm=document.createElement('label'),select=document.createElement('select');
   rhythm.append(document.createTextNode('Rhythm '));select.setAttribute('aria-label','Lead sheet rhythm grid');
   [16,32].forEach(value=>{const option=document.createElement('option');option.value=String(value);option.textContent=`1/${value} notes`;select.append(option);});
-  select.value=String(settings.resolution);select.disabled=button.disabled;
+  select.value=String(settings.resolution);select.disabled=busy;
   select.onchange=()=>{state.melodyNotation={...settings,resolution:Number(select.value)};renderChartPreview();renderTranscriptionReview();};rhythm.append(select);controls.append(rhythm);
-  const clean=document.createElement('label'),checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=settings.cleanChords;checkbox.disabled=button.disabled;
+  const clean=document.createElement('label'),checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=settings.cleanChords;checkbox.disabled=busy;
   checkbox.onchange=()=>{state.melodyNotation={...settings,cleanChords:checkbox.checked};renderChartPreview();};
   clean.append(checkbox,document.createTextNode(' Clean chords'));controls.append(clean);
   if(state.melodyError?.chart===state.chart){const error=document.createElement('p');error.className='alpha-chart-diagnostic';error.textContent=state.melodyError.message;container.append(error);}

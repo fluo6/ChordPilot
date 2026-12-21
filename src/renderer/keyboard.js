@@ -12,7 +12,7 @@ function isSpaceTypingTarget(target) {
     return false;
   }
   const type = String(target.type || "text").toLowerCase();
-  return ["text", "search", "email", "url", "tel", "password"].includes(type);
+  return ["text", "search", "email", "url", "tel", "password", "checkbox", "radio"].includes(type);
 }
 
 function togglePlayback() {
@@ -27,13 +27,19 @@ function togglePlayback() {
 }
 
 function seekRelative(seconds) {
-  if (!elements.audioPlayer.src) {
-    return;
+  const offline = state.unlinkedSourceTime != null;
+  if (!offline && !elements.audioPlayer.src) return;
+  const rate = Number(state.audioPreview?.tempoRate) || 1;
+  const mediaDuration = Number(elements.audioPlayer.duration);
+  const end = !offline && Number.isFinite(mediaDuration) ? mediaDuration * rate : getChartDuration();
+  if (!Number.isFinite(end) || end <= 0) return;
+  const next = Math.max(0, Math.min(end, timelineSourceCursor() + seconds));
+  if (offline) {
+    state.unlinkedSourceTime = next;
+  } else {
+    elements.audioPlayer.currentTime = next / rate;
+    syncStemTimes({ isSeek: true });
   }
-  const duration = Number(elements.audioPlayer.duration);
-  const max = Number.isFinite(duration) ? duration : getChartDuration();
-  elements.audioPlayer.currentTime = Math.max(0, Math.min(max, (elements.audioPlayer.currentTime || 0) + seconds));
-  syncStemTimes({ isSeek: true });
   updateActiveBarFromPlayback();
   updatePlayhead();
 }
@@ -47,7 +53,14 @@ function selectRelativeBar(offset) {
   selectBar(next, true);
 }
 
+function canEditChartFromKeyboard() {
+  return state.currentView === "song" && ["analysis", "arrange", "table"].includes(state.editorPanel)
+    && !(state.editorPanel === "table" && typeof compactWorkspace !== "undefined" && compactWorkspace.mode === "read");
+}
+
 function handleKeyboardShortcut(event) {
+  // Modified keys belong to the OS/browser (Ctrl+A/S/D, etc.), not chart edits.
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || (typeof state !== "undefined" && state.loadingCount > 0)) return;
   if (typeof state !== "undefined" && event.key.toLowerCase() === "escape" && state.study?.selectionAnchor !== null && state.study?.selectionAnchor !== undefined && !isTypingTarget(event.target)) {
     state.study.selectionAnchor = null; state.study.selectMode = false;
     if (typeof renderStudy === "function") renderStudy();
@@ -57,10 +70,6 @@ function handleKeyboardShortcut(event) {
     if (isStudyPlaying()) stopStudyPlayback(); else playStudySelection();
     return;
   }
-  if (event.altKey || event.metaKey) {
-    return;
-  }
-
   const key = event.key.toLowerCase();
   if (event.code === "Space") {
     if (isSpaceTypingTarget(event.target)) {
@@ -97,12 +106,12 @@ function handleKeyboardShortcut(event) {
   } else if (key === "." || key === ">") {
     event.preventDefault();
     selectRelativeBar(1);
-  } else if ((key === "=" || key === "+") && !event.ctrlKey) {
+  } else if ((key === "=" || key === "+") && canEditChartFromKeyboard()) {
     event.preventDefault();
     if (!changeKeyWithAudioPreview(() => changeChartKey(1))) {
       setTimelineZoom(state.timelineZoom + 0.5);
     }
-  } else if ((key === "-" || key === "_") && !event.ctrlKey) {
+  } else if ((key === "-" || key === "_") && canEditChartFromKeyboard()) {
     event.preventDefault();
     if (!changeKeyWithAudioPreview(() => changeChartKey(-1))) {
       setTimelineZoom(state.timelineZoom - 0.5);
@@ -110,20 +119,20 @@ function handleKeyboardShortcut(event) {
   } else if (key === "0" && !event.ctrlKey) {
     event.preventDefault();
     setTimelineZoom(1);
-  } else if (key === "n" && hasChart()) {
+  } else if (key === "n" && canEditChartFromKeyboard() && hasChart()) {
     event.preventDefault();
     changeKeyWithAudioPreview(resetChartKeyToDetected);
-  } else if (key === "a" && hasChart()) {
+  } else if (key === "a" && canEditChartFromKeyboard() && hasChart()) {
     event.preventDefault();
     addBar();
-  } else if (key === "d" && hasChart() && state.selectedIndex >= 0) {
+  } else if (key === "d" && canEditChartFromKeyboard() && hasChart() && state.selectedIndex >= 0) {
     event.preventDefault();
     duplicateBar();
-  } else if (key === "s" && hasChart() && state.selectedIndex >= 0) {
+  } else if (key === "s" && canEditChartFromKeyboard() && hasChart() && state.selectedIndex >= 0) {
     event.preventDefault();
     splitBar();
   } else if (key === "backspace" || key === "delete") {
-    if (hasChart() && state.selectedIndex >= 0) {
+    if (canEditChartFromKeyboard() && hasChart() && state.selectedIndex >= 0) {
       event.preventDefault();
       deleteBar();
     }

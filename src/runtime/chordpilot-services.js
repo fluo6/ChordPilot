@@ -786,6 +786,21 @@ function createChordPilotServices({
             // Retrying another interpreter would hide the error and repeat expensive work.
             try {
               const failure = JSON.parse(stdout);
+              if (failure?.ok === false && ["analyze", "prepare-stems"].includes(args[0])) {
+                // Deliberately allowlist exact backend diagnostics. Other failures may include
+                // private paths or interpreter details and keep normal retry/error handling.
+                const beatThis = [
+                  "Beat This! is optional. Install its packages/checkpoint as described in docs/beat-tracking.md, or select Onset tracking.",
+                  "Beat This! dependencies are unavailable; see docs/beat-tracking.md or select Onset tracking."
+                ];
+                const demucs = "Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.";
+                if (beatThis.includes(failure.error)) {
+                  reject(Object.assign(new Error("Beat This! is unavailable. Install its optional dependencies or select Onset tracking."), { code: "BEAT_THIS_UNAVAILABLE" })); return;
+                }
+                if ([demucs, `Stem separation failed: ${demucs}`].includes(failure.error)) {
+                  reject(Object.assign(new Error("Demucs is not installed. Install it before separating stems."), { code: "DEMUCS_UNAVAILABLE" })); return;
+                }
+              }
               const reviewedContourExport = args[0] === "export" && args[4] === "--reviewed-melody-contour";
               if ((reviewedContourExport || ['analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity','prepare-drum-velocity-review','import-vocal-pair','generate-vocal-pair'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
             } catch (_) { /* Interpreter startup failures still try the next candidate. */ }

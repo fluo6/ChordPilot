@@ -1550,3 +1550,41 @@ test("queued transcriptions reject takes superseded while waiting in the work qu
   assert.deepEqual(Object.keys(calls[0][1].sourcePaths), ["vocals"]);
   assert.equal(calls[0][1].sourcePaths.vocals, storage.resolveMedia(v1.id).path);
 });
+
+test("web analysis uses the original display filename instead of its stored UUID stem",async t=>{
+  const runtime=await startTestServer(t,{services:{async analyze({audioPath}){return {title:require('node:path').parse(audioPath).name,bars:[{chord:'C'}]};}}});
+  const audio=await uploadFixture(runtime,"Friendly title.wav",studyWav([220]));
+  const result=await postJson(runtime,"/api/analyze",{mediaId:audio.id,mode:"fast"});
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(result.body.chart.title,"Friendly title");
+});
+
+test('YouTube endpoint rejects non-YouTube or empty input before queueing a downloader', async t => {
+  let calls=0;
+  const runtime=await startTestServer(t,{services:{downloadYoutubeAudio:async()=>{calls++;throw Error('unexpected external download');}}});
+  for(const [url,message] of [['','Paste a YouTube link first.'],['https://example.invalid/not-youtube','Only YouTube links are supported.'],['not a URL','Enter a valid YouTube link.']]){
+    const response=await postJson(runtime,'/api/youtube',{url});
+    assert.equal(response.status,400);
+    assert.equal(response.body.error.message,message);
+  }
+  assert.equal(calls,0);
+});
+
+test('a cancelled YouTube setup returns null rather than an empty pseudo-audio object', async t => {
+  const runtime=await startTestServer(t,{services:{downloadYoutubeAudio:async()=>null}});
+  const response=await postJson(runtime,'/api/youtube',{url:'https://youtu.be/abc'});
+  assert.equal(response.status,200);
+  assert.deepEqual(response.body,{audio:null});
+});
+
+test('known missing optional models use fixed actionable messages without leaking backend paths',async t=>{
+ const runtime=await startTestServer(t,{services:{
+  async analyze(){throw Object.assign(new Error('secret /private/source.wav'),{code:'BEAT_THIS_UNAVAILABLE'})},
+  async prepareStems(){throw Object.assign(new Error('secret /private/weights.ckpt'),{code:'DEMUCS_UNAVAILABLE'})}
+ }});
+ const audio=await uploadFixture(runtime);
+ for(const [route,code,pattern] of [['/api/analyze','BEAT_THIS_UNAVAILABLE',/Beat This.*Onset tracking/i],['/api/prepare-stems','DEMUCS_UNAVAILABLE',/Demucs.*install/i]]){
+  const r=await postJson(runtime,route,{mediaId:audio.id});
+  assert.equal(r.status,422);assert.equal(r.body.error.code,code);assert.match(r.body.error.message,pattern);assert.doesNotMatch(JSON.stringify(r.body),/secret|\/private/);
+ }
+});
