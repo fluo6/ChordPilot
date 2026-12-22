@@ -3,7 +3,7 @@ const {loadScript}=require('./helpers/load-script');
 function fixture(kind,method,behavior){
  const state={audio:{path:'song'},chart:{bars:[{start:0,chord:'C'}],stems:{ok:true,stems:[]}},jobs:[]},statuses=[],dialogs=[];
  const no=()=>{},addJob=(message,status)=>{const job={message,status};state.jobs.unshift(job);return job},finishJob=(job,message,status='done')=>Object.assign(job,{message,status});
- const api=loadScript('src/renderer/'+kind+'-actions.js',[method],{state,window:{chordPilot:{analyzeDrums:behavior,analyzeMelody:behavior,prepareStems:behavior}},
+ const api=loadScript('src/renderer/'+kind+'-actions.js',[method],{state,StemManifest:require('../../src/renderer/stem-manifest'),window:{chordPilot:{analyzeDrums:behavior,analyzeMelody:behavior,prepareStems:behavior}},
   hasChart:()=>true,setAnalysisActive:a=>state.isAnalyzing=a,updateButtons:no,renderBars:no,renderStems:no,renderHome:no,
   addJob,finishJob,setStatus:s=>statuses.push(s),showErrorDialog:(...x)=>dialogs.push(x),appendLog:no});
  return {state,statuses,dialogs,run:api[method]};

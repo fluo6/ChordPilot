@@ -30,9 +30,21 @@ function sourceNeedsRelink() {
   return hasChart() && (!state.audio?.url || !state.audio?.path || state.audio.exists === false);
 }
 
+function captureProjectScope() {
+  const { audio, chart, sessionPath } = state;
+  return () => state.audio === audio && state.chart === chart && state.sessionPath === sessionPath;
+}
+
+let projectOpenRequest = 0;
+function captureProjectOpenScope() {
+  const request = ++projectOpenRequest;
+  const current = captureProjectScope();
+  return () => request === projectOpenRequest && current();
+}
+
 async function chooseAudio({ newProject = false } = {}) {
-  const chart = state.chart, oldAudio = state.audio, oldSession = state.sessionPath;
-  const current = () => state.chart === chart && state.audio === oldAudio && state.sessionPath === oldSession;
+  const chart = state.chart, oldSession = state.sessionPath;
+  const current = captureProjectOpenScope();
   const relink = !newProject && sourceNeedsRelink();
   const finishLoading = beginLoading(relink ? "Choose the original recording..." : "Choosing audio...");
   try {
@@ -71,7 +83,9 @@ async function startFromYoutubeLink(event) {
     return;
   }
 
+  const current = captureProjectOpenScope();
   const finishLoading = beginLoading("Preparing YouTube download...");
+  let applying = false;
   elements.youtubeStartBtn.disabled = true;
   elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
   setStatus("Downloading YouTube audio...");
@@ -79,15 +93,18 @@ async function startFromYoutubeLink(event) {
 
   try {
     const audio = await window.chordPilot.downloadYoutubeAudio(url);
+    if (!current()) return;
     if (!audio) {
       elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
       setStatus("YouTube setup cancelled");
       return;
     }
+    applying = true;
     startProjectWithAudio(audio, "YouTube audio loaded");
     elements.youtubeUrlInput.value = "";
     elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   } catch (error) {
+    if (!applying && !current()) return;
     elements.youtubeSourceHint.textContent = "Download failed.";
     const message = String(error.message || "YouTube download failed.").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
     setStatus(message);
@@ -328,15 +345,19 @@ async function lookupSourceMetadata() {
     return;
   }
 
+  const current = captureProjectScope();
   const finishLoading = beginLoading("Looking up metadata online...");
+  let applying = false;
   setStatus("Looking up source metadata online...");
   try {
     const result = await window.chordPilot.lookupMetadata(state.audio);
+    if (!current()) return;
     if (!result) {
       setStatus("No online metadata match found");
       return;
     }
 
+    applying = true;
     const previousAudioName = state.audio.name;
     state.audio = {
       ...state.audio,
@@ -360,6 +381,7 @@ async function lookupSourceMetadata() {
     renderHome();
     setStatus(`Metadata set from ${state.audio.metadataSource}`);
   } catch (error) {
+    if (!applying && !current()) return;
     setStatus(error.message);
     showErrorDialog("Metadata Error", error.message);
   } finally {
@@ -1170,21 +1192,24 @@ async function saveSession(options = {}) {
   }
 
   const finishLoading = beginLoading("Saving session...");
-  const projectAudio = state.audio;
-  const projectChart = state.chart;
+  const current = captureProjectScope();
   try {
     const result = await window.chordPilot.saveSession(session, { path: state.sessionPath, saveAs: Boolean(options.saveAs) });
+    const sameProject = current();
     if (result?.path) {
-      if (state.audio === projectAudio && state.chart === projectChart) state.sessionPath = result.path;
-      if (typeof studySaveToken === "function" && studySaveToken() === studySaveSnapshot) {
-        state.study.dirty = false;
-        renderStudy();
+      if (sameProject) {
+        state.sessionPath = result.path;
+        if (typeof studySaveToken === "function" && studySaveToken() === studySaveSnapshot) {
+          state.study.dirty = false;
+          renderStudy();
+        }
       }
       rememberSession(result.path, session);
       addJob(`Session saved: ${session.chart?.title || session.audio?.name || "Untitled"}`, "done");
     }
-    setStatus(result ? "Session saved" : "Save cancelled");
+    if (sameProject) setStatus(result ? "Session saved" : "Save cancelled");
   } catch (error) {
+    if (!current()) { addJob("Could not save previous session", "error"); return; }
     setStatus(error.message);
     showErrorDialog("Save Session Error", error.message);
   } finally {
@@ -1274,35 +1299,28 @@ function restoreSessionPayload(session) {
   renderHome();
 }
 
-async function openSession() {
-  const finishLoading = beginLoading("Opening session...");
-  try {
-    const result = await window.chordPilot.openSession();
-    if (!result?.session) {
-      setStatus("Open cancelled");
-      return;
-    }
-    restoreSessionPayload(result.session);
-    state.sessionPath = result.path;
-    rememberSession(result.path, result.session);
-    addJob(`Session opened: ${result.session.chart?.title || result.session.audio?.name || "Untitled"}`, "done");
-    const missing = result.session.audio?.exists === false ? " - audio file missing" : "";
-    setStatus(`Session loaded${missing}`);
-  } catch (error) {
-    setStatus(error.message);
-    showErrorDialog("Open Session Error", error.message);
-  } finally {
-    finishLoading();
-  }
+function openSession() {
+  return loadSelectedSession();
 }
 
-async function openSessionPath(sessionPath) {
-  const finishLoading = beginLoading("Opening recent session...");
+function openSessionPath(sessionPath) {
+  return loadSelectedSession(sessionPath);
+}
+
+async function loadSelectedSession(sessionPath) {
+  const recent = sessionPath !== undefined;
+  const current = captureProjectOpenScope();
+  const finishLoading = beginLoading(recent ? "Opening recent session..." : "Opening session...");
+  let applying = false;
   try {
-    const result = await window.chordPilot.openSessionPath(sessionPath);
+    const result = await (recent ? window.chordPilot.openSessionPath(sessionPath) : window.chordPilot.openSession());
+    if (!current()) return;
     if (!result?.session) {
+      if (!recent) setStatus("Open cancelled");
       return;
     }
+    // Restoration changes the very identities used to reject a stale response.
+    applying = true;
     restoreSessionPayload(result.session);
     state.sessionPath = result.path;
     rememberSession(result.path, result.session);
@@ -1310,7 +1328,8 @@ async function openSessionPath(sessionPath) {
     const missing = result.session.audio?.exists === false ? " - audio file missing" : "";
     setStatus(`Session loaded${missing}`);
   } catch (error) {
-    addJob(`Could not open recent session`, "error");
+    if (!applying && !current()) return;
+    if (recent) addJob("Could not open recent session", "error");
     setStatus(error.message);
     showErrorDialog("Open Session Error", error.message);
   } finally {

@@ -13,7 +13,7 @@ function renderer(overrides = {}) {
   const state = { stemPlayers: [], audioPreview: null };
   const elements = { audioPlayer: { muted: false, paused: true, currentTime: 8 } };
   const api = loadScript("src/renderer/stems.js",
-    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems"], {
+    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems", "playStems"], {
       ...overrides,
       state, elements, window: {}, appendLog() {}, applyMasterVolume() {},
       Audio: class FakeAudio {
@@ -25,6 +25,28 @@ function renderer(overrides = {}) {
   return { api, state, elements };
 }
 const get = (state, name) => state.stemPlayers.find(p => p.stem.name === name);
+for (const [label, muted, volume, active, blocked] of [
+  ["mute", true, .8, true, true],
+  ["custom gain", false, .3, true, true],
+  ["normal mix", false, .8, true, false],
+  ["source mode", true, .8, false, false]
+]) {
+  test(`all stems missing keeps ${label} on restore and play`, async () => {
+    const {api, state, elements} = renderer();
+    Object.assign(state, {currentView: "song", editorPanel: "arrange"});
+    const bundle = fixture();
+    bundle.stems = bundle.stems.map(s => ({...s, exists: false, url: ""}));
+    api.restoreStemMixer({version: 1, active, lanes: [{id: "vocals", muted, volume}]}, bundle);
+    assert.equal(api.createStemPlayers(bundle), false);
+    await api.applyStemMix();
+    assert.equal(elements.audioPlayer.muted, blocked, "before play");
+    elements.audioPlayer.paused = false;
+    await api.playStems();
+    assert.equal(elements.audioPlayer.muted, blocked, "during play");
+    api.clearStems();
+    assert.equal(elements.audioPlayer.muted, false);
+  });
+}
 test("after master seek, recover a late decoder without disturbing paused or muted lanes", async () => {
   let tick;
   const {api, state, elements} = renderer({
@@ -274,4 +296,42 @@ test("fallback never discards an explicit per-lane gain setting", async () => {
   await api.applyStemMix();
   assert.equal(elements.audioPlayer.muted,true,"the full recording cannot respect reduced vocal gain");
   api.clearStems();
+});
+
+test("a reopened partial mix cannot leak an explicitly muted missing base lane",async()=>{
+ const {api,state,elements}=renderer();
+ const complete=fixture();const partial={...complete,stems:complete.stems.map(s=>s.name==="vocals"?{...s,url:"",exists:false,status:"missing"}:s)};
+ api.restoreStemMixer({version:1,active:true,solo:null,lanes:[{id:"vocals",volume:.8,muted:true}]},partial);
+ api.createStemPlayers(partial);
+ assert.equal(get(state,"vocals"),undefined);
+ assert.equal(state.stemPlayers.length,3);
+ for(const p of state.stemPlayers)p.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+ elements.audioPlayer.paused=false;
+ await api.applyStemMix();
+ assert.equal(elements.audioPlayer.muted,true,"the original recording would restore the deliberately muted vocal");
+ api.clearStems();
+});
+
+test("a missing base lane with explicit gain cannot silently fall back to the original mix",async()=>{
+ const {api,state,elements}=renderer();
+ const complete=fixture();const partial={...complete,stems:complete.stems.map(s=>s.name==="vocals"?{...s,url:"",exists:false,status:"missing"}:s)};
+ api.restoreStemMixer({version:1,active:true,solo:null,lanes:[{id:"vocals",volume:.3,muted:false}]},partial);
+ api.createStemPlayers(partial);
+ for(const p of state.stemPlayers)p.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+ elements.audioPlayer.paused=false;
+ await api.applyStemMix();
+ assert.equal(elements.audioPlayer.muted,true);
+ api.clearStems();
+});
+
+test("a missing lane with ordinary gain and no mute still permits the unrestricted fallback",async()=>{
+ const {api,state,elements}=renderer();
+ const bundle=fixture();bundle.stems=bundle.stems.map(s=>s.name==="vocals"?{...s,url:"",exists:false,status:"missing"}:s);
+ api.restoreStemMixer({version:1,active:true,solo:null,lanes:[{id:"vocals",volume:.8,muted:false}]},bundle);
+ api.createStemPlayers(bundle);
+ for(const p of state.stemPlayers)p.audio.play=()=>Promise.reject(new Error("decoder unavailable"));
+ elements.audioPlayer.paused=false;
+ await api.applyStemMix();
+ assert.equal(elements.audioPlayer.muted,false);
+ api.clearStems();
 });

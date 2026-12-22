@@ -5,7 +5,7 @@ const {loadScript}=require('./helpers/load-script');
 function setup(analyzeDrums){
   const state={audio:{path:'song'},chart:{bars:[{chord:'C/E',lyrics:'edited'}],stems:{ok:true,stems:[{name:'drums',path:'stem'}]},drums:{ok:true,events:[]}}};
   const noop=()=>{};
-  const ctx={state,elements:{},window:{chordPilot:{analyzeDrums}},hasChart:()=>true,setStatus:noop,appendLog:noop,addJob:noop,finishJob:noop,
+  const ctx={state,StemManifest:require("../../src/renderer/stem-manifest"),elements:{},window:{chordPilot:{analyzeDrums}},hasChart:()=>true,setStatus:noop,appendLog:noop,addJob:noop,finishJob:noop,
     setAnalysisActive:active=>{state.isAnalyzing=active;},updateButtons:noop,renderBars:noop,renderStems:noop,renderHome:noop,showErrorDialog:noop};
   return {state,...loadScript('src/renderer/drum-actions.js',['analyzeDrums','hasDrumStem'],ctx)};
 }
@@ -35,4 +35,12 @@ test("web drum transcription pins the same playable take as the mixer",async()=>
   assert.deepEqual(JSON.parse(JSON.stringify(call.expectedStemIds)),{drums:"d"});
   app.state.chart.stems.stems=[{name:"drums",id:"missing",path:"missing",exists:false}];
   assert.equal(app.hasDrumStem(),false);
+});
+
+test("desktop drum transcription pins the displayed playable path",async()=>{
+ let request; const app=setup(async payload=>{request=payload;return {ok:true,events:[]};});
+ app.context.StemManifest=require("../../src/renderer/stem-manifest");
+ app.state.chart.stems.stems=[{name:"drums",path:"missing",exists:false},{name:"drums",path:"current",url:"current"},{name:"drums",path:"later",url:"later"}];
+ await app.analyzeDrums();
+ assert.deepEqual(JSON.parse(JSON.stringify(request.expectedStemPaths??null)),{drums:"current"});
 });

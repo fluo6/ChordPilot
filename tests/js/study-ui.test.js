@@ -398,3 +398,12 @@ test("web range requests identify the auditioned take and exclude missing lanes"
   await env.analyzeStudySelection();
   assert.equal(request, null);
 });
+
+test("desktop Passage Lab pins the actual auditioned take by path",async()=>{
+ let request;
+ const env=environment({bridge:{async analyzeRange(p){request=p;return {range:[1,2],sources:p.sources};}}});
+ env.state.chart.stems.stems=[{name:"bass",path:"old",exists:false},{name:"bass",path:"new",url:"new"},{name:"bass",path:"duplicate",url:"duplicate"}];
+ env.state.study.draft.sources=["bass","full_mix"];env.setStudyRange(1,2);
+ await env.analyzeStudySelection();
+ assert.deepEqual(plain(request.expectedStemPaths),{bass:"new"});
+});

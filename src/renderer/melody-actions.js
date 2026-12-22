@@ -14,10 +14,10 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
       const request={audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})};
-      if(window.chordPilot.isWebRuntime){
-        request.expectedStemIds={vocals:StemManifest.combinedVocalLane(chart.stems)?.id ?? null};
-        if(source==='vocals_lead')request.expectedStemIds.vocals_lead=StemManifest.isolatedLeadLane(chart.stems)?.id ?? null;
-      }
+      const key = window.chordPilot.isWebRuntime ? "id" : "path";
+      const expected = {vocals:StemManifest.combinedVocalLane(chart.stems)?.[key] ?? null};
+      if(source==='vocals_lead')expected.vocals_lead=StemManifest.isolatedLeadLane(chart.stems)?.[key] ?? null;
+      request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = expected;
       const result=await window.chordPilot.analyzeMelody(request);
       if(!result?.ok||!Array.isArray(result.events))throw Error(result?.error || 'Melody analysis returned no result.');
       if(!current()){finishJob(job,`${label} finished for the previous session`);return;}
