@@ -371,8 +371,10 @@ function createChordPilotServices({
   }
 
   async function buildAudioPayload(filePath) {
+    if (!readableAudioFile(filePath)) throw new Error("Selected audio is unavailable. Choose a non-empty audio file.");
     const tags = await readAudioTags(filePath);
     const coverPath = await extractAudioCover(filePath);
+    if (!readableAudioFile(filePath)) throw new Error("Selected audio is unavailable. Choose a non-empty audio file.");
     const stat = fs.statSync(filePath);
     const title = tags.title || path.basename(filePath, path.extname(filePath));
     return {
@@ -834,6 +836,7 @@ function createChordPilotServices({
   }
 
   async function analyze({ audioPath, mode = "fast", options = {} } = {}) {
+    if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
     const chart = await enrichChartPayload(
       await runBackend([
         "analyze",
@@ -894,6 +897,11 @@ function createChordPilotServices({
 
   async function analyzeRange({ audioPath, sourcePaths, start, end, options = {} } = {}) {
     validateStudyInputs(Object.keys(sourcePaths || {}), start, end);
+    // The backend loads the original even when only stems are selected.
+    if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
+    for (const [name, filePath] of Object.entries(sourcePaths)) {
+      if (!readableAudioFile(filePath)) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+    }
     return runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
   }
 

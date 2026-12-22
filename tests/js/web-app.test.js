@@ -1168,7 +1168,9 @@ test("runtime composition applies custom environment and shares backend logs", a
 
   const messages = [];
   const unsubscribe = runtime.logBroker.subscribe((message) => messages.push(message));
-  const chart = await runtime.services.analyze({ audioPath: "/opaque/private/audio.wav", mode: "fast" });
+  const audioPath = path.join(root, "audio.wav");
+  fs.writeFileSync(audioPath, "fixture");
+  const chart = await runtime.services.analyze({ audioPath, mode: "fast" });
   unsubscribe();
 
   assert.equal(chart.title, "Composed");
@@ -1587,4 +1589,27 @@ test('known missing optional models use fixed actionable messages without leakin
   const r=await postJson(runtime,route,{mediaId:audio.id});
   assert.equal(r.status,422);assert.equal(r.body.error.code,code);assert.match(r.body.error.message,pattern);assert.doesNotMatch(JSON.stringify(r.body),/secret|\/private/);
  }
+});
+
+test("empty audio uploads and zero-byte stored sources fail before metadata, analysis or playback", async t => {
+  let metadata=0, analyses=0;
+  const runtime=await startTestServer(t,{services:{
+    async buildAudioPayload(){metadata++;return {};},
+    async analyze(){analyses++;return {bars:[]};}
+  }});
+  const form=new FormData();
+  form.append("audio",new Blob([], {type:"audio/wav"}),"empty.wav");
+  const response=await fetch(runtime.url+"/api/media/upload",{method:"POST",body:form});
+  assert.equal(response.status,400,await response.text());
+  assert.equal(metadata,0);
+  const song=await uploadFixture(runtime,"restorable.wav",studyWav([220]));
+  const original=runtime.storage.resolveMedia(song.id).path;
+  const audio=fs.readFileSync(original);
+  fs.truncateSync(original);
+  assert.equal((await fetch(runtime.url+"/api/media/"+song.id)).status,404);
+  assert.equal((await postJson(runtime,"/api/analyze",{mediaId:song.id})).status,404);
+  assert.equal(analyses,0);
+  fs.writeFileSync(original,audio);
+  assert.equal((await postJson(runtime,"/api/analyze",{mediaId:song.id})).status,200);
+  assert.equal(analyses,1);
 });

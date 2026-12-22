@@ -109,6 +109,16 @@ function redactLocationMetadata(value, { preserveOpaqueMediaUrls = false } = {})
 
 const redactPaths = redactLocationMetadata;
 
+function readableMediaFile(filePath) {
+  if (!filePath) return false;
+  try {
+    const stats = fs.lstatSync(filePath);
+    if (!stats.isFile() || stats.size === 0) return false;
+    fs.accessSync(filePath, fs.constants.R_OK);
+    return true;
+  } catch { return false; }
+}
+
 function referenceFrom(value) {
   if (!value || typeof value !== "object" || !value.id) {
     return null;
@@ -384,9 +394,13 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     assertContained(directory, filePath);
     if (!fs.existsSync(filePath)) return null;
     const stats = fs.lstatSync(filePath);
-    if (!stats.isFile() || stats.isSymbolicLink()) {
+    if (stats.isSymbolicLink()) {
       throw new StorageError("INVALID_MEDIA_FILE", "Stored media is unavailable.");
     }
+    // Missing, empty, and directory placeholders remain recoverable by the
+    // same media ID. Do not let them abort reopening a saved chart.
+    if (!stats.isFile() || stats.size === 0) return null;
+    try { fs.accessSync(filePath, fs.constants.R_OK); } catch { return null; }
     return privatePath({
       id: mediaId,
       kind: String(stored.kind || "generated"),
@@ -493,7 +507,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const tmpDirectory = ensureDirectory("tmp");
     assertContained(tmpDirectory, tempPath);
     const sourcePath = path.resolve(tempPath);
-    if (!fs.existsSync(sourcePath) || !fs.lstatSync(sourcePath).isFile()) {
+    if (!readableMediaFile(sourcePath)) {
       throw new StorageError("TEMP_FILE_MISSING", "The temporary media file is unavailable.");
     }
 
@@ -511,6 +525,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     try {
       ensureDirectory(directoryKey);
       fs.copyFileSync(sourcePath, destinationPart, fs.constants.COPYFILE_EXCL);
+      if (!readableMediaFile(destinationPart)) throw new StorageError("TEMP_FILE_MISSING", "The temporary media file is unavailable.");
       ensureDirectory(directoryKey);
       fsyncFile(destinationPart);
       ensureDirectory(directoryKey);
@@ -535,7 +550,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   }
 
   async function registerExisting({ sourcePath, originalName, kind = "generated", copy = true } = {}) {
-    if (!sourcePath || !fs.existsSync(sourcePath) || !fs.lstatSync(sourcePath).isFile()) {
+    if (!readableMediaFile(sourcePath)) {
       throw new StorageError("SOURCE_FILE_MISSING", "The source media file is unavailable.");
     }
     const sourceExtension = extensionFor(sourcePath);

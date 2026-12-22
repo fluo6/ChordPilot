@@ -295,6 +295,7 @@ function createWebApp({
     }
     let media;
     try {
+      if (!req.file.size) throw new HttpError(400, "INVALID_UPLOAD", "Choose a non-empty audio file.");
       media = await storage.commitMedia({
         tempPath: req.file.path,
         originalName: fixOriginalName(req.file.originalname),
