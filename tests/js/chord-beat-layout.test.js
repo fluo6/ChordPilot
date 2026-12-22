@@ -159,3 +159,40 @@ test('appendIrealChord stays intact for staff overlays and appendChartChord keep
   assert.equal(tonicSlash.children[3].className, 'chart-chord-bass');
   assert.equal(tonicSlash.children[3].children[1].textContent, '♭3');
 });
+
+test('Grid and iReal label contiguous harmony once without changing seek targets', () => {
+  const node = () => ({
+    children: [], dataset: {}, style: {}, attributes: {}, listeners: {},
+    append(child) { this.children.push(child); },
+    setAttribute(key, value) { this.attributes[key] = value; },
+    addEventListener(key, value) { this.listeners[key] = value; }
+  });
+  const chart = {bars: [{start:0}, {start:4}], time_signature:'4/4'};
+  const events = [
+    [{start:0,end:.04,chord:'Bbm7'}, {start:.04,end:3.94,chord:'Bbm7'}, {start:3.94,end:4,chord:'Bbm7'}],
+    [{start:4,end:5,chord:'Bbm7'}, {start:5.25,end:6,chord:'Bbm7'}, {start:6,end:8,chord:'Bbm7/Db'}],
+  ];
+  const snapshot = JSON.stringify(events);
+  const seek = [];
+  const {appendChordBeatTrack, context} = loadScript('src/renderer/bars.js', ['appendChordBeatTrack'], {
+    state:{chart}, document:{createElement:node,createElementNS:node,createTextNode:s=>s}, ...layout(),
+    elements:{simplifyChordsInput:{checked:false}}, chordDisplayParts:loadScript('src/renderer/chord-display.js',['chordDisplayParts']).chordDisplayParts,
+    selectBar:(...args)=>seek.push(args)
+  });
+  context.barEndTime = i=>4*(i+1);
+  context.selectBar = (...args)=>seek.push(args);
+  context.chordEventsForBar = i=>events[i];
+  for (const ireal of [false,true]) {
+    for (const [i,wanted,guide] of [[0,[1,0,0],'false'], [1,[1,1,1],'true']]) {
+      const track = node();
+      appendChordBeatTrack(track,i,ireal);
+      const regions = track.children.filter(child=>child.className==='chord-beat-event');
+      assert.deepEqual(regions.map(r=>r.children.length), wanted);
+      assert.deepEqual(regions.map(r=>[r.dataset.start,r.dataset.end]), events[i].map(e=>[e.start,e.end]));
+      assert.equal(track.dataset.beatGuides,guide);
+      regions[1].listeners.click({stopPropagation(){}});
+    }
+  }
+  assert.deepEqual(seek,[[0,true,1],[1,true,1],[0,true,1],[1,true,1]]);
+  assert.equal(JSON.stringify(events),snapshot);
+});

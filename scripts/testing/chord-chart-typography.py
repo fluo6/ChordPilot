@@ -39,6 +39,7 @@ with sync_playwright() as p:
           const bounds=labels.map(e=>e.getBoundingClientRect());
           const tr=track.getBoundingClientRect();
           return {count:labels.length, stacked:labels.some(e=>e.querySelector('sup.chord-upper')&&e.querySelector('sub.chord-lower')),
+                  guides:[...track.querySelectorAll('.chord-beat-tick')].filter(e=>getComputedStyle(e).visibility==='visible' && getComputedStyle(e).display!=='none').length,
                   slash:labels.some(e=>e.querySelector('svg.chord-slash')), noWrap: labels.every(e=>getComputedStyle(e).whiteSpace==='nowrap'),
                   fits:bounds.every((r,i)=>r.left>=tr.left-.75 && r.right<=tr.right+.75 && (!i||r.left>=bounds[i-1].right-.75)),
                   sized:labels.map(e=>parseFloat(getComputedStyle(e).fontSize)), beats:[...track.querySelectorAll('.chord-beat-event')].map(e=>e.dataset.start)};
@@ -62,6 +63,9 @@ with sync_playwright() as p:
     assert all([r['count'] for r in x['bars']]==[4,2,1,3] for x in report), 'fixture should expose four, two, one and three chord bars'
     assert all(x['bars'][0]['beats']==['0','1','2','3'] and x['bars'][3]['beats']==['12','13','15'] for x in report)
     assert all(x['bars'][0]['stacked'] and x['bars'][0]['slash'] for x in report), 'chart needs stacked accidentals/qualities and drawn slash'
+    assert all([r['guides'] for r in x['bars']]==[4,4,0,4] for x in report), 'clean charts should show beat guides only where timing needs them'
+    page.evaluate("chartWorkspace.detail='detailed';applyChartWorkspacePresentation()")
+    assert page.locator('.ireal-measure[data-index="2"] .chord-beat-tick:visible').count() == 4
     assert all(r['noWrap'] and r['fits'] for x in report for r in x['bars']), 'labels must fit without wrapping or overlap'
     assert all(x['bars'][0]['sized'][0]<x['bars'][2]['sized'][0] for x in report), 'only dense bars should get smaller notation'
 
@@ -90,19 +94,30 @@ if len(sys.argv) > 3:
         page.evaluate("finishChartLayout()")
         counts=page.evaluate("""() => {
           const tracks = [...document.querySelectorAll('.ireal-chart .chord-beat-track')];
-          let overlaps=0, spills=0, events=0;
+          let overlaps=0, spills=0, labelsCount=0, events=0;
           for (const track of tracks) {
             const cell=track.getBoundingClientRect();
             const labels=[...track.querySelectorAll('.chart-chord-symbol')].map(e=>e.getBoundingClientRect());
-            events+=labels.length;
+            labelsCount+=labels.length; events+=track.querySelectorAll('.chord-beat-event').length;
             labels.forEach((r,i)=>{
               if(r.left<cell.left-.75||r.right>cell.right+.75) spills++;
               if(i&&r.left<labels[i-1].right-.75) overlaps++;
             });
           }
-          return {bars:tracks.length,events,spills,overlaps};
+          return {bars:tracks.length,events,labels:labelsCount,spills,overlaps};
         }""")
-        assert counts['bars']==len(chart['bars']) and counts['events']>=len(chart['bars'])
+        event_lists = [bar['chord_events'] for bar in chart['bars']]
+        assert counts['bars']==len(chart['bars']) and counts['events']==sum(map(len, event_lists))
+        duplicates = sum(a['chord']==b['chord'] and abs(a['end']-b['start'])<1e-6
+                         for events in event_lists for a,b in zip(events,events[1:]))
+        assert counts['labels']==counts['events']-duplicates
+        if len(chart['bars']) == 79 and [e['chord'] for e in event_lists[7]] == ['Bbm7']*3:
+            bar8 = page.locator('.ireal-measure[data-index="7"]')
+            assert bar8.locator('.chord-beat-symbol').count() == 1
+            assert bar8.locator('.chord-beat-event').count() == 3
+            page.evaluate('updateChartPlayback(19, 7)')
+            assert bar8.locator('.playing .chord-beat-symbol').count() == 1
+            page.evaluate('updateChartPlayback(0, -1)')
         assert counts['spills']==counts['overlaps']==0
         assert not issues
         assert page.evaluate("""() => state.chart.bars.map((bar,i)=>chordEventsForBar(i).map(e=>[e.start,e.end,e.chord]))""") == [

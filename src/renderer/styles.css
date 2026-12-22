@@ -3352,8 +3352,11 @@ table {
 }
 .ireal-chart .ireal-measure strong.chord-beat-track { height:40px;margin:2px 4px; }
 .ireal-chart .chord-beat-event { top:4px;bottom:0; }
-.ireal-chart .chord-beat-tick,
 .ireal-chart .chord-beat-event::after { display:none; }
+.ireal-chart .chord-beat-tick {
+  top:auto; height:9px; bottom:0; font-size:8px; color:#58666c; border-color:#a9b5bb;
+}
+.ireal-chart .chord-beat-track[data-beat-guides="false"] .chord-beat-tick { visibility:hidden; }
 .ireal-chart .chord-beat-event.offset-label::before { top:auto; bottom:2px; height:4px; }
 .ireal-measure:has(.chord-beat-track) > em { opacity:0;pointer-events:none; }
 .ireal-measure:is(:hover,:focus-visible):has(.chord-beat-track) > em { opacity:.6; }
@@ -3567,6 +3570,10 @@ td input {
 .numbered-chart-timing p { margin: 4px 0; }
 @media print {
   .numbered-chart { padding: 0; }
+  /* A one-bar ending (including meter/section changes) should travel with the previous system. */
+  .numbered-chart-row:last-child:has(.numbered-chart-measure):not(:has(.numbered-chart-measure + .numbered-chart-measure)) {
+    break-before: avoid-page;
+  }
   .numbered-chart .alpha-chart-controls, .numbered-chart .alpha-chart-diagnostic, .numbered-chart details.numbered-chart-warning { display: none !important; }
   .numbered-chart-measure > .numbered-chart-highlight { fill: transparent !important; stroke: transparent !important; }
   .numbered-chart-system { print-color-adjust: exact; }
@@ -3845,7 +3852,8 @@ td input {
   .app-shell[data-chart-mixer="false"] #tableStemMixer { display:none!important; }
   .app-shell[data-chart-mode="read"] .chart-lyrics-disclosure { display:none; }
   #chartPreview > :is(.alpha-chart,.ireal-chart,.measure-grid-chart,.chordpro-chart,.spreadsheet-chart,.numbered-chart) { zoom:var(--chart-zoom,1); }
-  .app-shell[data-chart-detail="clean"] #chartPreview :is(.chord-beat-tick,.alpha-chart-footer,.bass-beat-number) { visibility:hidden; }
+  .app-shell[data-chart-detail="clean"] #chartPreview :is([data-beat-guides="false"] .chord-beat-tick,.alpha-chart-footer,.bass-beat-number) { visibility:hidden; }
+  .app-shell[data-chart-detail="detailed"] #chartPreview .ireal-chart .chord-beat-tick { visibility:visible; }
   .chart-inspector-scroll { min-height:0; overflow:auto; scrollbar-gutter:stable; background:#141a21; }
   .chart-inspector-scroll .chart-reason-content { overflow:visible; }
   .chart-inspector-scroll #transcriptionReview { margin:0 7px 8px; max-height:none; border:1px solid #36434d; border-radius:3px; }
