@@ -18,6 +18,39 @@ test('structure refresh invokes only its backend command with source-time grid d
   await assert.rejects(services.analyzeStructure({audioPath,grid:{duration:8,bars:[{start:NaN}]}}),/grid|finite/i);
 });
 
+test("desktop relink retains registered stems and replaces stale destination associations", async t => {
+  const calls = [];
+  const { root, services } = makeServices(t, {
+    pythonCandidates: [{ command: "python" }],
+    spawnImpl(_command, args) {
+      calls.push(args);
+      return fakeChild({ stdout: JSON.stringify({ ok: true, events: [] }) });
+    }
+  });
+  const [missing, restored, vocals, lead, drums, session] =
+    ["missing.wav", "restored.wav", "combined.wav", "lead.wav", "drums.wav", "song.json"].map(n => path.join(root, n));
+  for (const file of [restored, vocals, lead, drums]) fs.writeFileSync(file, path.basename(file));
+  async function open(audioPath, voice) {
+    fs.writeFileSync(session, JSON.stringify({ audio: {path: audioPath}, chart: {stems: {
+      ok: true, stems: [{name: "vocals", path: voice}, {name: "drums", path: drums}],
+      extra_stems: [{name: "vocals_lead", path: lead}]
+    }}}));
+    await services.readSessionFile(session);
+  }
+  await open(restored, drums);
+  await open(missing, vocals);
+  services.relinkStudySources(missing, restored);
+  assert.deepEqual(services.resolveStudySourcePaths(restored, ["full_mix"]), {full_mix: restored});
+  assert.deepEqual(services.resolveStudySourcePaths(restored, ["vocals", "drums"]), {vocals, drums});
+  await services.analyzeMelody({audioPath: restored, melodySource: "vocals_lead"});
+  assert.ok(calls.at(-1).includes(lead));
+  await open(restored, drums);
+  assert.equal(services.resolveStudySourcePaths(restored, ["vocals"]).vocals, drums);
+  assert.equal(services.resolveStudySourcePaths(missing, ["vocals"]).vocals, vocals);
+  services.relinkStudySources(null, restored);
+  assert.throws(() => services.resolveStudySourcePaths(restored, ["vocals"]), /unavailable/);
+});
+
 test("range analysis sends exact inputs to backend and resolves only registered desktop stems", async (t) => {
   let args;
   const { root, services } = makeServices(t, {

@@ -155,7 +155,9 @@ function emitBackendLog(message) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("backend:log", message);
 }
 
-ipcMain.handle("audio:choose", async () => {
+const chosenAudio = new WeakMap();
+ipcMain.handle("audio:choose", async (event) => {
+  chosenAudio.delete(event.sender);
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "Choose an audio file",
     properties: ["openFile"],
@@ -164,7 +166,16 @@ ipcMain.handle("audio:choose", async () => {
       { name: "All Files", extensions: ["*"] }
     ]
   });
-  return result.canceled || result.filePaths.length === 0 ? null : services.buildAudioPayload(result.filePaths[0]);
+  if (result.canceled || !result.filePaths.length) return null;
+  const audio = await services.buildAudioPayload(result.filePaths[0]);
+  chosenAudio.set(event.sender, audio.path);
+  return audio;
+});
+
+ipcMain.on("audio:relinkStudySources", (event, previousPath, chosenPath) => {
+  if (!chosenPath || chosenAudio.get(event.sender) !== chosenPath) return;
+  chosenAudio.delete(event.sender);
+  services.relinkStudySources(previousPath, chosenPath);
 });
 
 ipcMain.handle("audio:downloadYoutube", async (_event, url) => services.downloadYoutubeAudio(url));
