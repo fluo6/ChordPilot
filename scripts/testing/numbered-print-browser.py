@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 
 
 def printed_bars(file):
-    text = subprocess.check_output(['pdftotext', '-layout', str(file), '-'], text=True)
+    text = subprocess.check_output(['pdftotext', '-enc', 'UTF-8', '-layout', str(file), '-'], encoding='utf-8')
     return [[int(number) for number in re.findall(r'\bBar\s+(\d+)\b', sheet)]
             for sheet in text.split('\f')[:-1]]
 

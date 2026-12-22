@@ -712,12 +712,21 @@ function appendChordBeatTrack(parent, index, ireal = false) {
   });
   const previous = index > 0 ? chordEventsForBar(index - 1).at(-1) : null;
   let labelCount = 0;
-  let labelRegion;
-  let prior;
-  model.events.forEach(({event, eventIndex, offset, duration}) => {
-    const continuation = prior?.chord === event.chord && Math.abs(prior.end - event.start) < 1e-6;
-    prior = event;
-    const carry = eventIndex === 0 && isShortChartCarry(event, previous, model.anchors[0]);
+  let labelThrough = -1;
+  model.events.forEach(({event, eventIndex, offset, duration}, i) => {
+    // Size a carry by the whole run. A tiny opening slice can start a long chord.
+    const showLabel = i > labelThrough;
+    if (showLabel) {
+      labelThrough = i;
+      while (labelThrough + 1 < model.events.length) {
+        const current = model.events[labelThrough].event;
+        const next = model.events[labelThrough + 1].event;
+        if (current.chord !== next.chord || Math.abs(current.end - next.start) >= 1e-6) break;
+        labelThrough++;
+      }
+    }
+    const labelEnd = model.events[labelThrough].event.end;
+    const carry = eventIndex === 0 && isShortChartCarry({...event, end:labelEnd}, previous, model.anchors[0]);
     const region = document.createElement('span');
     region.className = 'chord-beat-event';
     region.dataset.start = event.start; region.dataset.end = event.end;
@@ -728,11 +737,9 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     const text = `${chord}${carry ? ' (same harmony as the previous bar)' : ''} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
     region.title = text; region.setAttribute('aria-label', text);
     // Hide only redundant labels; leave each original click/seek region intact.
-    if (continuation) {
-      labelRegion.dataset.chordLabelEnd = event.end;
-    } else {
+    if (showLabel) {
       labelCount++;
-      labelRegion = region;
+      if (labelThrough > i) region.dataset.chordLabelEnd = labelEnd;
       const symbol = document.createElement('span');
       symbol.className = 'chord-beat-symbol chart-chord-symbol';
       symbol.setAttribute('role', 'img');

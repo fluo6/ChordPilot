@@ -3421,7 +3421,7 @@ table {
 .chordpro-event { cursor: pointer; }
 .chordpro-event.playing { color: #087e77; background: #d7ede8; }
 .measure-cell .chord-beat-event::after { border-color: #546a73; }
-.chord-beat-event.playing { color: #087e77; }
+.chord-beat-event:is(.playing, .label-playing) { color: #087e77; }
 .measure-cell.active strong.chord-beat-track { color: #17282e; }
 .chord-beat-event.playing::after { border-color: #087e77; border-bottom-width: 3px; }
 .ireal-measure:has(.chord-beat-track) { min-height: 44px; }
@@ -3458,7 +3458,7 @@ table {
   #chartPreview .active, #chartPreview .selected { background: transparent !important; box-shadow: none !important; }
   #chartPreview .active::after { display: none; }
   #chartPreview .chord-beat-track::after { display: none; }
-  #chartPreview .chord-beat-event.playing { color: inherit; }
+  #chartPreview .chord-beat-event:is(.playing, .label-playing) { color: inherit; }
   #chartPreview .chordpro-event.playing { color: inherit; background: transparent; }
   #chartPreview .chord-beat-event.playing::after { border-color: #8ca5a8; border-bottom-width: 2px; } #chartPreview .drum-measure-hit { fill: transparent !important; stroke: transparent !important; }
   #chartPreview .drum-current path, #chartPreview .bass-current path { fill: #171717 !important; stroke: #171717 !important; }

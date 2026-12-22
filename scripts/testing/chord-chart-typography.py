@@ -70,7 +70,7 @@ with sync_playwright() as p:
     assert all(x['bars'][0]['sized'][0]<x['bars'][2]['sized'][0] for x in report), 'only dense bars should get smaller notation'
 
 if len(sys.argv) > 3:
-    saved = json.loads(Path(sys.argv[3]).read_text())['chart']
+    saved = json.loads(Path(sys.argv[3]).read_text(encoding='utf-8-sig'))['chart']
     # Real timings, meter, section labels and chord symbols only; no audio or detector traces.
     chart = {key:saved[key] for key in ('title','key','tempo','duration','time_signature','beat_times')}
     bar_keys = ('number','section','section_id','start','repeat_start','repeat_end','time_signature','pickup_beats','chord','chord_events')
@@ -116,8 +116,11 @@ if len(sys.argv) > 3:
             assert bar8.locator('.chord-beat-symbol').count() == 1
             assert bar8.locator('.chord-beat-event').count() == 3
             page.evaluate('updateChartPlayback(19, 7)')
-            assert bar8.locator('.playing .chord-beat-symbol').count() == 1
+            assert bar8.locator('.chord-beat-event.playing').count() == 1
+            assert bar8.locator('.chord-beat-event.playing').get_attribute('data-start') == str(event_lists[7][1]['start'])
+            assert bar8.locator('.label-playing .chord-beat-symbol').count() == 1
             page.evaluate('updateChartPlayback(0, -1)')
+            assert bar8.locator('.label-playing').count() == 0
         assert counts['spills']==counts['overlaps']==0
         assert not issues
         assert page.evaluate("""() => state.chart.bars.map((bar,i)=>chordEventsForBar(i).map(e=>[e.start,e.end,e.chord]))""") == [

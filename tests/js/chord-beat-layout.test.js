@@ -196,3 +196,54 @@ test('Grid and iReal label contiguous harmony once without changing seek targets
   assert.deepEqual(seek,[[0,true,1],[1,true,1],[0,true,1],[1,true,1]]);
   assert.equal(JSON.stringify(events),snapshot);
 });
+
+test('a short opening slice must not turn a full bar of the same chord into a carry arrow', () => {
+  const node = () => ({
+    children: [], dataset: {}, style: {},
+    append(child) { this.children.push(child); },
+    setAttribute() {}, addEventListener() {}
+  });
+  const events = [
+    [{start:0,end:4,chord:'C'}],
+    [{start:4,end:4.01,chord:'C'}, {start:4.01,end:4.02,chord:'C'}, {start:4.02,end:8,chord:'C'}]
+  ];
+  const {appendChordBeatTrack, context} = loadScript('src/renderer/bars.js', ['appendChordBeatTrack'], {
+    state:{chart:{bars:[{start:0},{start:4}]}}, document:{createElement:node}, ...layout(),
+    elements:{simplifyChordsInput:{checked:false}},
+    chordDisplayParts:loadScript('src/renderer/chord-display.js',['chordDisplayParts']).chordDisplayParts
+  });
+  context.barEndTime = () => 8;
+  context.chordEventsForBar = i => events[i];
+  for (const ireal of [false,true]) {
+    const track = node();
+    appendChordBeatTrack(track,1,ireal);
+    const regions = track.children.filter(child => child.className === 'chord-beat-event');
+    assert.equal(regions.length,3);
+    const labels = regions.flatMap(r => r.children);
+    assert.equal(labels.length,1);
+    assert.equal(labels[0].children[0]?.textContent,'C');
+  }
+});
+
+test('only the current seek region plays while a repeated label stays lit until the run ends', () => {
+  const events = [[0,1],[1,2],[2,3]].map(([start,end]) => {
+    const classes = new Set();
+    return {dataset:{start,end},classes,classList:{toggle(name,on) { if (on) classes.add(name); else classes.delete(name); }}};
+  });
+  events[0].dataset.chordLabelEnd = 2;
+  const node = {style:{setProperty(){}},classList:{toggle(){}},setAttribute(){},removeAttribute(){},
+    querySelectorAll:() => events};
+  const {updateChartPlayback,chartPlaybackNodes} = loadScript('src/renderer/chart-layout.js',
+    ['updateChartPlayback','chartPlaybackNodes'], {
+      elements:{chartPreview:{}},state:{selectedIndex:-1,chart:{bars:[{start:0}],duration:3}}
+    });
+  chartPlaybackNodes.set(0,[node]);
+  updateChartPlayback(1,0);
+  assert.deepEqual(events.map(e => e.classes.has('playing')),[false,true,false]);
+  assert.ok(events[0].classes.has('label-playing'));
+  updateChartPlayback(2,0);
+  assert.equal(events[0].classes.size,0);
+  updateChartPlayback(1.5,0);
+  updateChartPlayback(3,-1);
+  assert.ok(events.every(e => e.classes.size === 0));
+});
