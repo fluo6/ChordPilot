@@ -158,6 +158,12 @@ function missingRestrictedPreviewStem(bundle, preview) {
 }
 
 function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
+  // A stem preparation may replace a take while its preview is playing.
+  // Unlike an optional lane omitted when the preview was first encoded, an
+  // already selected transformed solo must not fall back to other audio.
+  const oldSolo = state.stemPlayers.find(player => player.stem.name === previousMix.soloStem);
+  const activePreviewSolo = Boolean(state.audioPreview && previousMix.soloStem
+    && state.soloStem === previousMix.soloStem && (!oldSolo || oldSolo.stem.source_path));
   // Rebuilding a live timeline must not send a temporary unmute to the decoder.
   clearStems({ preserveMasterMute: Boolean(stemsResult?.ok) });
   if (!stemsResult || !stemsResult.ok) {
@@ -171,7 +177,10 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
   if (!hasCompletePreviewStems(stems.filter(StemManifest.usable), previewStems)) {
-    appendLog?.("stems: using transposed preview mix because matching preview stems are unavailable");
+    if (activePreviewSolo && lanes.has(previousMix.soloStem)) state.soloStem = previousMix.soloStem;
+    appendLog?.(state.soloStem
+      ? "stems: selected preview take unavailable; full mix kept muted"
+      : "stems: using transposed preview mix because matching preview stems are unavailable");
     return false;
   }
 
@@ -219,7 +228,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   // Preserve a known original lane selection even if its file is missing.
   // An explicit solo must not become an unrestricted mix during restore.
   if (previousMix.soloStem && (state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)
-    || (!state.audioPreview && lanes.has(previousMix.soloStem)))) {
+    || ((!state.audioPreview || activePreviewSolo) && lanes.has(previousMix.soloStem)))) {
     state.soloStem = previousMix.soloStem;
   } else if (state.audioPreview && previousMix.soloStem) {
     state.stemMixMemory.previewOmittedSolo = true;

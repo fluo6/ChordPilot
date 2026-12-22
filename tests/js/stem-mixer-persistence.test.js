@@ -393,3 +393,48 @@ test("rebuilding a running restricted mix never transiently unmutes its clock", 
   api.clearStems();
   assert.equal(elements.audioPlayer.muted, false, "a real teardown still resets the master");
 });
+
+test("a refreshed base take cannot turn an active transformed primary solo into full-mix playback",async()=>{
+  const {api,state,elements}=renderer();
+  const original=fixture();
+  const transformed=s=>({...s,path:"shifted-"+s.path,url:"shifted-"+s.url,source_path:s.path});
+  state.audioPreview={stems:{ok:true,stems:original.stems.map(transformed)}};
+  api.createStemPlayers(original);
+  state.useStemMixPlayback=true;state.soloStem="bass";
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(get(state,"bass").audio.paused,false);
+  const replaced={...original,stems:original.stems.map(s=>s.name==="bass"?{...s,path:"new-bass.wav",url:"file:///new-bass.wav"}:s)};
+  assert.equal(api.createStemPlayers(replaced),false);
+  await api.applyStemMix();
+  assert.equal(state.soloStem,"bass","a stale transformed path cannot erase the requested solo");
+  assert.equal(elements.audioPlayer.muted,true,"the transformed master cannot honor a solo");
+  assert.equal(api.stemMixerSettings(replaced).solo,"bass");
+  state.audioPreview=null;
+  assert.equal(api.createStemPlayers(replaced),true);
+  assert.equal(await api.applyStemMix(),true);
+  assert.equal(get(state,"bass").audio.src,"file:///new-bass.wav");
+  assert.ok(state.stemPlayers.filter(p=>p.stem.name!=="bass").every(p=>p.audio.paused));
+  api.clearStems();
+});
+
+test("a refreshed component take cannot replace an active transformed component solo with other lanes",async()=>{
+  const {api,state,elements}=renderer();
+  const original=fixture([stem("piano")]);
+  const transformed=s=>({...s,path:"shifted-"+s.path,url:"shifted-"+s.url,source_path:s.path});
+  state.audioPreview={stems:{ok:true,stems:[...original.stems,...original.extra_stems].map(transformed)}};
+  api.createStemPlayers(original);
+  state.useStemMixPlayback=true;state.soloStem="piano";
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(get(state,"piano").audio.paused,false);
+  const replaced={...original,extra_stems:[{...stem("piano"),path:"new-piano.wav",url:"file:///new-piano.wav"}]};
+  api.createStemPlayers(replaced);
+  await api.applyStemMix();
+  assert.equal(state.soloStem,"piano");assert.equal(elements.audioPlayer.muted,true);
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused),"only the selected component is authorized");
+  state.audioPreview=null;api.createStemPlayers(replaced);await api.applyStemMix();
+  assert.equal(get(state,"piano").audio.src,"file:///new-piano.wav");
+  assert.equal(get(state,"piano").audio.paused,false);
+  api.clearStems();
+});
