@@ -292,10 +292,12 @@ test("analysis invokes configured Python candidates and enriches stem URLs", asy
   const vocals = path.join(root, "vocals.wav");
   fs.writeFileSync(vocals, "vocals");
   payload.stems.stems.push({ name: "vocals", path: vocals });
-  const result = await services.analyze({ audioPath: "/runtime/song.wav", mode: "hq", options: { stems: true } });
+  const song = path.join(root, "song.wav");
+  fs.writeFileSync(song, "audio");
+  const result = await services.analyze({ audioPath: song, mode: "hq", options: { stems: true } });
   assert.equal(result.stems.stems[0].url, "test://vocals.wav");
   assert.deepEqual(calls[0].args, [
-    "backend.py", "analyze", "/runtime/song.wav", "--mode", "hq", "--options", JSON.stringify({ stems: true })
+    "backend.py", "analyze", song, "--mode", "hq", "--options", JSON.stringify({ stems: true })
   ]);
   assert.equal(calls[0].options.shell, undefined);
 });
@@ -695,4 +697,29 @@ test("preview, export, structure, stem prep, and session audio URL also reject z
     assert.equal(spawns, 0);
     fs.rmSync(bad, { recursive: true }); fs.rmSync(cover, { recursive: true });
   }
+});
+
+test("desktop choose/relink and full or range analysis never accept missing, empty or directory recordings", async t => {
+  let spawns = 0;
+  const { root, services } = makeServices(t, {
+    pythonCandidates: [{ command: "python" }],
+    spawnImpl() { spawns++; return fakeChild({ stdout: "{}" }); }
+  });
+  const song = path.join(root,"song.wav"), stem = path.join(root,"stem.wav");
+  fs.writeFileSync(stem,"nonempty stem");
+  for (const make of [() => {}, p=>fs.writeFileSync(p,""), p=>fs.mkdirSync(p)]) {
+    make(song);
+    await assert.rejects(services.buildAudioPayload(song), /audio.*unavailable/i);
+    await assert.rejects(services.analyze({audioPath:song}), /audio.*unavailable/i);
+    await assert.rejects(services.analyzeRange({audioPath:song,sourcePaths:{bass:stem},start:0,end:1}), /audio.*unavailable/i);
+    assert.equal(spawns,0);
+    fs.rmSync(song,{recursive:true,force:true});
+  }
+  fs.writeFileSync(song,"nonempty recording");
+  fs.truncateSync(stem);
+  await assert.rejects(services.analyzeRange({audioPath:song,sourcePaths:{bass:stem},start:0,end:1}), /bass.*unavailable/i);
+  assert.equal(spawns,0);
+  fs.writeFileSync(stem,"restored stem");
+  await services.analyzeRange({audioPath:song,sourcePaths:{bass:stem},start:0,end:1});
+  assert.equal(spawns,1);
 });

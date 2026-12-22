@@ -491,3 +491,44 @@ test("an unavailable native bass path leaves the next take usable on web analysi
   storage.associateStudyStems(song.id, chart.stems.stems);
   assert.equal(storage.resolveStudySources(song.id, ["bass"]).bass, storage.resolveMedia(available.id).path);
 });
+
+test("reopen and playback treat replaced media as unavailable, then restore the same ID without losing chart", async t => {
+  const {storage}=await makeStorage(t);
+  const tmp=storage.createTempPath(".wav");fs.writeFileSync(tmp,"audio");
+  const song=await storage.registerExisting({sourcePath:tmp, originalName:"song.wav",kind:"source"});
+  const bass=await storage.registerExisting({sourcePath:tmp,originalName:"bass.wav",kind:"stem"});
+  const chart={bars:[{number:1,chord:"C/E"}],stems:{ok:true,stems:[{...bass,name:"bass"}]}};
+  const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:song,chart});
+  storage.associateStudyStems(song.id,chart.stems.stems);
+  for (const media of [song,bass]) {
+    const p=storage.resolveMedia(media.id).path;
+    const original=fs.readFileSync(p);fs.unlinkSync(p);
+    for (const make of [p=>fs.writeFileSync(p,""),p=>fs.mkdirSync(p)]) {
+      make(p);
+      assert.equal(storage.resolveMedia(media.id),null);
+      const reopened=(await storage.openSession(saved.id)).session;
+      assert.deepEqual(reopened.chart.bars,chart.bars);
+      const row=media===song?reopened.audio:reopened.chart.stems.stems[0];
+      assert.equal(row.exists,false);assert.equal(row.url,undefined);
+      assert.throws(()=>storage.resolveStudySources(song.id,[media===song?"full_mix":"bass"]),/unavailable/);
+      // Neither failed read nor save removes a filesystem placeholder.
+      assert.ok(fs.existsSync(p));
+      fs.rmSync(p,{recursive:true});
+    }
+    fs.writeFileSync(p,original);
+    const restored=(await storage.openSession(saved.id)).session;
+    assert.ok(restored.audio.url);
+    assert.ok(restored.chart.stems.stems[0].url);
+    assert.equal(storage.resolveStudySources(song.id,[media===song?"full_mix":"bass"])[media===song?"full_mix":"bass"],p);
+  }
+});
+
+test("zero byte staging files are not committed or registered as media", async t => {
+  const {root,storage}=await makeStorage(t);
+  const tmp=storage.createTempPath(".wav");fs.writeFileSync(tmp,"");
+  await assert.rejects(storage.commitMedia({tempPath:tmp,originalName:"empty.wav",kind:"source"}),/unavailable/);
+  await assert.rejects(storage.registerExisting({sourcePath:tmp,originalName:"empty.wav",kind:"stem",copy:false}),/unavailable/);
+  assert.ok(fs.existsSync(tmp));
+  assert.deepEqual(fs.readdirSync(path.join(root,"media")),[]);
+  assert.deepEqual(fs.readdirSync(path.join(root,"generated")),[]);
+});
