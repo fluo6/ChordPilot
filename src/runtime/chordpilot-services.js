@@ -2,10 +2,25 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
 const { usableLeadFile } = require("./vocal-source");
+
+function pathToFileUrl(filePath) {
+  return pathToFileURL(path.resolve(String(filePath || ""))).href;
+}
+
+function sameFilePath(left, right) {
+  const normalize = (value) => {
+    try { return fs.realpathSync.native(value); } catch { return path.resolve(value); }
+  };
+  const a = normalize(left), b = normalize(right);
+  return process.platform === "win32" || process.platform === "darwin"
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
 
@@ -205,8 +220,7 @@ function createChordPilotServices({
   const spawn = spawnImpl || require("node:child_process").spawn;
   const configuredEnv = { ...(env || process.env) };
   let youtubeToolsReady = false;
-  const makeUrl =
-    toUrl || ((filePath) => `file://${filePath.replace(/\\/g, "/")}`);
+  const makeUrl = toUrl || pathToFileUrl;
   const log = emitLog || (() => {});
   const get = httpsGet || https.get;
   const previews = new Set();
@@ -641,6 +655,11 @@ function createChordPilotServices({
     if (!destinationPath) {
       return Promise.reject(
         new Error("Choose an export destination before exporting audio."),
+      );
+    }
+    if (sameFilePath(inputPath, destinationPath)) {
+      return Promise.reject(
+        new Error("Choose a different destination file instead of overwriting the source audio."),
       );
     }
     if (!ffmpegPath) {
@@ -1099,6 +1118,7 @@ module.exports = {
   createChordPilotServices,
   buildAudioPreviewFilter,
   normalizeYoutubeUrl,
+  pathToFileUrl,
   safeFileName,
   shouldShowBackendLog,
 };

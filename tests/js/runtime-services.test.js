@@ -753,3 +753,35 @@ test("desktop requests cannot analyze a different registered stem take than the 
   const fallback=await services.analyzeMelody({audioPath:song,melodySource:"vocals_lead",expectedStemPaths:{vocals:b.vocals,vocals_lead:b.vocals_lead}});
   assert.equal(fallback.source,"vocals");assert.ok(calls[2].includes(b.vocals));
 });
+
+test("default file URLs encode #/%/? cleanly and audio export refuses overwriting its source file", async (t) => {
+  const { fileURLToPath } = require("node:url");
+  let spawns = 0;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "chordpilot-url-export-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const services = createChordPilotServices({
+    appRoot: root,
+    backendScript: path.join(root, "backend.py"),
+    tempDir: path.join(root, "tmp"),
+    coverDir: path.join(root, "covers"),
+    importDir: path.join(root, "imports"),
+    previewDir: path.join(root, "previews"),
+    pythonCandidates: [],
+    ffmpegPath: "ffmpeg",
+    ytDlpPath: "yt-dlp",
+    spawnImpl() { spawns += 1; return fakeChild(); }
+  });
+  const tricky = path.join(root, "F#m 100% Take.wav");
+  fs.writeFileSync(tricky, "ORIGINAL_BYTES");
+  const payload = await services.buildAudioPayload(tricky);
+  assert.equal(payload.url.includes("#"), false);
+  assert.equal(fileURLToPath(payload.url), tricky);
+  spawns = 0;
+
+  await assert.rejects(services.exportAudioTrack({ sourcePath: tricky, outputPath: tricky, format: "wav" }), /different destination/i);
+  if (process.platform === "win32") {
+    await assert.rejects(services.exportAudioTrack({ sourcePath: tricky, outputPath: tricky.toUpperCase(), format: "wav" }), /different destination/i);
+  }
+  assert.equal(spawns, 0);
+  assert.equal(fs.readFileSync(tricky, "utf8"), "ORIGINAL_BYTES");
+});
