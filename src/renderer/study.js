@@ -215,10 +215,9 @@ async function analyzeStudySelection() {
   try {
     const request = { audioPath: state.audio.path || state.audio.id, sources: inputs.sources,
       start: inputs.start, end: inputs.end, options: inputs.settings };
-    if (window.chordPilot.isWebRuntime) {
-      request.expectedStemIds = Object.fromEntries(inputs.sources
-        .filter(name => name !== "full_mix").map(name => [name, available[name].id]));
-    }
+    const key = window.chordPilot.isWebRuntime ? "id" : "path";
+    request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = Object.fromEntries(inputs.sources
+      .filter(name => name !== "full_mix").map(name => [name, available[name][key] ?? null]));
     const result = await window.chordPilot.analyzeRange(request);
     if (state.study !== owner || studyAudioIdentity() !== identity || generation !== owner.requestGeneration) return;
     const run = { ...studyCopy(result), id: crypto.randomUUID(), created_at: new Date().toISOString() };

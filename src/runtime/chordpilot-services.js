@@ -885,12 +885,23 @@ function createChordPilotServices({
     else studySourcePaths.delete(target);
   }
 
-  function resolveStudySourcePaths(audioPath, sources) {
+  // Renderer paths are mismatch vetoes only, never backend input paths.
+  function assertExpectedStemPath(name, registeredPath, expectedStemPaths) {
+    if (expectedStemPaths === undefined) return;
+    const expected = expectedStemPaths?.[name];
+    const normalized = value => typeof value === "string" && value ? path.resolve(value) : null;
+    if (normalized(expected) !== normalized(registeredPath)) {
+      throw Error(`The ${name} take has changed. Prepare stems again or choose Full Mix.`);
+    }
+  }
+
+  function resolveStudySourcePaths(audioPath, sources, expectedStemPaths) {
     if (!audioPath || typeof audioPath !== "string") throw new Error("Original audio is unavailable.");
     validateStudyInputs(sources, 0, 1);
     const available = { ...(studySourcePaths.get(path.resolve(audioPath)) || {}), full_mix: audioPath };
     return Object.fromEntries(sources.map((name) => {
       if (!readableAudioFile(available[name])) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      if (name !== "full_mix") assertExpectedStemPath(name, available[name], expectedStemPaths);
       return [name, available[name]];
     }));
   }
@@ -921,20 +932,26 @@ function createChordPilotServices({
     return stems;
   }
 
-  async function analyzeDrums({audioPath,sourcePaths,force=false} = {}) {
-    const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums']);
+  async function analyzeDrums({audioPath,sourcePaths,force=false,expectedStemPaths} = {}) {
+    const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums'],expectedStemPaths);
     if (!readableAudioFile(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
     const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
     if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
     return result;
   }
 
-  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource} = {}) {
+  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource,expectedStemPaths} = {}) {
     const requestLead=melodySource==='vocals_lead';
     const registered=sourcePaths || (requestLead
       ? (typeof audioPath==='string' && studySourcePaths.get(path.resolve(audioPath))) || {}
-      : resolveStudySourcePaths(audioPath,['vocals']));
+      : resolveStudySourcePaths(audioPath,['vocals'],expectedStemPaths));
     const lead=requestLead && await usableLeadFile(registered.vocals_lead,registered.vocals);
+    if (!sourcePaths && requestLead) {
+      assertExpectedStemPath('vocals', registered.vocals, expectedStemPaths);
+      // The same lead may disappear after the chart is loaded; preserve the
+      // documented fallback to the same combined take, not a replacement.
+      if (lead || expectedStemPaths?.vocals_lead) assertExpectedStemPath('vocals_lead',registered.vocals_lead,expectedStemPaths);
+    }
     const source=lead?'vocals_lead':'vocals';
     const file=lead?registered.vocals_lead:registered.vocals;
     if(!readableAudioFile(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');

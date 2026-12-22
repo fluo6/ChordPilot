@@ -334,8 +334,9 @@ function createWebApp({
   app.post("/api/preview", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.body?.mediaId);
     const preview = await queue.enqueue("preview", async () => {
+      const current = await resolveMedia(media.id);
       const generated = await services.processAudioPreview({
-        audioPath: media.path,
+        audioPath: current.path,
         semitones: req.body?.semitones,
         tempoRate: req.body?.tempoRate
       });
@@ -368,7 +369,8 @@ function createWebApp({
   app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     const stems = await queue.enqueue('Prepare stems', async () => {
-      const result = await services.prepareStems({audioPath:media.path, options:req.body?.options || {}});
+      const current = await resolveMedia(media.id);
+      const result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {}});
       const chart = await storage.normalizeChart({stems:result},{copy:true});
       storage.associateStudyStems(media.id,chart.stems.stems,chart.stems.extra_stems);
       return chart.stems;
@@ -379,7 +381,8 @@ function createWebApp({
   app.post('/api/analyze-structure',asyncRoute(async(req,res)=>{
     const media=await resolveMedia(req.body?.mediaId);
     const result=await queue.enqueue('Song structure',async()=>{
-      try{return await services.analyzeStructure({audioPath:media.path,grid:req.body?.grid});}
+      const current = await resolveMedia(media.id);
+      try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid});}
       catch(error){throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
     });
     res.json({result:redactLocationMetadata(result)});
@@ -389,9 +392,10 @@ function createWebApp({
     const media = await resolveMedia(req.body?.mediaId);
     storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
     const result = await queue.enqueue('Drum transcription', async () => {
+      const current = await resolveMedia(media.id);
       const sourcePaths = storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
       try {
-        return await services.analyzeDrums({audioPath:media.path,sourcePaths,force:req.body?.force === true});
+        return await services.analyzeDrums({audioPath:current.path,sourcePaths,force:req.body?.force === true});
       } catch (error) {
         throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
       }
@@ -404,8 +408,9 @@ function createWebApp({
     const melodySource=req.body?.melodySource==='vocals_lead'?'vocals_lead':undefined;
     storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
+      const current = await resolveMedia(media.id);
       const sourcePaths=storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
-      try{return await services.analyzeMelody({audioPath:media.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource});}
+      try{return await services.analyzeMelody({audioPath:current.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource});}
       catch(error){throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });
     res.json({result:redactLocationMetadata(result)});
@@ -418,6 +423,7 @@ function createWebApp({
     logBroker.publish("analysis: queued");
     try {
       const chart = await queue.enqueue(`analysis: ${media.name}`, async () => {
+        const current = await resolveMedia(media.id);
         startedAt = Date.now();
         logBroker.publish("analysis: started");
         const progressTimer = setInterval(() => {
@@ -427,7 +433,7 @@ function createWebApp({
         progressTimer.unref?.();
         try {
           const result = await services.analyze({
-            audioPath: media.path,
+            audioPath: current.path,
             mode: req.body?.mode || "fast",
             options: req.body?.options || {}
           });
@@ -545,7 +551,8 @@ function createWebApp({
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("audio-export", async () => {
       try {
-        await services.exportAudioTrack({ sourcePath: source.path, outputPath, format });
+        const current = await resolveMedia(source.id);
+        await services.exportAudioTrack({ sourcePath: current.path, outputPath, format });
         return await registerExport({ outputPath, filename, format });
       } catch (error) {
         removeTempFile(outputPath);

@@ -723,3 +723,33 @@ test("desktop choose/relink and full or range analysis never accept missing, emp
   await services.analyzeRange({audioPath:song,sourcePaths:{bass:stem},start:0,end:1});
   assert.equal(spawns,1);
 });
+
+test("desktop requests cannot analyze a different registered stem take than the displayed take", async t => {
+  const calls=[];
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(_command,args){calls.push(args);return fakeChild({stdout:JSON.stringify({ok:true,events:[]})});}});
+  const song=path.join(root,"song.wav"), session=path.join(root,"take.json");
+  fs.writeFileSync(song,"song");
+  const take=n=>Object.fromEntries(["bass","drums","vocals","vocals_lead"].map(name=>{
+    const file=path.join(root,name+n+".wav");fs.writeFileSync(file,name+n);return [name,file];
+  }));
+  const a=take(1), b=take(2);
+  async function open(paths) {
+    fs.writeFileSync(session,JSON.stringify({audio:{path:song},chart:{stems:{ok:true,stems:["bass","drums","vocals"].map(name=>({name,path:paths[name]})),extra_stems:[{name:"vocals_lead",path:paths.vocals_lead}]}}}));
+    await services.readSessionFile(session);
+  }
+  await open(a);
+  assert.deepEqual(services.resolveStudySourcePaths(song,["bass"],{bass:a.bass}),{bass:a.bass});
+  await open(b);
+  assert.throws(()=>services.resolveStudySourcePaths(song,["bass"],{bass:a.bass}),/changed/);
+  await assert.rejects(services.analyzeDrums({audioPath:song,expectedStemPaths:{drums:a.drums}}),/changed/);
+  await assert.rejects(services.analyzeMelody({audioPath:song,expectedStemPaths:{vocals:a.vocals}}),/changed/);
+  await assert.rejects(services.analyzeMelody({audioPath:song,melodySource:"vocals_lead",expectedStemPaths:{vocals:a.vocals,vocals_lead:a.vocals_lead}}),/changed/);
+  assert.equal(calls.length,0);
+  assert.deepEqual(services.resolveStudySourcePaths(song,["bass"],{bass:b.bass}),{bass:b.bass});
+  await services.analyzeDrums({audioPath:song,expectedStemPaths:{drums:b.drums}});
+  await services.analyzeMelody({audioPath:song,melodySource:"vocals_lead",expectedStemPaths:{vocals:b.vocals,vocals_lead:b.vocals_lead}});
+  assert.ok(calls[0].includes(b.drums));assert.ok(calls[1].includes(b.vocals_lead));
+  fs.unlinkSync(b.vocals_lead);
+  const fallback=await services.analyzeMelody({audioPath:song,melodySource:"vocals_lead",expectedStemPaths:{vocals:b.vocals,vocals_lead:b.vocals_lead}});
+  assert.equal(fallback.source,"vocals");assert.ok(calls[2].includes(b.vocals));
+});

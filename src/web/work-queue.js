@@ -71,10 +71,9 @@ function createSerialQueue({ onStateChange = () => {} } = {}) {
 
 function sanitizePublicLogText(value) {
   return String(value)
-    .replace(/\bfile:(?:\/\/)?[^\s"'<>]+/gi, "[path]")
-    .replace(/(["'])(?:[a-z]:[\\/]|\\\\|\/)[^"']+\1/gi, (_match, quote) => `${quote}[path]${quote}`)
-    .replace(/(^|[\s(=])(?:[a-z]:[\\/]|\\\\)[^\s,;)\]}'"<>]+/gi, "$1[path]")
-    .replace(/(^|[\s(=])\/(?!\/)[^\s,;)\]}'"<>]+/g, "$1[path]");
+    .replace(/(["'])(?:file:|[a-z]:[\\/]|\\\\|\/)[^\r\n]*?\1/gi, "$1[path]$1")
+    // Unquoted paths can contain spaces. Keep trailing diagnostics and progress.
+    .replace(/(^|[\s(=])(?:file:|[a-z]:[\\/]|\\\\|\/(?!\/))[^\r\n]*?(?=[:;]\s|[\r\n]|$)/gi, "$1[path]");
 }
 
 function sanitizePublicLog(message, seen = new WeakSet()) {
@@ -117,4 +116,4 @@ function createLogBroker({ sanitize = sanitizePublicLog } = {}) {
   return { publish, subscribe, close };
 }
 
-module.exports = { createSerialQueue, createLogBroker, sanitizePublicLog };
+module.exports = { createSerialQueue, createLogBroker, sanitizePublicLog, sanitizePublicLogText };

@@ -11,7 +11,7 @@ test("cancelling YouTube setup preserves the link, dismisses loading, and shows 
   let loading = false;
   let status;
   const runtime = loadScript("src/renderer/actions.js", ["startFromYoutubeLink"], {
-    elements,
+    state: {}, elements,
     window: { chordPilot: { downloadYoutubeAudio: async () => null } },
     beginLoading() { loading = true; return () => { loading = false; }; },
     setStatus(message) { status = message; },

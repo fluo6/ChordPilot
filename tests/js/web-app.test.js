@@ -1613,3 +1613,52 @@ test("empty audio uploads and zero-byte stored sources fail before metadata, ana
   assert.equal((await postJson(runtime,"/api/analyze",{mediaId:song.id})).status,200);
   assert.equal(analyses,1);
 });
+
+test("queued media work does not call processing services after the registered source becomes unavailable", async t => {
+  const calls=[];
+  const services=Object.fromEntries(["processAudioPreview","prepareStems","analyzeStructure","analyze","exportAudioTrack","analyzeDrums","analyzeMelody","analyzeRange"].map(name=>[name,async()=>{calls.push(name);throw new Error("source should be checked before dispatch");}]));
+  const runtime=await startTestServer(t,{services});
+  const song=await uploadFixture(runtime,"queued.wav",studyWav([220]));
+  const storage=runtime.storage;
+  const file=storage.resolveMedia(song.id).path;
+  const stems=await Promise.all(["vocals","drums"].map(async name=>({...await storage.registerExisting({sourcePath:file,originalName:name+".wav",kind:"stem"}),name})));
+  storage.associateStudyStems(song.id,stems,[]);
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const blocker=runtime.queue.enqueue("hold",()=>gate);
+  const routes=[
+    ["/api/preview",{}],["/api/prepare-stems",{}],["/api/analyze-structure",{grid:{duration:2,bars:[{start:0}]}}],
+    ["/api/analyze",{}],["/api/exports/audio",{format:"wav"}],
+    ["/api/analyze-drums",{}],["/api/analyze-melody",{}],["/api/analyze-range",{sources:["full_mix"],start:0,end:1}]
+  ];
+  const jobs=routes.map(([route,payload])=>postJson(runtime,route,{mediaId:song.id,...payload}));
+  try {
+    const deadline=Date.now()+3000;
+    while(runtime.queue.state().queued < jobs.length && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(runtime.queue.state().queued,jobs.length);
+    fs.truncateSync(file,0);
+  } finally { release(); }
+  await blocker;
+  const results=await Promise.all(jobs);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(results.map(r=>[r.status,r.body.error.code]),routes.map(()=>[404,"MEDIA_NOT_FOUND"]));
+});
+
+test("analysis service errors preserve actionable 422 messages without local paths", async t => {
+ const failure=async()=>{throw new Error('Decoder refused "/private/secret/song.wav", C:\\Users\\First Last\\Music\\secret song.wav: unsupported audio');};
+ const runtime=await startTestServer(t,{services:{analyzeStructure:failure,analyzeRange:failure,analyzeDrums:failure,analyzeMelody:failure}});
+ const song=await uploadFixture(runtime,"err.wav",studyWav([220]));
+ const source=runtime.storage.resolveMedia(song.id).path;
+ const stems=await Promise.all(["vocals","drums"].map(async name=>({...await runtime.storage.registerExisting({sourcePath:source,originalName:name+".wav",kind:"stem"}),name})));
+ runtime.storage.associateStudyStems(song.id,stems,[]);
+ for(const [route,body,code] of [
+   ["structure",{grid:{duration:2,bars:[{start:0}]}},"STRUCTURE_ANALYSIS_FAILED"],
+   ["range",{sources:["full_mix"],start:0,end:1},"STUDY_ANALYSIS_FAILED"],
+   ["drums",{},"DRUM_ANALYSIS_FAILED"],["melody",{},"MELODY_ANALYSIS_FAILED"]
+ ]){
+  const res=await postJson(runtime,"/api/analyze-"+route,{mediaId:song.id,...body});
+  assert.equal(res.status,422,JSON.stringify(res.body));
+  assert.equal(res.body.error.code,code);assert.match(res.body.error.message,/unsupported audio/);
+  assert.match(res.body.error.message,/\[path\]/);assert.doesNotMatch(res.body.error.message,/Last|Music|secret|song\.wav/);
+ }
+});

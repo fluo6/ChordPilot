@@ -98,3 +98,11 @@ test("web melody prefers playable URL-backed vocal rows over unhydrated duplicat
   await api.analyzeMelody(false,"vocals_lead");
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].expectedStemIds)),{vocals:"playable",vocals_lead:"playable-lead"});
 });
+
+test("desktop melody transcription pins the displayed combined and lead takes",async()=>{
+ const requests=[];const app=setup(async p=>{requests.push(p);return {ok:true,events:[]};});
+ app.state.chart.stems={ok:true,stems:[{name:"vocals",path:"old",exists:false},{name:"vocals",path:"v",url:"v"}],extra_stems:[{name:"vocals_lead",path:"l",url:"l"}]};
+ await app.analyzeMelody();await app.analyzeMelody(false,"vocals_lead");
+ assert.deepEqual(JSON.parse(JSON.stringify(requests[0].expectedStemPaths??null)),{vocals:"v"});
+ assert.deepEqual(JSON.parse(JSON.stringify(requests[1].expectedStemPaths??null)),{vocals:"v",vocals_lead:"l"});
+});
