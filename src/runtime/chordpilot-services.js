@@ -9,6 +9,17 @@ const { usableLeadFile } = require("./vocal-source");
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
 
+// Cached paths may become unavailable after a session opens or is relinked.
+function readableAudioFile(filePath) {
+  if (typeof filePath !== "string" || !filePath) return false;
+  try {
+    const file = fs.statSync(filePath);
+    if (!file.isFile() || file.size === 0) return false;
+    fs.accessSync(filePath, fs.constants.R_OK);
+    return true;
+  } catch { return false; }
+}
+
 function validateStudyInputs(sources, start, end) {
   if (!Array.isArray(sources) || !sources.length || sources.some((name) => !["full_mix", "bass", "other", "vocals", "drums"].includes(name))) {
     throw new Error("Select at least one available audio source.");
@@ -678,17 +689,7 @@ function createChordPilotServices({
     if (payload && payload.stems) {
       if (Array.isArray(payload.stems.stems)) {
         payload.stems.stems = payload.stems.stems.map((stem) => {
-          let exists = false;
-          if (typeof stem?.path === "string" && stem.path) {
-            // Old or inaccessible external media must not make the rest of the saved chart unreadable.
-            try {
-              const file = fs.statSync(stem.path);
-              if (file.isFile() && file.size > 0) {
-                fs.accessSync(stem.path, fs.constants.R_OK);
-                exists = true;
-              }
-            } catch (_error) { /* Unreadable or invalid path: offer the next playable take. */ }
-          }
+          const exists = readableAudioFile(stem?.path);
           return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
         });
       }
@@ -696,7 +697,7 @@ function createChordPilotServices({
         const combined = combinedVocalLane(payload.stems)?.path;
         payload.stems.extra_stems = await Promise.all(payload.stems.extra_stems.map(async (stem) => {
           const isVoicePart = stem.name === "vocals_lead" || stem.name === "vocals_backing";
-          const exists = stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : fs.existsSync(stem.path));
+          const exists = stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : readableAudioFile(stem.path));
           return {
             ...stem,
             ...(stem.path ? { exists } : {}),
@@ -886,7 +887,7 @@ function createChordPilotServices({
     validateStudyInputs(sources, 0, 1);
     const available = { ...(studySourcePaths.get(path.resolve(audioPath)) || {}), full_mix: audioPath };
     return Object.fromEntries(sources.map((name) => {
-      if (!available[name] || !fs.existsSync(available[name])) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      if (!readableAudioFile(available[name])) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
       return [name, available[name]];
     }));
   }
@@ -914,7 +915,7 @@ function createChordPilotServices({
 
   async function analyzeDrums({audioPath,sourcePaths,force=false} = {}) {
     const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums']);
-    if (!sources.drums || !fs.existsSync(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
+    if (!readableAudioFile(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
     const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
     if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
     return result;
@@ -928,7 +929,7 @@ function createChordPilotServices({
     const lead=requestLead && await usableLeadFile(registered.vocals_lead,registered.vocals);
     const source=lead?'vocals_lead':'vocals';
     const file=lead?registered.vocals_lead:registered.vocals;
-    if(!file || !fs.existsSync(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');
+    if(!readableAudioFile(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');
     const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
     const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])]);
     if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
@@ -1024,7 +1025,7 @@ function createChordPilotServices({
           session.audio.coverPath && fs.existsSync(session.audio.coverPath)
             ? makeUrl(session.audio.coverPath)
             : session.audio.coverUrl || "",
-        exists: fs.existsSync(session.audio.path),
+        exists: readableAudioFile(session.audio.path),
       };
     }
     if (session?.chart) {

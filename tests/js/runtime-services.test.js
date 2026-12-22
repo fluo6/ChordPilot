@@ -621,3 +621,54 @@ test('missing optional model errors are typed without retry or exposing backend 
   assert.equal(calls,1);
  }
 });
+
+test("desktop relink never transcribes a separately moved stem replaced by an empty file or directory", async t => {
+  let backendCalls = 0;
+  const {root, services} = makeServices(t, {
+    pythonCandidates: [{command:"python"}],
+    spawnImpl() { backendCalls++; return fakeChild({stdout:JSON.stringify({ok:true,events:[]})}); }
+  });
+  const [missing, restored, vocals, lead, drums, session] =
+    ["missing.wav","restored.wav","vocals.wav","lead.wav","drums.wav","song.json"].map(n=>path.join(root,n));
+  for (const p of [restored,vocals,lead,drums]) fs.writeFileSync(p,path.basename(p));
+  fs.writeFileSync(session,JSON.stringify({audio:{path:missing},chart:{stems:{ok:true,
+    stems:[{name:"vocals",path:vocals},{name:"drums",path:drums}],
+    extra_stems:[{name:"vocals_lead",path:lead}]}}}));
+  await services.readSessionFile(session);
+  services.relinkStudySources(missing,restored);
+  assert.equal(services.resolveStudySourcePaths(restored,["vocals"]).vocals,vocals);
+  await services.analyzeMelody({audioPath:restored,melodySource:"vocals_lead"});
+  assert.equal(backendCalls,1);
+  fs.renameSync(vocals,vocals+".moved");
+  fs.renameSync(lead,lead+".moved");
+  fs.renameSync(drums,drums+".moved");
+  fs.writeFileSync(vocals,"");
+  fs.mkdirSync(drums);
+  assert.throws(()=>services.resolveStudySourcePaths(restored,["vocals"]),/unavailable/);
+  await assert.rejects(services.analyzeMelody({audioPath:restored,melodySource:"vocals_lead"}),/unavailable/);
+  await assert.rejects(services.analyzeDrums({audioPath:restored}),/unavailable/);
+  assert.equal(backendCalls,1);
+  assert.equal(services.resolveStudySourcePaths(restored,["full_mix"]).full_mix,restored);
+  fs.rmSync(vocals); fs.rmdirSync(drums);
+  for (const p of [vocals,lead,drums]) fs.renameSync(p+".moved",p);
+  assert.deepEqual(services.resolveStudySourcePaths(restored,["vocals","drums"]),{vocals,drums});
+});
+
+test("session reopen treats zero-byte or directory placeholders as unlinked original and extra stem paths", async t => {
+  const {root, services} = makeServices(t);
+  const mix=path.join(root,"mix.wav"), piano=path.join(root,"piano.wav"), session=path.join(root,"song.json");
+  fs.writeFileSync(session,JSON.stringify({audio:{path:mix},chart:{stems:{ok:true,stems:[],
+    extra_stems:[{name:"piano",path:piano}]}}}));
+  for (const make of [p=>fs.writeFileSync(p,""),p=>fs.mkdirSync(p)]) {
+    make(mix); make(piano);
+    const opened=(await services.readSessionFile(session)).session;
+    assert.equal(opened.audio.exists,false);
+    assert.equal(opened.chart.stems.extra_stems[0].exists,false);
+    assert.equal(opened.chart.stems.extra_stems[0].url,"");
+    fs.rmSync(mix,{recursive:true});fs.rmSync(piano,{recursive:true});
+  }
+  fs.writeFileSync(mix,"recording");fs.writeFileSync(piano,"stem");
+  const opened=(await services.readSessionFile(session)).session;
+  assert.equal(opened.audio.exists,true);
+  assert.equal(opened.chart.stems.extra_stems[0].exists,true);
+});
