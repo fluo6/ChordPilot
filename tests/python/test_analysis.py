@@ -150,6 +150,23 @@ class AnalysisUtilityTests(unittest.TestCase):
                     self.assertEqual(flat["bars"], sharp["bars"])
             self.assertEqual(sharp["key"], "F#")
 
+    def test_high_quality_logs_estimated_key_alongside_known_key(self):
+        import numpy as np
+        logs = []
+        samples = np.zeros(22050 * 2, dtype=np.float32)
+        stems_result = {"stems": [{"name": "drums", "path": "d.wav"}, {"name": "other", "path": "o.wav"}]}
+        with patch.object(analysis, "load_audio", return_value=(samples, 22050)), \
+             patch.object(analysis, "estimate_rhythm", return_value={"tempo": 120, "tempo_exact": 120.0, "beat_times": [0.0, 0.5, 1.0, 1.5]}), \
+             patch.object(analysis, "estimate_bars_from_audio", return_value=[{"number": 1, "start": 0.0, "_chroma": np.ones(12)}]), \
+             patch.object(analysis, "duration_weighted_cell_chroma", return_value=np.ones(12)), \
+             patch.object(analysis, "estimate_key_from_chroma", return_value="D"), \
+             patch.object(analysis, "normalize_bars_chords"), \
+             patch.object(analysis, "attach_timed_chord_events"), \
+             patch.object(analysis, "log", side_effect=logs.append):
+            result = analysis.estimate_high_quality_from_stems(Path("song.wav"), stems_result, {"known_key": "Bm"})
+        self.assertEqual(result["key"], "Bm")
+        self.assertIn("analysis: using known key Bm; estimate was D; bars 1", logs)
+
 
 if __name__ == "__main__":
     unittest.main()

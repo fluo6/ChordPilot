@@ -89,6 +89,18 @@ def resolve_lyrics_device() -> str:
     return "cpu"
 
 
+def load_lyrics_audio(audio_path: Path) -> Any:
+    """Decode mono 16 kHz float32 samples with ChordPilot's audio loader to avoid PyAV/PATH ffmpeg drift."""
+    try:
+        from chordpilot_audio import load_audio
+
+        audio, _sr = load_audio(audio_path, target_sr=16000)
+        return audio
+    except Exception as exc:
+        log(f"lyrics: falling back to engine audio loader ({exc})")
+        return str(audio_path)
+
+
 def transcribe_with_faster_whisper(
     audio_path: Path,
     model_name: str,
@@ -104,8 +116,11 @@ def transcribe_with_faster_whisper(
     except Exception:
         log(f"lyrics: cached faster-whisper {model_name} model missing; trying online download on {device.upper()}")
         model = module.WhisperModel(model_name, device=device, compute_type=compute_type)
+    audio = load_lyrics_audio(audio_path)
+    if not isinstance(audio, str) and len(audio) == 0:
+        return [], language
     segments, info = model.transcribe(
-        str(audio_path),
+        audio,
         beam_size=1,
         vad_filter=True,
         word_timestamps=False,
@@ -141,7 +156,10 @@ def transcribe_with_openai_whisper(
     whisper = __import__("whisper")
     device = resolve_lyrics_device()
     model = whisper.load_model(model_name, device=device)
-    result = model.transcribe(str(audio_path), fp16=(device == "cuda"), verbose=False, language=language or None)
+    audio = load_lyrics_audio(audio_path)
+    if not isinstance(audio, str) and len(audio) == 0:
+        return [], language
+    result = model.transcribe(audio, fp16=(device == "cuda"), verbose=False, language=language or None)
     detected_language = str(result.get("language") or language or "")
     lines = []
     for segment in result.get("segments", []):

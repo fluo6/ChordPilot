@@ -1,11 +1,15 @@
 import sys
 import tempfile
+import types
 import unittest
+import wave
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 sys.path.insert(0, str(BACKEND))
 
+import chordpilot_lyrics as lyrics_mod
 from chordpilot_lyrics import (
     apply_lyrics_to_bars, bar_index_at_time, clamp_time, clean_lyric_text,
     lyric_confidence, lyrics_unavailable, select_lyrics_source,
@@ -62,6 +66,87 @@ class LyricsTests(unittest.TestCase):
     def test_unavailable_payload_is_structured(self):
         result = lyrics_unavailable("not installed")
         self.assertEqual(result, {"ok": False, "engine": "lyrics unavailable", "error": "not installed", "lines": []})
+
+    def test_faster_whisper_receives_decoded_16khz_array_avoiding_pyav(self):
+        import numpy as np
+        import scipy.io.wavfile  # noqa: F401 - prevent patch.dict(sys.modules) from evicting C extensions
+        import scipy.signal  # noqa: F401
+        received = {}
+
+        class FakeModel:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def transcribe(self, audio, **kwargs):
+                if isinstance(audio, str):
+                    raise TypeError("open() got an unexpected keyword argument 'metadata_errors'")
+                received["audio"] = audio
+                received["kwargs"] = kwargs
+                seg = types.SimpleNamespace(start=0.25, end=1.1, text="  hello world  ", no_speech_prob=0.1, avg_logprob=-0.2)
+                return [seg], types.SimpleNamespace(language="zh")
+
+        with tempfile.TemporaryDirectory() as directory:
+            wav_path = Path(directory) / "vocals.wav"
+            with wave.open(str(wav_path), "wb") as handle:
+                handle.setnchannels(2)
+                handle.setsampwidth(2)
+                handle.setframerate(44100)
+                handle.writeframes(b"\x00\x00" * 4410 * 2)
+            fake_mod = types.SimpleNamespace(WhisperModel=FakeModel)
+            with patch.dict(sys.modules, {"faster_whisper": fake_mod}), \
+                 patch.object(lyrics_mod, "resolve_lyrics_device", return_value="cpu"):
+                lines, lang = lyrics_mod.transcribe_with_faster_whisper(wav_path, "small", 10.0, "zh")
+        self.assertIsInstance(received["audio"], np.ndarray)
+        self.assertEqual(received["audio"].dtype, np.float32)
+        self.assertEqual(received["audio"].ndim, 1)
+        self.assertEqual(len(received["audio"]), 1600)
+        self.assertEqual(lang, "zh")
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["text"], "hello world")
+
+    def test_openai_whisper_receives_decoded_16khz_array_and_handles_empty(self):
+        import numpy as np
+        import scipy.io.wavfile  # noqa: F401
+        import scipy.signal  # noqa: F401
+        received = []
+
+        class FakeWhisperModel:
+            def transcribe(self, audio, **kwargs):
+                if isinstance(audio, str):
+                    raise RuntimeError("bare ffmpeg on PATH unavailable")
+                received.append(audio)
+                return {"language": "en", "segments": [{"start": 0.1, "end": 0.9, "text": " line one ", "no_speech_prob": 0.05, "avg_logprob": -0.1}]}
+
+        fake_whisper = types.SimpleNamespace(load_model=lambda name, device="cpu": FakeWhisperModel())
+        with tempfile.TemporaryDirectory() as directory:
+            wav_path = Path(directory) / "vocals.wav"
+            with wave.open(str(wav_path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(16000)
+                handle.writeframes(b"\x00\x00" * 800)
+            empty_path = Path(directory) / "empty.wav"
+            with wave.open(str(empty_path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(16000)
+                handle.writeframes(b"")
+            with patch.dict(sys.modules, {"whisper": fake_whisper}), \
+                 patch.object(lyrics_mod, "resolve_lyrics_device", return_value="cpu"):
+                lines, lang = lyrics_mod.transcribe_with_openai_whisper(wav_path, "tiny", 5.0, "")
+                empty_lines, empty_lang = lyrics_mod.transcribe_with_openai_whisper(empty_path, "tiny", 5.0, "en")
+        self.assertEqual(len(received), 1)
+        self.assertIsInstance(received[0], np.ndarray)
+        self.assertEqual(received[0].dtype, np.float32)
+        self.assertEqual(lang, "en")
+        self.assertEqual(lines[0]["text"], "line one")
+        self.assertEqual((empty_lines, empty_lang), ([], "en"))
+
+    def test_load_lyrics_audio_falls_back_to_path_string_if_decode_fails(self):
+        import chordpilot_audio
+        target = Path("missing.mp3")
+        with patch.object(chordpilot_audio, "load_audio", side_effect=RuntimeError("no ffmpeg")):
+            self.assertEqual(lyrics_mod.load_lyrics_audio(target), str(target))
 
 
 if __name__ == "__main__":

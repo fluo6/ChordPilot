@@ -367,6 +367,10 @@ def estimate_high_quality_from_stems(source_path: Path, stems_result: dict[str, 
     key = str(options.get("known_key") or estimated_key or "C")
     normalize_bars_chords(bars, key, np, options, chord_source, "bass stem" if bass_path else None)
     attach_timed_chord_events(bars, chord_audio, chord_sr, tempo, "4/4", beat_times, np, options, chord_source, bass_audio, bass_sr, key)
+    if options.get("known_key"):
+        log(f"analysis: using known key {key}; estimate was {estimated_key}; bars {len(bars)}")
+    else:
+        log(f"analysis: key estimate {key}; bars {len(bars)}")
     clean_bars = []
     for bar in bars:
         clean_bar = {key_name: value for key_name, value in bar.items() if key_name != "_chroma"}

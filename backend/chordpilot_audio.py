@@ -4,19 +4,19 @@ from chordpilot_common import *
 from chordpilot_cache import decoded_wav_cache_path
 
 def audio_duration(path: Path) -> float:
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as handle:
+                frames = handle.getnframes()
+                rate = handle.getframerate()
+                if rate:
+                    return frames / float(rate)
+        except Exception:
+            pass
     try:
         audio, sr = load_audio(path)
         return len(audio) / float(sr)
     except Exception:
-        if path.suffix.lower() == ".wav":
-            try:
-                with wave.open(str(path), "rb") as handle:
-                    frames = handle.getnframes()
-                    rate = handle.getframerate()
-                    if rate:
-                        return frames / float(rate)
-            except Exception:
-                pass
         return 180.0
 
 def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:

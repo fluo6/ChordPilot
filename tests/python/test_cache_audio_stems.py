@@ -94,8 +94,9 @@ class AudioTests(unittest.TestCase):
                 handle.setsampwidth(2)
                 handle.setframerate(8000)
                 handle.writeframes(struct.pack("<" + "h" * 8000, *([0] * 8000)))
-            with patch.object(audio, "load_audio", side_effect=RuntimeError("no scipy")):
+            with patch.object(audio, "load_audio", side_effect=RuntimeError("no scipy")) as loader:
                 self.assertEqual(audio.audio_duration(path), 1.0)
+                loader.assert_not_called()
                 self.assertEqual(audio.audio_duration(Path(directory) / "missing.mp3"), 180.0)
 
     def test_resolve_ffmpeg_prefers_valid_configuration(self):
@@ -707,6 +708,68 @@ class CoherentStemBundlesTests(unittest.TestCase):
             self.assertNotEqual(Path(published["directory"]), old)
             self.assertEqual({f.name: f.read_bytes() for f in old.iterdir()}, before)
             self.assertEqual({s["name"] for s in published["extra_stems"]}, {"piano", "guitar", "other_residual"})
+
+    def test_run_demucs_internal_loads_each_stem_wav_once_and_logs_completion_once(self):
+        import numpy as np
+        import scipy.io.wavfile  # noqa: F401
+        import scipy.signal  # noqa: F401
+        import types
+
+        class FakeTensor:
+            def __init__(self, arr):
+                self.arr = arr
+            def mean(self, *args, **kwargs): return self
+            def std(self): return 1.0
+            def unsqueeze(self, dim): return self
+            def detach(self): return self
+            def cpu(self): return self
+            def numpy(self): return self.arr
+            def __sub__(self, other): return self
+            def __truediv__(self, other): return self
+            def __mul__(self, other): return self
+            def __add__(self, other): return self
+            def __getitem__(self, idx): return self
+
+        class FakeModel:
+            samplerate = 44100
+            sources = ["vocals", "drums", "bass", "other"]
+            def eval(self): return self
+            def to(self, dev): return self
+
+        fake_torch = types.SimpleNamespace(
+            from_numpy=lambda arr: FakeTensor(arr),
+            tensor=lambda v: v,
+            no_grad=lambda: __import__("contextlib").nullcontext(),
+            cuda=types.SimpleNamespace(is_available=lambda: False, empty_cache=lambda: None),
+        )
+        fake_apply = types.SimpleNamespace(apply_model=lambda *a, **kw: FakeTensor(np.zeros((2, 64), dtype=np.float32)))
+        fake_pretrained = types.SimpleNamespace(get_model=lambda name: FakeModel())
+        logs = []
+        load_calls = []
+        real_load = audio.load_audio
+
+        def spy_load(path, target_sr=22050):
+            load_calls.append(Path(path).name)
+            return real_load(path, target_sr)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            song = root / "song.wav"
+            song.write_bytes(b"orig")
+            with patch.dict(sys.modules, {
+                "torch": fake_torch,
+                "demucs.apply": fake_apply,
+                "demucs.pretrained": fake_pretrained,
+            }), patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                 patch.object(stems, "ensure_demucs_available"), \
+                 patch.object(stems, "resolve_demucs_device", return_value="cpu"), \
+                 patch.object(stems, "load_demucs_mix", return_value=np.zeros((2, 64), dtype=np.float32)), \
+                 patch.object(stems, "log", side_effect=logs.append), \
+                 patch.object(audio, "load_audio", side_effect=spy_load):
+                result = stems.run_demucs(song, {"demucs_model": "htdemucs", "vocal_separator": "demucs"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(logs.count("stems: separation complete"), 1)
+        self.assertEqual(sorted(load_calls), ["bass.wav", "drums.wav", "other.wav", "vocals.wav"])
 
 if __name__ == "__main__":
     unittest.main()
