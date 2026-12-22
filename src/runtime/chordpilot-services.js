@@ -282,7 +282,7 @@ function createChordPilotServices({
   }
 
   function readAudioTags(filePath) {
-    if (!ffmpegPath || !fs.existsSync(filePath)) {
+    if (!ffmpegPath || !readableAudioFile(filePath)) {
       return Promise.resolve({});
     }
 
@@ -329,7 +329,7 @@ function createChordPilotServices({
   }
 
   function extractAudioCover(filePath) {
-    if (!ffmpegPath || !fs.existsSync(filePath)) {
+    if (!ffmpegPath || !readableAudioFile(filePath)) {
       return Promise.resolve(null);
     }
 
@@ -563,7 +563,7 @@ function createChordPilotServices({
 
   function processAudioPreview({ audioPath, semitones = 0, tempoRate = 1 }) {
     const sourcePath = String(audioPath || "");
-    if (!sourcePath || !fs.existsSync(sourcePath)) {
+    if (!readableAudioFile(sourcePath)) {
       return Promise.reject(
         new Error("Choose an audio file before applying audio preview."),
       );
@@ -633,7 +633,7 @@ function createChordPilotServices({
   function exportAudioTrack({ sourcePath, outputPath, format } = {}) {
     const inputPath = String(sourcePath || "");
     const destinationPath = String(outputPath || "");
-    if (!inputPath || !fs.existsSync(inputPath)) {
+    if (!readableAudioFile(inputPath)) {
       return Promise.reject(new Error("Audio source is missing for export."));
     }
     if (!destinationPath) {
@@ -849,7 +849,7 @@ function createChordPilotServices({
   }
 
   async function analyzeStructure({audioPath,grid} = {}) {
-    if(typeof audioPath!=='string'||!fs.existsSync(audioPath))throw Error('Original audio is unavailable.');
+    if(!readableAudioFile(audioPath))throw Error('Original audio is unavailable.');
     if(!grid || !Number.isFinite(grid.duration) || grid.duration<0 || !Array.isArray(grid.bars) || grid.bars.length>32768
       || grid.bars.some(bar=>!bar || !Number.isFinite(bar.start)))throw Error('Structure grid needs finite duration and bar times.');
     const input=JSON.stringify({duration:grid.duration,bars:grid.bars.map(bar=>({start:bar.start})),
@@ -898,7 +898,7 @@ function createChordPilotServices({
   }
 
   async function prepareStems({audioPath, options = {}} = {}) {
-    if (typeof audioPath !== 'string' || !fs.existsSync(audioPath)) throw new Error('Original audio is unavailable.');
+    if (!readableAudioFile(audioPath)) throw new Error('Original audio is unavailable.');
     const cliArgs = ['prepare-stems', audioPath];
     if (options && typeof options === 'object') {
       if (options.demucs_model) cliArgs.push('--model', String(options.demucs_model));
@@ -1017,15 +1017,16 @@ function createChordPilotServices({
   async function readSessionFile(sessionPath) {
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
     if (session?.audio?.path) {
+      const exists = readableAudioFile(session.audio.path);
       session.audio = {
         ...session.audio,
         name: session.audio.name || path.basename(session.audio.path),
-        url: makeUrl(session.audio.path),
+        url: exists ? makeUrl(session.audio.path) : "",
         coverUrl:
-          session.audio.coverPath && fs.existsSync(session.audio.coverPath)
+          readableAudioFile(session.audio.coverPath)
             ? makeUrl(session.audio.coverPath)
             : session.audio.coverUrl || "",
-        exists: readableAudioFile(session.audio.path),
+        exists,
       };
     }
     if (session?.chart) {

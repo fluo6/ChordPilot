@@ -672,3 +672,27 @@ test("session reopen treats zero-byte or directory placeholders as unlinked orig
   assert.equal(opened.audio.exists,true);
   assert.equal(opened.chart.stems.extra_stems[0].exists,true);
 });
+
+test("preview, export, structure, stem prep, and session audio URL also reject zero-byte or directory placeholders", async t => {
+  let spawns = 0;
+  const { root, services } = makeServices(t, {
+    ffmpegPath: "ffmpeg",
+    pythonCandidates: [{ command: "python" }],
+    spawnImpl() { spawns++; return fakeChild({ stdout: "{}" }); }
+  });
+  const bad = path.join(root, "placeholder.wav"), cover = path.join(root, "cover.jpg"), session = path.join(root, "s.json");
+  fs.writeFileSync(session, JSON.stringify({ audio: { path: bad, coverPath: cover }, chart: { bars: [] } }));
+  for (const make of [p => fs.writeFileSync(p, ""), p => fs.mkdirSync(p)]) {
+    make(bad); make(cover);
+    const opened = (await services.readSessionFile(session)).session;
+    assert.equal(opened.audio.exists, false);
+    assert.equal(opened.audio.url, "");
+    assert.equal(opened.audio.coverUrl, "");
+    await assert.rejects(services.processAudioPreview({ audioPath: bad }), /Choose an audio file/);
+    await assert.rejects(services.exportAudioTrack({ sourcePath: bad, outputPath: path.join(root, "out.wav") }), /missing for export/);
+    await assert.rejects(services.analyzeStructure({ audioPath: bad, grid: { duration: 4, bars: [{ start: 0 }] } }), /Original audio is unavailable/);
+    await assert.rejects(services.prepareStems({ audioPath: bad }), /Original audio is unavailable/);
+    assert.equal(spawns, 0);
+    fs.rmSync(bad, { recursive: true }); fs.rmSync(cover, { recursive: true });
+  }
+});
