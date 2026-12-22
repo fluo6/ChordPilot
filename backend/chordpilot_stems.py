@@ -564,8 +564,13 @@ def run_demucs_internal(path: Path, stems_dir: Path, model_name: str = "htdemucs
         raise RuntimeError(f"Demucs internal path missing stems: {', '.join(missing)}")
 
     _merge_six_stem_accompaniment(written)
-    log("stems: separation complete")
-    return _build_stems_payload(f"demucs {model_name} internal", stems_dir, written, model_name=model_name)
+    # _separate_stems publishes and builds the final payload once after staging rename.
+    return {
+        "ok": True,
+        "engine": f"demucs {model_name} internal",
+        "directory": str(stems_dir),
+        "stems": [{"name": name, "path": str(written[name])} for name in STEM_NAMES],
+    }
 
 def demucs_error_summary(stdout: str, stderr: str) -> str:
     lines = []
