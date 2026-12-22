@@ -304,11 +304,11 @@ function resetAudioPreview() {
   } catch (_error) {
     // The original audio may not have metadata loaded yet.
   }
+  renderStems(state.chart?.stems);
+  applyPlaybackRate();
   if (resumePlayback) {
     elements.audioPlayer.play().catch((error) => setStatus(error.message));
   }
-  renderStems(state.chart?.stems);
-  applyPlaybackRate();
   updateAudioPreviewState();
   setStatus("Original audio restored");
 }

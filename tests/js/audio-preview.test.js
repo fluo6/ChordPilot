@@ -348,3 +348,82 @@ for (const partial of [true, false]) {
     assert.match(status, /no matching bass stem/);
   });
 }
+
+for (const solo of ["bass", "piano", "horn"]) {
+  test(`re-applying preview recovers a refreshed ${solo} solo once matching stems are encoded`, async () => {
+    const f = previewSession();
+    f.open("song.wav");
+    const row = (name, path = name + ".wav") => ({ name, ...source(path) });
+    const base = ["vocals", "drums", "bass", "other"].map(name => row(name));
+    const extra = [row("piano"), row("horn")];
+    const initial = { ok: true, stems: base, extra_stems: extra };
+    const replaced = {
+      ok: true,
+      stems: base.map(s => s.name === solo ? row(solo, "new-" + solo + ".wav") : s),
+      extra_stems: extra.map(s => s.name === solo ? row(solo, "new-" + solo + ".wav") : s)
+    };
+    f.state.stemPlayers = [];
+    const stemsApi = loadScript("src/renderer/stems.js", ["missingRestrictedPreviewStem", "createStemPlayers"], {
+      state: f.state, elements: { audioPlayer: f.master }, appendLog: noop, window: { chordPilot: {} },
+      Audio: class { constructor(url) { this.src = url; this.paused = true; } pause() { this.paused = true; } }
+    });
+    f.state.audioPreview = {
+      ...preview("song.wav"),
+      stems: { ok: true, stems: [...base, ...extra].map(transformed) }
+    };
+    stemsApi.createStemPlayers(initial);
+    f.state.useStemMixPlayback = true;
+    f.state.soloStem = solo;
+    f.state.chart.stems = replaced;
+    stemsApi.createStemPlayers(replaced);
+    assert.equal(f.state.soloStem, solo);
+    assert.equal(f.state.stemPlayers.find(p => p.stem.name === solo), undefined);
+    const statuses = [];
+    Object.assign(f.api.context, {
+      missingRestrictedPreviewStem: stemsApi.missingRestrictedPreviewStem,
+      renderStems: bundle => stemsApi.createStemPlayers(bundle),
+      setStatus: value => statuses.push(value),
+      appendLog: noop
+    });
+    // Still rejects when the refreshed solo or a required base stem fails to encode.
+    f.bridge.processAudio = async ({ audioPath }) => {
+      if (audioPath === "new-" + solo + ".wav") throw Error("unavailable");
+      return preview(audioPath);
+    };
+    await f.api.applyAudioPreview();
+    assert.match(statuses.at(-1), new RegExp(`no matching ${solo} stem`));
+    assert.equal(f.state.soloStem, solo);
+    if (solo === "horn") {
+      f.bridge.processAudio = async ({ audioPath }) => {
+        if (audioPath === "drums.wav") throw Error("unavailable");
+        return preview(audioPath);
+      };
+      await f.api.applyAudioPreview();
+      assert.match(statuses.at(-1), /no matching drums stem/);
+    }
+    // Succeeds and restores the refreshed solo once matching preview stems encode.
+    f.bridge.processAudio = async ({ audioPath }) => preview(audioPath);
+    await f.api.applyAudioPreview();
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.state.soloStem, solo);
+    const player = f.state.stemPlayers.find(p => p.stem.name === solo);
+    assert.equal(player?.audio.src, `preview-new-${solo}.wav`);
+  });
+}
+
+test("resetAudioPreview rebuilds stems and arms mute before resuming playback", () => {
+  const f = previewSession();
+  f.open("song.wav");
+  f.state.audioPreview = preview("song.wav");
+  f.master.src = f.state.audioPreview.url;
+  f.master.paused = false;
+  f.master.muted = false;
+  const order = [];
+  f.master.play = () => { order.push(`play:muted=${f.master.muted}`); return Promise.resolve(); };
+  Object.assign(f.api.context, {
+    renderStems: () => { f.master.muted = true; order.push("renderStems"); },
+    applyPlaybackRate: () => order.push("applyPlaybackRate")
+  });
+  f.api.resetAudioPreview();
+  assert.deepEqual(order, ["renderStems", "applyPlaybackRate", "play:muted=true"]);
+});
