@@ -43,7 +43,7 @@ function stemLaneLabel(name, hasIsolatedAccompaniment = false, role, model) {
   return model === "Karaoke 2 estimate" && (role === "lead_vocal" || role === "backing_vocal") ? label + " estimate" : label;
 }
 
-function clearStems() {
+function clearStems({ preserveMasterMute = false } = {}) {
   stopStemSeekCheck();
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
@@ -54,7 +54,7 @@ function clearStems() {
   state.soloStem = null;
   state.useStemMixPlayback = false;
   state.stemMixMemory = null;
-  elements.audioPlayer.muted = false;
+  if (!preserveMasterMute) elements.audioPlayer.muted = false;
   renderTableStemMixer();
 }
 
@@ -142,6 +142,11 @@ function restrictedStemSetting(mode, setting) {
 // component, primary/component solo, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
   if (!bundle?.ok) return null;
+  // A solo already missing from the current mix must stay silent. This is
+  // distinct from a playable optional audition omitted by the encoder.
+  if (state.soloStem && !state.stemPlayers.some(player => player.stem.name === state.soloStem)) {
+    return state.soloStem;
+  }
   const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
   const soloMode = modes.get(mix.soloStem);
   if (soloMode !== "base" && soloMode !== "component" && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
@@ -153,7 +158,8 @@ function missingRestrictedPreviewStem(bundle, preview) {
 }
 
 function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
-  clearStems();
+  // Rebuilding a live timeline must not send a temporary unmute to the decoder.
+  clearStems({ preserveMasterMute: Boolean(stemsResult?.ok) });
   if (!stemsResult || !stemsResult.ok) {
     return false;
   }

@@ -65,3 +65,22 @@ test("missing selected lane exposes a clear-solo control even with no playable l
   assert.equal(applied,1);
   assert.equal(button.hidden,true);
 });
+
+test("a solo retained only in the manifest still gets a timeline row for Clear solo", () => {
+  const stems = { ok: true, stems: [], manifest: { version: 1, lanes: [{ id: "horn", mode: "solo" }] } };
+  const state = { chart: { bars: [], stems }, stemPlayers: [], soloStem: "horn" };
+  const element = () => ({ style: {}, appendChild() {} });
+  const noop = () => {};
+  const rows = [];
+  const { renderTimeline, context } = loadScript("src/renderer/timeline.js", ["renderTimeline"], {
+    state, document: { createElement: element }, StemManifest: require("../../src/renderer/stem-manifest"),
+    elements: { chordLane: element(), lyricLane: element(), beatLane: element(), visualStemLanes: element(), timelineSummary: element() },
+    applyTimelineZoom: noop, hasChart: () => true, lyricEntries: () => [], chartKeyText: noop,
+    stemLaneLabel: name => name
+  });
+  Object.assign(context, { buildBeatLane: noop, buildLane: (_, options) => rows.push(options),
+    updateTimelineSelection: noop, updatePlayhead: noop });
+  renderTimeline();
+  assert.equal(rows.find(row => row.name === "horn")?.displayName, "horn (unavailable)");
+  assert.deepEqual(stems.stems, [], "never manufacture a saved media row");
+});

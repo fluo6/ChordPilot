@@ -52,7 +52,12 @@ function renderTimeline() {
 
   const descriptions = typeof StemManifest === "undefined" ? [] : StemManifest.withStemManifest(state.chart.stems)?.manifest?.lanes || [];
   const laneMetadata = new Map(descriptions.map(lane => [lane.id, lane]));
-  StemManifest.preferredRows([...stems, ...extraStems]).forEach((stem) => {
+  const rows = StemManifest.preferredRows([...stems, ...extraStems]);
+  // Saved manifests can outlive a deleted media row. Keep Clear solo reachable.
+  if (state.soloStem && laneMetadata.has(state.soloStem) && !rows.some(row => row.name === state.soloStem)) {
+    rows.push({ name: state.soloStem, exists: false });
+  }
+  rows.forEach((stem) => {
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
     const meta = laneMetadata.get(stem.name);

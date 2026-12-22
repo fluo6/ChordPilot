@@ -376,3 +376,20 @@ for (const [label, solo, lanes] of [
     assert.equal(elements.audioPlayer.muted,true,"timeline's zero-player rebuild must not unmute master");
   });
 }
+
+test("rebuilding a running restricted mix never transiently unmutes its clock", async () => {
+  const { api, elements } = renderer();
+  const bundle = { ok: true, stems: [stem("bass", false)] };
+  api.restoreStemMixer({ version: 1, active: true, solo: "bass" }, bundle);
+  api.ensureStemPlayersForTimeline(bundle);
+  elements.audioPlayer.paused = false;
+  await api.playStems();
+  const writes = [];
+  Object.defineProperty(elements.audioPlayer, "muted", {
+    get: () => writes.at(-1) ?? true, set: value => writes.push(value)
+  });
+  api.ensureStemPlayersForTimeline(bundle);
+  assert.ok(!writes.includes(false), "a rebuild must never request unmuted audio");
+  api.clearStems();
+  assert.equal(elements.audioPlayer.muted, false, "a real teardown still resets the master");
+});
