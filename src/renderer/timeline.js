@@ -5,6 +5,7 @@ function focusTimelineTransport(event) {
 }
 
 function renderTimeline() {
+  state.missingSoloControl = null;
   elements.chordLane.innerHTML = "";
   elements.lyricLane.innerHTML = "";
   elements.beatLane.innerHTML = "";
@@ -93,7 +94,8 @@ function buildLane(lane, options) {
 
   const player = state.stemPlayers.find((item) => item.stem.name === options.name);
   const exportSource = audioExportSourceForLane(options.name, player);
-  if (player || exportSource) {
+  const missingSolo = !player && state.soloStem === options.name;
+  if (player || exportSource || missingSolo) {
     const controls = document.createElement("div");
     controls.className = "lane-controls";
 
@@ -136,6 +138,27 @@ function buildLane(lane, options) {
         controls.appendChild(muteBtn);
       }
       controls.appendChild(createStemVolumeInput(player));
+    }
+
+    if (missingSolo) {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.textContent = "Clear solo";
+      clear.className = "lane-clear-solo";
+      clear.setAttribute("aria-label", "Clear solo");
+      clear.title = `Clear unavailable ${displayName} audition`;
+      clear.classList.toggle("active-control", true);
+      clear.addEventListener("click", (event) => {
+        if (event.detail > 0) clear.blur();
+        if (state.soloStem === options.name) {
+          state.soloStem = null;
+          if (state.stemMixMemory) state.stemMixMemory.soloStem = null;
+          applyStemMix();
+        }
+        clear.hidden = true;
+      });
+      state.missingSoloControl = { name: options.name, button: clear };
+      controls.appendChild(clear);
     }
 
     if (exportSource) {

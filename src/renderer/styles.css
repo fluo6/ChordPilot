@@ -1992,9 +1992,11 @@ body.resizing-detail-pane {
   padding: 0;
 }
 
-.lane-export {
+.lane-export,
+.lane-clear-solo {
   grid-column: 1 / -1;
 }
+.lane-clear-solo { font-size: 9px; white-space: nowrap; }
 
 .lane-controls .lane-audition {
   grid-column: span 2;
