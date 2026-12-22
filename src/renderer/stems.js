@@ -142,18 +142,23 @@ function restrictedStemSetting(mode, setting) {
 // component, primary/component solo, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
   if (!bundle?.ok) return null;
-  // A solo already missing from the current mix must stay silent. This is
-  // distinct from a playable optional audition omitted by the encoder.
+  const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
+  const baseRows = StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable);
+  // A solo already missing from the current mix must stay silent unless the
+  // new preview actually supplies matching audio for it and its base lanes.
   if (state.soloStem && !state.stemPlayers.some(player => player.stem.name === state.soloStem)) {
-    return state.soloStem;
+    const soloRow = StemManifest.preferredRows([...(bundle.stems || []), ...(bundle.extra_stems || [])])
+      .find(row => row.name === state.soloStem && StemManifest.usable(row));
+    if (!soloRow || !hasCompletePreviewStems([soloRow], matches, preview)) return state.soloStem;
+    const missingBase = baseRows.find(row => !hasCompletePreviewStems([row], matches, preview));
+    if (missingBase) return missingBase.name;
   }
   const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
   const soloMode = modes.get(mix.soloStem);
   if (soloMode !== "base" && soloMode !== "component" && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
-  const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
     StemManifest.usable(row) && modes.get(row.name) === "component" && (row.name === mix.soloStem || restrictedStemSetting("component", mix.players.get(row.name))));
-  const required = [...StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable), ...components];
+  const required = [...baseRows, ...components];
   return required.find(row => !hasCompletePreviewStems([row], matches, preview))?.name || null;
 }
 
