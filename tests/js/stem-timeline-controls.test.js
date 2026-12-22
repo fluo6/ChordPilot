@@ -40,3 +40,47 @@ test("actual timeline controls expose solo-only audition without a no-op Mute", 
   players[1].soloBtn.click(0);
   assert.equal(players[1].soloBtn.blurred,undefined,"keyboard activation preserves focus");
 });
+
+test("missing selected lane exposes a clear-solo control even with no playable lanes", () => {
+  const element = tag => ({
+    tag, children: [], handlers: {}, style: {setProperty(){}}, classList: {toggle(){}},
+    setAttribute(key,value){ this[key]=value; },
+    append(...nodes){ this.children.push(...nodes); }, appendChild(node){ this.append(node); },
+    addEventListener(type, handler){ this.handlers[type]=handler; }, click(detail=0){ this.handlers.click?.({detail}); }, blur(){ this.blurred=true; }
+  });
+  const state={stemPlayers:[],chart:{bars:[]},soloStem:"bass",stemMixMemory:{soloStem:"bass",active:true}};
+  let applied=0;
+  const {buildLane}=loadScript("src/renderer/timeline.js",["buildLane"],{
+    state, document:{createElement:element}, timelineBodyWidth:()=>500, drawWaveform(){},
+    enableStemMixPlayback(){}, applyStemMix(){applied++}, audioExportSourceForLane:()=>null,
+  });
+  const lane=element("div"); buildLane(lane,{type:"waveform",name:"bass",displayName:"bass (unavailable)"});
+  const button=lane.children[0].children.flatMap(c=>c.children).find(c=>c.textContent==="Clear solo");
+  assert.ok(button,"missing lane needs an explicit way out of silent audition");
+  assert.equal(button["aria-label"],"Clear solo");
+  assert.equal(button.className,"lane-clear-solo");
+  button.click(1);
+  assert.equal(state.soloStem,null);
+  assert.equal(state.stemMixMemory.soloStem,null,"save/rebuild must not reinstate cleared solo");
+  assert.equal(applied,1);
+  assert.equal(button.hidden,true);
+});
+
+test("a solo retained only in the manifest still gets a timeline row for Clear solo", () => {
+  const stems = { ok: true, stems: [], manifest: { version: 1, lanes: [{ id: "horn", mode: "solo" }] } };
+  const state = { chart: { bars: [], stems }, stemPlayers: [], soloStem: "horn" };
+  const element = () => ({ style: {}, appendChild() {} });
+  const noop = () => {};
+  const rows = [];
+  const { renderTimeline, context } = loadScript("src/renderer/timeline.js", ["renderTimeline"], {
+    state, document: { createElement: element }, StemManifest: require("../../src/renderer/stem-manifest"),
+    elements: { chordLane: element(), lyricLane: element(), beatLane: element(), visualStemLanes: element(), timelineSummary: element() },
+    applyTimelineZoom: noop, hasChart: () => true, lyricEntries: () => [], chartKeyText: noop,
+    stemLaneLabel: name => name
+  });
+  Object.assign(context, { buildBeatLane: noop, buildLane: (_, options) => rows.push(options),
+    updateTimelineSelection: noop, updatePlayhead: noop });
+  renderTimeline();
+  assert.equal(rows.find(row => row.name === "horn")?.displayName, "horn (unavailable)");
+  assert.deepEqual(stems.stems, [], "never manufacture a saved media row");
+});

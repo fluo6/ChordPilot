@@ -323,3 +323,28 @@ test('unavailable base stem rows in saved manifests do not block valid restricte
   assert.equal(f.master.src, 'preview-song.wav');
   assert.ok(f.state.audioPreview);
 });
+
+for (const partial of [true, false]) {
+  test(`missing original solo prevents a preview from substituting other audio (partial: ${partial})`, async () => {
+    const f = previewSession();
+    f.open("song.wav");
+    const drums = { name: "drums", ...source("drums.wav") };
+    const stems = [{ name: "bass", path: "bass.wav", exists: false }];
+    if (partial) stems.push(drums);
+    f.state.chart.stems = { ok: true, stems };
+    f.state.stemPlayers = partial ? [{ stem: drums, muted: false, volume: .8 }] : [];
+    f.state.soloStem = "bass";
+    f.state.stemMixMemory = { active: true, soloStem: "bass" };
+    f.state.useStemMixPlayback = true;
+    const { missingRestrictedPreviewStem } = loadScript("src/renderer/stems.js", ["missingRestrictedPreviewStem"], {
+      state: f.state, window: { chordPilot: {} }
+    });
+    let status;
+    Object.assign(f.api.context, { missingRestrictedPreviewStem, setStatus: value => status = value, appendLog() {} });
+    f.bridge.processAudio = async ({ audioPath }) => preview(audioPath);
+    await f.api.applyAudioPreview();
+    assert.equal(f.master.src, "song.wav");
+    assert.equal(f.state.audioPreview, null);
+    assert.match(status, /no matching bass stem/);
+  });
+}

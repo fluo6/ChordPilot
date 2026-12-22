@@ -43,7 +43,7 @@ function stemLaneLabel(name, hasIsolatedAccompaniment = false, role, model) {
   return model === "Karaoke 2 estimate" && (role === "lead_vocal" || role === "backing_vocal") ? label + " estimate" : label;
 }
 
-function clearStems() {
+function clearStems({ preserveMasterMute = false } = {}) {
   stopStemSeekCheck();
   stemPlaybackRequest += 1;
   state.stemPlayers.forEach((item) => {
@@ -54,7 +54,7 @@ function clearStems() {
   state.soloStem = null;
   state.useStemMixPlayback = false;
   state.stemMixMemory = null;
-  elements.audioPlayer.muted = false;
+  if (!preserveMasterMute) elements.audioPlayer.muted = false;
   renderTableStemMixer();
 }
 
@@ -142,6 +142,11 @@ function restrictedStemSetting(mode, setting) {
 // component, primary/component solo, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
   if (!bundle?.ok) return null;
+  // A solo already missing from the current mix must stay silent. This is
+  // distinct from a playable optional audition omitted by the encoder.
+  if (state.soloStem && !state.stemPlayers.some(player => player.stem.name === state.soloStem)) {
+    return state.soloStem;
+  }
   const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
   const soloMode = modes.get(mix.soloStem);
   if (soloMode !== "base" && soloMode !== "component" && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
@@ -153,7 +158,8 @@ function missingRestrictedPreviewStem(bundle, preview) {
 }
 
 function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
-  clearStems();
+  // Rebuilding a live timeline must not send a temporary unmute to the decoder.
+  clearStems({ preserveMasterMute: Boolean(stemsResult?.ok) });
   if (!stemsResult || !stemsResult.ok) {
     return false;
   }
@@ -210,7 +216,10 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
       volume: Number.isFinite(Number(previous?.volume)) ? Number(previous.volume) : defaultStemVolume
     });
   });
-  if (previousMix.soloStem && state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)) {
+  // Preserve a known original lane selection even if its file is missing.
+  // An explicit solo must not become an unrestricted mix during restore.
+  if (previousMix.soloStem && (state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)
+    || (!state.audioPreview && lanes.has(previousMix.soloStem)))) {
     state.soloStem = previousMix.soloStem;
   } else if (state.audioPreview && previousMix.soloStem) {
     state.stemMixMemory.previewOmittedSolo = true;
@@ -262,7 +271,11 @@ function ensureStemPlayersForTimeline(stemsResult) {
   if (state.stemPlayers.length || !stemsResult?.ok) {
     return false;
   }
-  return createStemPlayers(stemsResult);
+  const created = createStemPlayers(stemsResult);
+  // A zero-player rebuild still has to arm the saved mix restrictions.
+  // renderTimeline only reapplies the mix when a playable lane exists.
+  if (!created) applyStemMix();
+  return created;
 }
 
 function renderStems(stemsResult) {
@@ -315,6 +328,7 @@ function applyStemMix() {
 
   const request = ++stemPlaybackRequest;
   const solo = state.soloStem;
+  if (state.missingSoloControl) state.missingSoloControl.button.hidden = state.missingSoloControl.name !== solo;
   const hasStems = state.stemPlayers.length > 0;
   if (isSourcePlaybackMode()) {
     elements.audioPlayer.muted = false;
@@ -349,13 +363,15 @@ function applyStemMix() {
   if (elements.audioPlayer.paused) {
     // The master clocks stem playback. Arm its mute before native play can
     // output frames while the renderer's play event is still queued.
-    elements.audioPlayer.muted = hasStems || restrictedMix;
+    elements.audioPlayer.muted = hasStems || restrictedMix || Boolean(solo);
     return Promise.resolve(false);
   }
 
   if (!audiblePlayers.length) {
-    elements.audioPlayer.muted = hasStems || restrictedMix;
-    if (!hasStems && restrictedMix && typeof appendLog === "function") {
+    elements.audioPlayer.muted = hasStems || restrictedMix || Boolean(solo);
+    if (solo && !state.stemPlayers.some(player => player.stem.name === solo) && typeof appendLog === "function") {
+      appendLog(`stems: ${stemLaneLabel(solo)} unavailable; prepare stems again or select another lane. Full mix kept muted.`);
+    } else if (!hasStems && restrictedMix && typeof appendLog === "function") {
       appendLog("stems: no lanes available for the saved mix. Prepare stems again to play it. Full mix kept muted.");
     }
     return Promise.resolve(false);

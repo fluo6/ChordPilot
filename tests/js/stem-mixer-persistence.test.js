@@ -13,7 +13,7 @@ function renderer(overrides = {}) {
   const state = { stemPlayers: [], audioPreview: null };
   const elements = { audioPlayer: { muted: false, paused: true, currentTime: 8 } };
   const api = loadScript("src/renderer/stems.js",
-    ["createStemPlayers", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems", "playStems"], {
+    ["createStemPlayers", "ensureStemPlayersForTimeline", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems", "playStems"], {
       ...overrides,
       state, elements, window: {}, appendLog() {}, applyMasterVolume() {},
       Audio: class FakeAudio {
@@ -334,4 +334,62 @@ test("a missing lane with ordinary gain and no mute still permits the unrestrict
  await api.applyStemMix();
  assert.equal(elements.audioPlayer.muted,false);
  api.clearStems();
+});
+
+for (const total of [false, true]) {
+  test(`saved missing solo keeps other sources silent (all lanes missing: ${total})`, async () => {
+    const {api,state,elements}=renderer();
+    const complete=fixture();
+    const bundle={...complete, stems:complete.stems.map(s=>total||s.name==="bass"?{...s,exists:false,url:"",status:"missing"}:s)};
+    api.restoreStemMixer({version:1,active:true,solo:"bass",lanes:[]},bundle);
+    api.createStemPlayers(bundle);
+    await api.applyStemMix();
+    assert.equal(elements.audioPlayer.muted,true,"master must be armed silently before playback");
+    elements.audioPlayer.paused=false;
+    await api.playStems();
+    assert.equal(elements.audioPlayer.muted,true,"master must not replace missing solo");
+    assert.ok(state.stemPlayers.every(p=>p.audio.muted && p.audio.paused),"unsoloed lanes must not play");
+    assert.equal(api.stemMixerSettings(bundle).solo,"bass","retain the selected missing lane through save");
+    api.createStemPlayers(complete);
+    await api.applyStemMix();
+    assert.equal(state.soloStem,"bass");
+    assert.equal(get(state,"bass").audio.paused,false,"restored lane resumes audition");
+    assert.ok(state.stemPlayers.filter(p=>p.stem.name!=="bass").every(p=>p.audio.muted && p.audio.paused));
+    api.clearStems();
+  });
+}
+
+for (const [label, solo, lanes] of [
+  ["solo", "bass", []],
+  ["mute", null, [{id:"bass",muted:true,volume:.8}]],
+  ["gain", null, [{id:"bass",muted:false,volume:.2}]]
+]) {
+  test(`timeline rebuild with all lanes missing does not unarm saved ${label}`, async () => {
+    const {api,elements}=renderer();
+    const bundle=fixture();
+    bundle.stems=bundle.stems.map(s=>({...s,exists:false,url:""}));
+    api.restoreStemMixer({version:1,active:true,solo,lanes},bundle);
+    api.createStemPlayers(bundle);
+    await api.applyStemMix();
+    assert.equal(elements.audioPlayer.muted,true);
+    api.ensureStemPlayersForTimeline(bundle);
+    assert.equal(elements.audioPlayer.muted,true,"timeline's zero-player rebuild must not unmute master");
+  });
+}
+
+test("rebuilding a running restricted mix never transiently unmutes its clock", async () => {
+  const { api, elements } = renderer();
+  const bundle = { ok: true, stems: [stem("bass", false)] };
+  api.restoreStemMixer({ version: 1, active: true, solo: "bass" }, bundle);
+  api.ensureStemPlayersForTimeline(bundle);
+  elements.audioPlayer.paused = false;
+  await api.playStems();
+  const writes = [];
+  Object.defineProperty(elements.audioPlayer, "muted", {
+    get: () => writes.at(-1) ?? true, set: value => writes.push(value)
+  });
+  api.ensureStemPlayersForTimeline(bundle);
+  assert.ok(!writes.includes(false), "a rebuild must never request unmuted audio");
+  api.clearStems();
+  assert.equal(elements.audioPlayer.muted, false, "a real teardown still resets the master");
 });
