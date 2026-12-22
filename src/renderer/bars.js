@@ -703,7 +703,6 @@ function appendChartChord(parent, symbol, ireal) {
 function appendChordBeatTrack(parent, index, ireal = false) {
   const model = chordBeatLayout(state.chart.bars[index], barEndTime(index), state.chart, chordEventsForBar(index));
   parent.className = 'chord-beat-track';
-  parent.dataset.chordDensity = model.events.length > 3 ? 'compact' : model.events.length > 1 ? 'balanced' : 'open';
   parent.setAttribute('aria-label', `${model.beats} beats; chord positions and lengths`);
   model.labels.forEach((label, i) => {
     const tick = document.createElement('span');
@@ -712,8 +711,22 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     parent.append(tick);
   });
   const previous = index > 0 ? chordEventsForBar(index - 1).at(-1) : null;
-  model.events.forEach(({event, eventIndex, offset, duration}) => {
-    const carry = eventIndex === 0 && isShortChartCarry(event, previous, model.anchors[0]);
+  let labelCount = 0;
+  let labelThrough = -1;
+  model.events.forEach(({event, eventIndex, offset, duration}, i) => {
+    // Size a carry by the whole run. A tiny opening slice can start a long chord.
+    const showLabel = i > labelThrough;
+    if (showLabel) {
+      labelThrough = i;
+      while (labelThrough + 1 < model.events.length) {
+        const current = model.events[labelThrough].event;
+        const next = model.events[labelThrough + 1].event;
+        if (current.chord !== next.chord || Math.abs(current.end - next.start) >= 1e-6) break;
+        labelThrough++;
+      }
+    }
+    const labelEnd = model.events[labelThrough].event.end;
+    const carry = eventIndex === 0 && isShortChartCarry({...event, end:labelEnd}, previous, model.anchors[0]);
     const region = document.createElement('span');
     region.className = 'chord-beat-event';
     region.dataset.start = event.start; region.dataset.end = event.end;
@@ -723,16 +736,23 @@ function appendChordBeatTrack(parent, index, ireal = false) {
     const chord = displayChordSymbol(event.chord);
     const text = `${chord}${carry ? ' (same harmony as the previous bar)' : ''} · beat ${+firstBeat.toFixed(3)} · ${+duration.toFixed(3)} beats`;
     region.title = text; region.setAttribute('aria-label', text);
-    const symbol = document.createElement('span');
-    symbol.className = 'chord-beat-symbol chart-chord-symbol';
-    symbol.setAttribute('role', 'img');
-    symbol.setAttribute('aria-label', chord);
-    if (carry) symbol.textContent = '→';
-    else appendChartChord(symbol, chord, ireal);
-    region.append(symbol);
+    // Hide only redundant labels; leave each original click/seek region intact.
+    if (showLabel) {
+      labelCount++;
+      if (labelThrough > i) region.dataset.chordLabelEnd = labelEnd;
+      const symbol = document.createElement('span');
+      symbol.className = 'chord-beat-symbol chart-chord-symbol';
+      symbol.setAttribute('role', 'img');
+      symbol.setAttribute('aria-label', chord);
+      if (carry) symbol.textContent = '→';
+      else appendChartChord(symbol, chord, ireal);
+      region.append(symbol);
+    }
     region.addEventListener('click', event => {event.stopPropagation(); selectBar(index, true, eventIndex);});
     parent.append(region);
   });
+  parent.dataset.chordDensity = labelCount > 3 ? 'compact' : labelCount > 1 ? 'balanced' : 'open';
+  parent.dataset.beatGuides = String(labelCount > 1 || (labelCount === 1 && model.events[0].offset > 0));
 }
 
 function chordChartHeader() {

@@ -71,11 +71,12 @@ function fitChordBeatTracks(preview) {
   if (!baseWidth) return;
   const ireal = sheet.classList.contains('ireal-chart');
   const rows = tracks.map(track => {
-    const entries = [...track.querySelectorAll('.chord-beat-event')].map(event => {
+    const entries = [...track.querySelectorAll('.chord-beat-event')].flatMap(event => {
       const label = event.querySelector('.chord-beat-symbol');
+      if (!label) return [];
       label.style.position = 'absolute';
       label.style.width = 'max-content';
-      return {event,label,width:label.getBoundingClientRect().width / zoom};
+      return [{event,label,width:label.getBoundingClientRect().width / zoom}];
     });
     return {track,entries,width:track.getBoundingClientRect().width / zoom};
   });
@@ -178,7 +179,10 @@ function updateChartPlayback(time, index) {
   if (index !== chartPlaybackIndex) {
     for (const node of chartPlaybackNodes.get(chartPlaybackIndex) || []) {
       node.classList.toggle('active', false); node.removeAttribute('aria-current');
-      node.querySelectorAll?.('.chord-beat-event.playing, .chordpro-event.playing').forEach(event => event.classList.toggle('playing', false));
+      node.querySelectorAll?.('.chord-beat-event.playing, .chord-beat-event.label-playing, .chordpro-event.playing').forEach(event => {
+        event.classList.toggle('playing', false);
+        if (event.dataset.chordLabelEnd != null) event.classList.toggle('label-playing', false);
+      });
     }
     for (const node of chartPlaybackNodes.get(index) || []) {
       node.classList.toggle('active', true); node.setAttribute('aria-current', 'true');
@@ -194,7 +198,11 @@ function updateChartPlayback(time, index) {
   nodes.forEach(node => {
     node.style.setProperty('--playback-progress', `${progress*100}%`);
     node.querySelectorAll?.('.chord-beat-event, .chordpro-event').forEach(event => {
-      event.classList.toggle('playing', time >= Number(event.dataset.start) && time < Number(event.dataset.end));
+      const started = time >= Number(event.dataset.start);
+      event.classList.toggle('playing', started && time < Number(event.dataset.end));
+      if (event.dataset.chordLabelEnd != null) {
+        event.classList.toggle('label-playing', started && time < Number(event.dataset.chordLabelEnd));
+      }
     });
   });
   if(typeof updateAlphaTabChartPlayback==='function')updateAlphaTabChartPlayback(time,index);
