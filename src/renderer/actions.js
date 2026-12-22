@@ -106,6 +106,8 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     return false;
   }
   const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
+  // Only an accepted desktop relink should carry this chart's registered stems forward.
+  window.chordPilot.relinkStudySources?.(state.chart?.stems?.ok ? state.audio?.path : null, audio.path);
   const sourceTime = state.unlinkedSourceTime ??
     (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   state.audio = linkedAudio;

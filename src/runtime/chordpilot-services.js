@@ -871,6 +871,16 @@ function createChordPilotServices({
     studySourcePaths.set(path.resolve(audioPath), paths);
   }
 
+  function relinkStudySources(previousPath, chosenPath) {
+    // Reuse only paths already registered by the desktop runtime. A previous
+    // project at the destination may have associated a different take.
+    const sources = typeof previousPath === "string" && previousPath
+      ? studySourcePaths.get(path.resolve(previousPath)) : null;
+    const target = path.resolve(chosenPath);
+    if (sources) studySourcePaths.set(target, sources);
+    else studySourcePaths.delete(target);
+  }
+
   function resolveStudySourcePaths(audioPath, sources) {
     if (!audioPath || typeof audioPath !== "string") throw new Error("Original audio is unavailable.");
     validateStudyInputs(sources, 0, 1);
@@ -1043,6 +1053,7 @@ function createChordPilotServices({
     analyzeMelody,
     prepareStems,
     resolveStudySourcePaths,
+    relinkStudySources,
     exportChart,
     exportReviewedMelodyMidi,
     exportReviewedDrumVelocity,

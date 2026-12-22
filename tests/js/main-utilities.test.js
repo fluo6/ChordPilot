@@ -15,10 +15,13 @@ const {
 function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate } = {}) {
   const handlers = new Map();
   const exportCalls = [];
+  const relinks = [];
   const prompts = [];
   let serviceOptions;
   const services = {
     cleanup() {},
+    buildAudioPayload(file) { return {path: file}; },
+    relinkStudySources(...args) { relinks.push(args); },
     generateVocalPair: generate,
     async downloadYoutubeAudio() {
       return serviceOptions.ensureYoutubeTools();
@@ -59,7 +62,10 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
         return selections.length ? { canceled: false, filePaths: [selections.shift()] } : { canceled: true, filePaths: [] };
       }
     },
-    ipcMain: { handle(name, handler) { handlers.set(name, handler); } },
+    ipcMain: {
+      handle(name, handler) { handlers.set(name, handler); },
+      on(name, handler) { handlers.set(name, handler); }
+    },
     nativeTheme: {}
   };
   const filename = path.resolve(__dirname, "../../src/main/main.js");
@@ -85,8 +91,23 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
     setTimeout,
     clearTimeout
   }, { filename });
-  return { handler: handlers.get("audio:exportTrack"), exportCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers };
+  return { handler: handlers.get("audio:exportTrack"), exportCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks };
 }
+
+test("only the choosing window can apply its latest audio selection once", async () => {
+  const {handlers, relinks} = loadElectronExportHandler({selections: ["first.wav", "second.wav"]});
+  const choose = handlers.get("audio:choose"), relink = handlers.get("audio:relinkStudySources");
+  const owner = {sender: {}};
+  await choose(owner);
+  relink({sender: {}}, "missing.wav", "first.wav");
+  relink(owner, "missing.wav", "unselected.wav");
+  relink(owner, "missing.wav", "first.wav");
+  relink(owner, "missing.wav", "first.wav");
+  await choose(owner);
+  assert.equal(await choose(owner), null);
+  relink(owner, "missing.wav", "second.wav");
+  assert.deepEqual(relinks, [["missing.wav", "first.wav"]]);
+});
 
 test("Electron asks for download/install confirmation and forwards cancellation", async () => {
   const accepted = loadElectronExportHandler();

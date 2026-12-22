@@ -15,6 +15,28 @@ function fixture({audio=null,answer={url:'new-url',path:'new-path',name:'same.mp
  });
  return {state,chart,studies,media,api,errors};
 }
+test('desktop stem registration follows only a relink accepted by the current project',async()=>{
+ const {api,state,chart}=fixture({audio:{path:'old',exists:false}});
+ chart.stems={ok:true,stems:[{name:'vocals',path:'voice.wav'}]};
+ const calls=[], bridge=api.context.window.chordPilot;
+ bridge.relinkStudySources=(...args)=>calls.push(args);
+ bridge.chooseAudio=async()=>null;
+ await api.chooseAudio();
+ let answer;
+ bridge.chooseAudio=()=>new Promise(resolve=>answer=resolve);
+ const pending=api.chooseAudio();
+ state.chart={bars:[]};
+ answer({path:'stale',url:'stale'});
+ await pending;
+ assert.deepEqual(calls,[]);
+ state.chart=chart;
+ bridge.chooseAudio=async()=>({path:'restored',url:'new-url'});
+ await api.chooseAudio();
+ assert.deepEqual(calls,[['old','restored']]);
+ await api.chooseAudio({newProject:true});
+ assert.equal(calls.length,1);
+});
+
 test('toolbar chooses the missing source without deleting the loaded chart, studies, session ID or cursor',async()=>{
  for(const audio of [null,{path:'expired',exists:false}]){
   const {api,state,chart,studies,media}=fixture({audio});
