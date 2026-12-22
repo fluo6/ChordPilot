@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard } = re
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { createChordPilotServices, safeFileName, shouldShowBackendLog } = require("../runtime/chordpilot-services");
+const { createChordPilotServices, pathToFileUrl, safeFileName, shouldShowBackendLog } = require("../runtime/chordpilot-services");
 const { createYoutubeSetup } = require("./youtube-setup");
 const { createSessionFiles } = require("./session-files");
 
@@ -63,7 +63,7 @@ function getBackendCandidates() {
     candidates.push({
       command: process.env.CHORDPILOT_PYTHON,
       prefix: [backendScript],
-      env: process.env.CHORDPILOT_PYTHONHOME ? pythonEnv(process.env.CHORDPILOT_PYTHONHOME) : process.env
+      env: process.env.CHORDPILOT_PYTHONHOME ? pythonEnv(process.env.CHORDPILOT_PYTHONHOME) : backendEnv(process.env)
     });
   }
   if (fs.existsSync(bundledExe)) candidates.push({ command: bundledExe, prefix: [] });
@@ -144,10 +144,6 @@ function backendEnv(baseEnv) {
     ...baseEnv,
     CHORDPILOT_FFMPEG: getBundledFfmpegPath() || baseEnv.CHORDPILOT_FFMPEG || ""
   };
-}
-
-function pathToFileUrl(filePath) {
-  return `file://${filePath.replace(/\\/g, "/")}`;
 }
 
 function emitBackendLog(message) {
@@ -249,7 +245,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     ? ` - ${chart.midi_track}` : "";
   const result = await dialog.showSaveDialog(mainWindow, {
     title: `Export ${format.toUpperCase()}`,
-    defaultPath: path.join(os.homedir(), "Desktop", `${chart.title || "chord-chart"}${track}.${extension}`),
+    defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(chart.title, "chord-chart")}${track}.${extension}`),
     filters: [{ name: format.toUpperCase(), extensions: [extension] }]
   });
   if (result.canceled || !result.filePath) return null;

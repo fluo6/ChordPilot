@@ -12,9 +12,11 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env } = {}) {
   const handlers = new Map();
   const exportCalls = [];
+  const chartExportCalls = [];
+  const saveDialogs = [];
   const relinks = [];
   const prompts = [];
   let serviceOptions;
@@ -28,6 +30,10 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
     },
     async exportAudioTrack(payload) {
       exportCalls.push(payload);
+      return payload;
+    },
+    async exportChart(payload) {
+      chartExportCalls.push(payload);
       return payload;
     }
   };
@@ -55,7 +61,8 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
         prompts.push(payload);
         return { response: confirmResponse };
       },
-      async showSaveDialog() {
+      async showSaveDialog(_window, payload) {
+        saveDialogs.push(payload);
         return { canceled: false, filePath: path.join(root, "export.wav") };
       },
       async showOpenDialog() {
@@ -80,18 +87,19 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
     }
     return createRequire(filename)(request);
   };
+  const runtimeProcess = env ? { ...process, env: { ...process.env, ...env } } : process;
   vm.runInNewContext(source, {
     require: localRequire,
     module: { exports: {} },
     exports: {},
     __dirname: path.dirname(filename),
     __filename: filename,
-    process,
+    process: runtimeProcess,
     console,
     setTimeout,
     clearTimeout
   }, { filename });
-  return { handler: handlers.get("audio:exportTrack"), exportCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks };
+  return { handler: handlers.get("audio:exportTrack"), exportCalls, chartExportCalls, saveDialogs, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks, serviceOptions };
 }
 
 test("only the choosing window can apply its latest audio selection once", async () => {
@@ -195,4 +203,25 @@ test("only the active renderer cancels its local vocal job; completion is report
   secondRun.resolve({ ok: true, path: "already-committed.json" });
   assert.equal((await second).path, "already-committed.json");
   assert.equal(fs.existsSync(path.dirname(secondRun.payload.cancelFile)), false);
+});
+
+test("Electron file URLs encode sharps/percents/queries, chart export sanitizes titles, and CHORDPILOT_PYTHON keeps bundled ffmpeg", async () => {
+  const { fileURLToPath } = require("node:url");
+  const { handlers, saveDialogs, serviceOptions } = loadElectronExportHandler({
+    env: { CHORDPILOT_PYTHON: "custom-python", CHORDPILOT_PYTHONHOME: "", CHORDPILOT_FFMPEG: "" }
+  });
+  const trickyPath = path.resolve("F#m 100% Live? 我是愤怒.mp3");
+  const href = serviceOptions.toUrl(trickyPath);
+  assert.equal(href.includes("#"), false);
+  assert.equal(href.includes("?"), false);
+  assert.equal(fileURLToPath(href), trickyPath);
+
+  await handlers.get("chart:export")(null, { chart: { title: "F#m / Live: Part? 1" }, format: "musicxml" });
+  const suggested = path.basename(saveDialogs[0].defaultPath);
+  assert.equal(suggested, "F#m - Live- Part- 1.musicxml");
+  assert.equal(path.dirname(saveDialogs[0].defaultPath), path.join(require("node:os").homedir(), "Desktop"));
+
+  const configured = serviceOptions.pythonCandidates.find((c) => c.command === "custom-python");
+  assert.ok(configured);
+  assert.equal(configured.env.CHORDPILOT_FFMPEG, serviceOptions.env.CHORDPILOT_FFMPEG);
 });
