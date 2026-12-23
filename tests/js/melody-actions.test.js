@@ -1,12 +1,13 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadScript}=require('./helpers/load-script');
+const {savedAudioFingerprint,isOriginalSourceUnverified}=loadScript('src/renderer/actions.js',['savedAudioFingerprint','isOriginalSourceUnverified']);
 const {preserveTrackReviews}=loadScript('src/renderer/transcription-review.js',['preserveTrackReviews']);
 const StemManifest=require('../../src/renderer/stem-manifest');
 function setup(analyzeMelody){
   const state={chart:{melody:{ok:true,events:[{midi:60}]}},audio:{path:'song'}};
   const nop=()=>{};
   const api=loadScript('src/renderer/melody-actions.js',['analyzeMelody','prepareMelodyStems','preserveMelodyAnalysis'],{
-    state,StemManifest,preserveTrackReviews,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,finishJob:nop,
+    state,savedAudioFingerprint,isOriginalSourceUnverified,StemManifest,preserveTrackReviews,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,finishJob:nop,
     appendLog:nop,setStatus:message=>{state.status=message;},showErrorDialog:nop,renderHome:nop,renderStems:nop});
   return {state,...api};
 }
@@ -122,4 +123,10 @@ test("full reanalysis cannot treat a changed local vocal path with the same impo
  const next={stems:bundle('new.wav')};
  preserveMelodyAnalysis(next,{melody:{ok:true,events:[]},stems:bundle('old.wav')});
  assert.equal(next.melody.stale,true);
+});
+
+test("late melody result cannot apply after source is invalidated without a project switch",async()=>{
+ let finish; const app=setup(()=>new Promise(resolve=>finish=resolve)),old=app.state.chart.melody;
+ const job=app.analyzeMelody();app.state.audio.exists=false;finish({ok:true,events:[{midi:72}]});await job;
+ assert.equal(app.state.chart.melody,old);
 });

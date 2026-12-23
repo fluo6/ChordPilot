@@ -638,5 +638,38 @@ class Post76ExportKeyTests(unittest.TestCase):
         self.assertEqual(root.find(".//measure").get("number"), "A1")
 
 
+    def test_notation_falls_back_to_nominal_tempo_for_unavailable_beat_grid(self):
+        chart = {"tempo": 120, "time_signature": "4/4", "duration": 2,
+                 "bars": [{"number": 1, "start": 0, "chord": "C",
+                           "chord_events": [{"start": 0, "end": .75, "chord": "C"},
+                                            {"start": .75, "end": 2, "chord": "G7"}]}]}
+        expected = render_musicxml(chart)
+        expected_text = render_txt(chart)
+        self.assertEqual(ET.fromstring(expected).findall(".//harmony")[1].findtext("offset"), "144")
+        for invalid in (None, 3, "bad", [False, True]):
+            with self.subTest(grid=invalid):
+                bad = {**chart, "beat_times": invalid}
+                self.assertEqual(render_musicxml(bad), expected)
+                self.assertEqual(render_txt(bad), expected_text)
+
+    def test_plain_text_and_csv_export_preserve_valid_unicode_with_escaped_invalid_surrogates(self):
+        chart = json.loads(r'{"title":"\ud800曲\ud834\udd1e","bars":[{"number":1,"start":0,"chord":"F#m7","lyrics":"保\udc00留","notes":"測試"}]}')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "chart.json"
+            source.write_text(json.dumps(chart), encoding="utf8")
+            before = source.read_bytes()
+            txt = Path(directory) / "chart.txt"
+            csv_path = Path(directory) / "chart.csv"
+            export_chart(str(source), "txt", str(txt))
+            export_chart(str(source), "csv", str(csv_path))
+            self.assertIn("曲𝄞", txt.read_text(encoding="utf8"))
+            self.assertIn(r"保\udc00留", txt.read_text(encoding="utf8"))
+            with csv_path.open(encoding="utf8", newline="") as handle:
+                row = next(csv.DictReader(handle))
+            self.assertEqual(row["lyrics"], r"保\udc00留")
+            self.assertEqual(row["notes"], "測試")
+            self.assertEqual(source.read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

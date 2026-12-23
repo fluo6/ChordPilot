@@ -8,16 +8,18 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
   const takes=value=>[StemManifest.takeIdentity(StemManifest.combinedVocalLane(value)),
     ...(source==='vocals_lead'?[StemManifest.takeIdentity(StemManifest.isolatedLeadLane(value))]:[])];
   const identity=JSON.stringify(takes(bundle));
-  const current=()=>state.chart===chart&&state.audio===audio&&(prepare?chart.stems===bundle:JSON.stringify(takes(chart.stems))===identity);
+  const current=()=>state.chart===chart&&state.audio===audio&&audio.exists!==false&&(prepare?chart.stems===bundle:JSON.stringify(takes(chart.stems))===identity);
   const label=prepare?'Preparing vocal stem':'Analysing vocal melody';
   state.melodyBusy=true;state.melodyError=null;setAnalysisActive(true,`${label}…`);updateButtons();renderBars();const job=addJob(label,'running');
   try {
-    if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts);
+    if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts,savedAudioFingerprint(audio,chart));
       if(!stems?.ok)throw Error(stems?.error || 'Stem preparation failed.');if(!current()){finishJob(job,`${label} finished for the previous session`);return;}
       chart.stems=stems;if(chart.melody)chart.melody={...chart.melody,stale:true};if(chart.drums)chart.drums={...chart.drums,stale:true};
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
       const request={audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})};
+      const expectedSourceHash=savedAudioFingerprint(audio, chart);
+      if(expectedSourceHash)request.expectedSourceHash=expectedSourceHash;
       const key = window.chordPilot.isWebRuntime ? "id" : "path";
       const expected = {vocals:StemManifest.combinedVocalLane(chart.stems)?.[key] ?? null};
       if(source==='vocals_lead')expected.vocals_lead=StemManifest.isolatedLeadLane(chart.stems)?.[key] ?? null;
@@ -35,7 +37,7 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
     }
     finishJob(job,`${label} complete`);
   }catch(error){appendLog(`melody: ${error.message}`);finishJob(job,`${label} failed: ${error.message}`,'error');
-    if(current()){state.melodyError={chart,message:error.message};setStatus(error.message);showErrorDialog('Melody Analysis',error.message);}
+    if(current()){if(isOriginalSourceUnverified(error))markOriginalSourceUnverified();state.melodyError={chart,message:error.message};setStatus(error.message);showErrorDialog('Melody Analysis',error.message);}
   }finally{state.melodyBusy=false;setAnalysisActive(false);updateButtons();renderBars();renderHome();}
 }
 async function analyzeMelody(force=false,source='vocals'){return runMelodyJob(false,force,source);}

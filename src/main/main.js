@@ -218,7 +218,7 @@ ipcMain.handle("audio:exportTrack", async (_event, payload = {}) => {
   if (result.canceled || !result.filePath) return null;
   const format = path.extname(result.filePath).slice(1).toLowerCase() || "wav";
   assertExportDestination(result.filePath, payload.protectedPaths);
-  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format,
+  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format, expectedSourceHash:payload.expectedSourceHash,
     ...(Array.isArray(payload.protectedPaths) ? { protectedPaths: payload.protectedPaths } : {}) });
 });
 
@@ -228,21 +228,21 @@ ipcMain.handle("chart:analyze", async (_event, payload) => {
   const audioPath = typeof payload === "string" ? payload : payload.audioPath;
   const mode = typeof payload === "string" ? "fast" : payload.mode || "fast";
   const options = typeof payload === "string" ? {} : payload.options || {};
-  return services.analyze({ audioPath, mode, options });
+  return services.analyze({ audioPath, mode, options, expectedSourceHash: payload?.expectedSourceHash });
 });
 
 ipcMain.handle("study:analyzeRange", async (_event, payload) => {
-  const { audioPath, sources, start, end, options, expectedStemPaths } = payload || {};
+  const { audioPath, sources, start, end, options, expectedStemPaths, expectedSourceHash } = payload || {};
   const sourcePaths = services.resolveStudySourcePaths(audioPath, sources, expectedStemPaths);
-  return services.analyzeRange({ audioPath, sourcePaths, start, end, options });
+  return services.analyzeRange({ audioPath, sourcePaths, start, end, options, expectedSourceHash });
 });
 
-ipcMain.handle('drums:analyze', async (_event, payload) => services.analyzeDrums({audioPath:payload?.audioPath,force:payload?.force === true,expectedStemPaths:payload?.expectedStemPaths}));
-ipcMain.handle('melody:analyze', async (_event,payload)=>services.analyzeMelody({audioPath:payload?.audioPath,force:payload?.force===true,language:payload?.language,melodySource:payload?.melodySource,expectedStemPaths:payload?.expectedStemPaths}));
-ipcMain.handle('structure:analyze',async(_event,payload)=>services.analyzeStructure({audioPath:payload?.audioPath,grid:payload?.grid}));
+ipcMain.handle('drums:analyze', async (_event, payload) => services.analyzeDrums({audioPath:payload?.audioPath,force:payload?.force === true,expectedStemPaths:payload?.expectedStemPaths,expectedSourceHash:payload?.expectedSourceHash}));
+ipcMain.handle('melody:analyze', async (_event,payload)=>services.analyzeMelody({audioPath:payload?.audioPath,force:payload?.force===true,language:payload?.language,melodySource:payload?.melodySource,expectedStemPaths:payload?.expectedStemPaths,expectedSourceHash:payload?.expectedSourceHash}));
+ipcMain.handle('structure:analyze',async(_event,payload)=>services.analyzeStructure({audioPath:payload?.audioPath,grid:payload?.grid,expectedSourceHash:payload?.expectedSourceHash}));
 ipcMain.handle('audio:prepareStems', async (_event, payload) => {
   if (typeof payload === 'string') return services.prepareStems({audioPath: payload});
-  return services.prepareStems({audioPath: payload?.audioPath, options: payload?.options || {}});
+  return services.prepareStems({audioPath: payload?.audioPath, options: payload?.options || {}, expectedSourceHash:payload?.expectedSourceHash});
 });
 
 ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {

@@ -40,3 +40,13 @@ test("desktop track export retains the OS native format chooser", async()=>{
   assert.equal(f.dialog.open,false);
   assert.deepEqual(f.calls,[{path:"mix",label:"Mix"}]);
 });
+
+test("audio export supplies the saved fingerprint for original mix, not a derived or stem track",async()=>{
+ const calls=[],hash="a".repeat(64);
+ const {exportAudioTrack}=loadScript("src/renderer/actions.js",["exportAudioTrack"],{
+  state:{audio:{path:"mix",content_sha256:hash},chart:{}},window:{chordPilot:{async exportAudioTrack(p){calls.push(plain(p));return {format:"wav"};}}},
+  beginLoading:()=>()=>{},setStatus(){},showErrorDialog(){}
+ });
+ await exportAudioTrack({path:"mix"});await exportAudioTrack({path:"stem"});
+ assert.equal(calls[0].expectedSourceHash,hash);assert.equal(calls[1].expectedSourceHash,undefined);
+});

@@ -243,7 +243,13 @@ function createWebApp({
       kind: "export",
       copy: false
     });
-    return { downloadUrl: media.url, filename, format };
+    return { media, response: { downloadUrl: media.url, filename, format } };
+  }
+
+  function discardUnpublished(media, res) {
+    if (media && !res.headersSent) {
+      try { storage.discardUnpublishedMedia(media); } catch (_) { /* preserve the response/error */ }
+    }
   }
 
   app.use("/api", express.json({ limit: "10mb" }));
@@ -328,7 +334,7 @@ function createWebApp({
     if (!req.file) {
       throw new HttpError(400, "AUDIO_REQUIRED", "Upload one audio file in the audio field.");
     }
-    let media;
+    let media, payload, normalized;
     try {
       if (req.aborted || res.destroyed) return;
       if (!req.file.size) throw new HttpError(400, "INVALID_UPLOAD", "Choose a non-empty audio file.");
@@ -338,13 +344,22 @@ function createWebApp({
         originalName: fixOriginalName(req.file.originalname),
         kind: "source"
       });
+      payload = typeof services.buildAudioPayload === "function"
+        ? await services.buildAudioPayload(media.path)
+        : {};
+      if (req.aborted || res.destroyed) return;
+      normalized = await normalizeAudio(payload, media, { kind: "source" });
+      if (req.aborted || res.destroyed) return;
+      res.json({ audio: normalized });
     } finally {
       removeTempFile(req.file.path);
+      if (media && !res.headersSent) {
+        try {
+          storage.discardUnpublishedMedia(media);
+          if (normalized?.cover && !payload?.cover?.id) storage.discardUnpublishedMedia(normalized.cover);
+        } catch (_) { /* Preserve the original response or failure. */ }
+      }
     }
-    const payload = typeof services.buildAudioPayload === "function"
-      ? await services.buildAudioPayload(media.path)
-      : {};
-    res.json({ audio: await normalizeAudio(payload, media, { kind: "source" }) });
   }));
 
   app.post("/api/metadata", asyncRoute(async (req, res) => {
@@ -371,29 +386,40 @@ function createWebApp({
 
   app.post("/api/preview", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.body?.mediaId);
-    const preview = await queue.enqueue("preview", async () => {
-      const current = await resolveMedia(media.id);
-      let generated;
-      try {
-        generated = await services.processAudioPreview({
-          audioPath: current.path,
-          semitones: req.body?.semitones,
-          tempoRate: req.body?.tempoRate
+    let generated, preview;
+    try {
+      preview = await queue.enqueue("preview", async () => {
+        if (req.aborted || res.destroyed) return;
+        const current = await resolveMedia(media.id);
+        try {
+          generated = await services.processAudioPreview({
+            audioPath: current.path,
+            semitones: req.body?.semitones,
+            tempoRate: req.body?.tempoRate,
+            expectedSourceHash: req.body?.expectedSourceHash
         });
-      } catch (_error) {
+      } catch (error) {
+        if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         // A file can disappear after dispatch. Only a missing source should
         // trigger relink. Never send local decoder paths to the browser.
         await resolveMedia(media.id);
         throw new HttpError(422, "AUDIO_PREVIEW_FAILED",
           "Could not render the audio preview. Check the recording and audio decoder, then try again.");
       }
+      if (req.aborted || res.destroyed) return;
       return normalizePreview(generated);
-    });
-    res.json({ preview });
+      });
+      if (preview && !req.aborted && !res.destroyed) res.json({ preview });
+    } finally {
+      if (!generated?.id && !res.headersSent) {
+        discardUnpublished(preview, res);
+        if (generated?.path !== media.path) removeTempFile(generated?.path);
+      }
+    }
   }));
 
   app.post("/api/analyze-range", asyncRoute(async (req, res) => {
-    const { mediaId, sources, expectedStemIds, start, end, options = {} } = req.body || {};
+    const { mediaId, sources, expectedStemIds, expectedSourceHash, start, end, options = {} } = req.body || {};
     try { validateStudyInputs(sources, start, end); } catch (error) { throw new HttpError(400, "INVALID_STUDY", error.message); }
     if (!options || typeof options !== "object" || Array.isArray(options)) throw new HttpError(400, "INVALID_STUDY", "Study settings must be an object.");
     await resolveMedia(mediaId);
@@ -404,8 +430,9 @@ function createWebApp({
       const sourcePaths = storage.resolveStudySources(mediaId, sources, expectedStemIds);
       logBroker.publish("study: started");
       try {
-        return await services.analyzeRange({ audioPath: media.path, sourcePaths, start, end, options });
+        return await services.analyzeRange({ audioPath: media.path, sourcePaths, start, end, options, ...(expectedSourceHash === undefined ? {} : { expectedSourceHash }) });
       } catch (error) {
+        if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
       }
     });
@@ -420,8 +447,9 @@ function createWebApp({
       const current = await resolveMedia(media.id);
       let result;
       try {
-        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {}});
+        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {},...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
       } catch (error) {
+        if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         if (error instanceof HttpError || error?.code === "DEMUCS_UNAVAILABLE") throw error;
         throw new HttpError(422, "STEM_PREPARATION_FAILED", sanitizePublicLogText(error.message || "Stem preparation failed."));
       }
@@ -436,8 +464,8 @@ function createWebApp({
     const media=await resolveMedia(req.body?.mediaId);
     const result=await queue.enqueue('Song structure',async()=>{
       const current = await resolveMedia(media.id);
-      try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid});}
-      catch(error){throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
+      try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
+      catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
     });
     res.json({result:redactLocationMetadata(result)});
   }));
@@ -449,8 +477,9 @@ function createWebApp({
       const current = await resolveMedia(media.id);
       const sourcePaths = storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
       try {
-        return await services.analyzeDrums({audioPath:current.path,sourcePaths,force:req.body?.force === true});
+        return await services.analyzeDrums({audioPath:current.path,sourcePaths,force:req.body?.force === true,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
       } catch (error) {
+        if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
       }
     });
@@ -464,8 +493,8 @@ function createWebApp({
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
       const current = await resolveMedia(media.id);
       const sourcePaths=storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
-      try{return await services.analyzeMelody({audioPath:current.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource});}
-      catch(error){throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
+      try{return await services.analyzeMelody({audioPath:current.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
+      catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });
     res.json({result:redactLocationMetadata(result)});
   }));
@@ -490,7 +519,8 @@ function createWebApp({
           const result = await services.analyze({
             audioPath: current.path,
             mode: req.body?.mode || "fast",
-            options: req.body?.options || {}
+            options: req.body?.options || {},
+            ...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})
           });
           // The backend derives a title from its input filename. Uploaded
           // media use private UUID filenames; restore only that fallback title.
@@ -508,6 +538,7 @@ function createWebApp({
     } catch (error) {
       const elapsedSeconds = (Date.now() - (startedAt || queuedAt)) / 1000;
       logBroker.publish(`analysis: failed (${elapsedSeconds.toFixed(1)}s): Analysis could not be completed.`);
+      if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
       throw error;
     }
   }));
@@ -538,7 +569,7 @@ function createWebApp({
   }));
 
   app.post("/api/sessions/:id/relink-stems", asyncRoute(async (req, res) => {
-    await storage.relinkSavedStems(req.params.id, req.body?.mediaId);
+    await storage.relinkSavedStems(req.params.id, req.body?.mediaId, { verifyOnly: req.body?.verifyOnly === true });
     res.json({ linked: true });
   }));
 
@@ -621,16 +652,24 @@ function createWebApp({
     const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format, true)
       .replace(/\.mid$/, `${track}.mid`);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
-    const exported = await queue.enqueue("chart-export", async () => {
-      try {
-        await services.exportChart({ chart: redactLocationMetadata(chart), format, outputPath });
-        return await registerExport({ outputPath, filename, format });
-      } catch (error) {
-        removeTempFile(outputPath);
-        throw error;
-      }
-    });
-    res.json(exported);
+    let exported;
+    try {
+      exported = await queue.enqueue("chart-export", async () => {
+        if (req.aborted || res.destroyed) return;
+        try {
+          await services.exportChart({ chart: redactLocationMetadata(chart), format, outputPath });
+          if (req.aborted || res.destroyed) return;
+          return await registerExport({ outputPath, filename, format });
+        } catch (error) {
+          removeTempFile(outputPath);
+          throw error;
+        }
+      });
+      if (exported && !req.aborted && !res.destroyed) res.json(exported.response);
+    } finally {
+      removeTempFile(outputPath);
+      discardUnpublished(exported?.media, res);
+    }
   }));
 
   app.post("/api/exports/audio", asyncRoute(async (req, res) => {
@@ -641,19 +680,28 @@ function createWebApp({
     const source = await resolveMedia(req.body?.mediaId);
     const filename = exportFilename(req.body?.filename || source.name, format);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
-    const exported = await queue.enqueue("audio-export", async () => {
-      try {
-        const current = await resolveMedia(source.id);
-        await services.exportAudioTrack({ sourcePath: current.path, outputPath, format });
-        return await registerExport({ outputPath, filename, format });
-      } catch (error) {
-        removeTempFile(outputPath);
-        if (error instanceof HttpError) throw error;
-        await resolveMedia(source.id);
-        throw error;
-      }
-    });
-    res.json(exported);
+    let exported;
+    try {
+      exported = await queue.enqueue("audio-export", async () => {
+        if (req.aborted || res.destroyed) return;
+        try {
+          const current = await resolveMedia(source.id);
+          await services.exportAudioTrack({ sourcePath: current.path, outputPath, format, ...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash}) });
+          if (req.aborted || res.destroyed) return;
+          return await registerExport({ outputPath, filename, format });
+        } catch (error) {
+          removeTempFile(outputPath);
+          if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+          if (error instanceof HttpError) throw error;
+          await resolveMedia(source.id);
+          throw error;
+        }
+      });
+      if (exported && !req.aborted && !res.destroyed) res.json(exported.response);
+    } finally {
+      removeTempFile(outputPath);
+      discardUnpublished(exported?.media, res);
+    }
   }));
 
   app.use("/api", (_req, _res, next) => {

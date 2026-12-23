@@ -724,3 +724,31 @@ test('queued close from a superseded HTML dialog cannot settle the replacement c
  elements.webSessionList.children[0].children[0].click();elements.webSessionDialog.dispatch("close");
  assert.equal(await first,null);assert.equal(await second,'valid');
 });
+
+test("browser source verification requests no saved-stem attachment when the chart has none",async()=>{
+ const runtime=bridgeEnvironment();
+ await runtime.bridge.relinkSavedStems("session-id","new-recording-id",{verifyOnly:true});
+ assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"new-recording-id",verifyOnly:true});
+});
+
+test("Passage Lab bridge forwards the recording fingerprint as a mismatch veto",async()=>{
+ const runtime=bridgeEnvironment();
+ await runtime.bridge.analyzeRange({audioPath:"source-id",sources:["full_mix"],start:0,end:.5,expectedSourceHash:"a".repeat(64)});
+ assert.equal(JSON.parse(runtime.calls[0][1].body).expectedSourceHash,"a".repeat(64));
+});
+
+test("browser preview forwards the original fingerprint",async()=>{
+ const runtime=bridgeEnvironment();
+ await runtime.bridge.processAudio({audioPath:"source-id",expectedSourceHash:"a".repeat(64)});
+ assert.equal(JSON.parse(runtime.calls[0][1].body).expectedSourceHash,"a".repeat(64));
+});
+
+test("all source-dependent browser operations forward an expected fingerprint",async()=>{
+ const runtime=bridgeEnvironment(),hash="a".repeat(64),p={audioPath:"source-id",expectedSourceHash:hash};
+ await runtime.bridge.analyze(p.audioPath,"fast",{},hash);
+ await runtime.bridge.prepareStems(p.audioPath,{},hash);
+ await runtime.bridge.analyzeStructure({...p,grid:{duration:2,bars:[]}});
+ await runtime.bridge.analyzeDrums(p);
+ await runtime.bridge.analyzeMelody(p);
+ assert.deepEqual(runtime.calls.map(([,request])=>JSON.parse(request.body).expectedSourceHash),Array(5).fill(hash));
+});

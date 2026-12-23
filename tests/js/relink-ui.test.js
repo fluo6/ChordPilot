@@ -127,3 +127,18 @@ test('relink preserves explicit MusicBrainz cover selection over incoming embedd
  await f.api.chooseAudio();
  assert.equal(f.state.audio.coverUrl,coverUrl);
 });
+
+test("browser relink verifies a hashed recording even when the current chart has no stems", async () => {
+ const hash="b".repeat(64), audio={path:"old",exists:false,content_sha256:hash};
+ const f=fixture({audio,answer:{path:"new",url:"changed",content_sha256:hash}});
+ const calls=[];
+ f.api.context.window.chordPilot.relinkSavedStems=async(...args)=>{
+  calls.push(args); throw Error("The chosen recording changed while verifying. Relink again.");
+ };
+ await f.api.chooseAudio();
+ assert.equal(f.state.audio,audio);
+ assert.equal(f.state.unlinkedSourceTime,12.5);
+ assert.equal(f.media.src,"");
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][2]?.verifyOnly,true);
+});

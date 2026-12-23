@@ -143,7 +143,7 @@ test('Separate Stems opens the model controls and runs only stem preparation', a
   assert.equal(env.active(), env.node('demucsModelInput'));
   assert.equal(env.calls.length, 0);
   await env.context.runStemSeparation();
-  assert.deepEqual(env.calls, [['original.wav', {demucs_model: 'htdemucs_6s', vocal_separator: 'roformer'}]]);
+  assert.deepEqual(env.calls, [['original.wav', {demucs_model: 'htdemucs_6s', vocal_separator: 'roformer'}, undefined]]);
   assert.equal(env.state.chart, chart);
   assert.equal(chart.bars[0].chord, 'C');
   assert.equal(chart.stems.extra_stems[0].name, 'guitar');

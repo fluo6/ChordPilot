@@ -15,6 +15,9 @@ function sessionSchemaError(session, { legacy = false } = {}) {
       (!Array.isArray(session.chart.bars) || session.chart.bars.some(bar => !object(bar)))) {
     return 'Session data is invalid.';
   }
+  // Renderer timing/review tools require an array; null remains a legacy
+  // missing-grid marker and uses the existing nominal-tempo fallback.
+  if (session.chart?.beat_times != null && !Array.isArray(session.chart.beat_times)) return 'Session data is invalid.';
   if (session.studies !== undefined && !Array.isArray(session.studies)) return 'Session study data is invalid.';
   return null;
 }

@@ -6,7 +6,7 @@ async function runDrumJob(prepare = false, force = false) {
   if (state.drumBusy || state.melodyBusy || state.isAnalyzing || state.study?.busy || !state.audio?.path || state.audio.exists===false || !hasChart()) return;
   const chart = state.chart, audio = state.audio, audioPath = audio.path, bundle = chart.stems;
   const take = StemManifest.drumLane(bundle), identity = StemManifest.takeIdentity(take);
-  const current = () => state.chart === chart && state.audio === audio && (prepare ? chart.stems === bundle
+  const current = () => state.chart === chart && state.audio === audio && audio.exists !== false && (prepare ? chart.stems === bundle
     : StemManifest.takeIdentity(StemManifest.drumLane(chart.stems)) === identity);
   const label = prepare ? 'Preparing stems' : 'Analysing drums';
   state.drumBusy = true; state.drumError = null;
@@ -15,7 +15,7 @@ async function runDrumJob(prepare = false, force = false) {
   try {
     if (prepare) {
       const opts = typeof collectAnalysisOptions === 'function' ? collectAnalysisOptions() : undefined;
-      const stems = await window.chordPilot.prepareStems(audioPath, opts);
+      const stems = await window.chordPilot.prepareStems(audioPath, opts, savedAudioFingerprint(audio, chart));
       if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
       if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
       chart.stems = stems;
@@ -27,6 +27,8 @@ async function runDrumJob(prepare = false, force = false) {
       setStatus(`Stems ready · ${names.join(', ')}`);
     } else {
       const request = {audioPath,force};
+      const expectedSourceHash = savedAudioFingerprint(audio, chart);
+      if (expectedSourceHash) request.expectedSourceHash = expectedSourceHash;
       const key = window.chordPilot.isWebRuntime ? "id" : "path";
       request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = {drums:take?.[key] ?? null};
       const result = await window.chordPilot.analyzeDrums(request);
@@ -40,6 +42,7 @@ async function runDrumJob(prepare = false, force = false) {
   } catch (error) {
     appendLog(`drums: ${error.message}`);finishJob(job, `${label} failed: ${error.message}`, 'error');
     if (current()) {
+      if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
       state.drumError = {chart,message:error.message};
       setStatus(error.message);showErrorDialog(prepare ? 'Stem Separation' : 'Drum Analysis',error.message);
     }

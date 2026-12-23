@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {loadScript, plain} = require('./helpers/load-script');
+const {savedAudioFingerprint,isOriginalSourceUnverified}=loadScript('src/renderer/actions.js',['savedAudioFingerprint','isOriginalSourceUnverified']);
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
@@ -101,7 +102,7 @@ test('structure-only refresh keeps current manual edits and rejects stale song c
   assert.ok(fs.existsSync(filename),'structure controls and refresh action are missing');
   const s=api(),c=chart();let finish;const state={chart:c,audio:{path:'mix.wav'}};s.ensure(c);
   const {refreshSongStructure}=loadScript('src/renderer/song-structure-ui.js',['refreshSongStructure'],{
-    SongStructure:s,state,hasChart:()=>true,window:{chordPilot:{analyzeStructure:()=>new Promise(resolve=>{finish=resolve;})}},
+    SongStructure:s,state,savedAudioFingerprint,isOriginalSourceUnverified,hasChart:()=>true,window:{chordPilot:{analyzeStructure:()=>new Promise(resolve=>{finish=resolve;})}},
     document:{getElementById:()=>null},setAnalysisActive:value=>{state.isAnalyzing=value;},setStatus:()=>{},appendLog:()=>{},renderBars:()=>{},
     showErrorDialog:()=>{}});
   const run=refreshSongStructure();const other=chart();state.chart=other;
@@ -116,7 +117,7 @@ test('web refresh rejects different content even when source paths are absent',a
   const s=api(),c=chart();delete c.source_path;s.ensure(c);c.structure.analysis.source_hash='old';
   const state={chart:c,audio:{path:'opaque-id'}};
   const {refreshSongStructure}=loadScript('src/renderer/song-structure-ui.js',['refreshSongStructure'],{
-    SongStructure:s,state,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>({version:1,analysis:{status:'estimated',source_hash:'new',segments:[{id:'a',start:0,end:8,group:'A'}]}})}},
+    SongStructure:s,state,savedAudioFingerprint,isOriginalSourceUnverified,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>({version:1,analysis:{status:'estimated',source_hash:'new',segments:[{id:'a',start:0,end:8,group:'A'}]}})}},
     document:{getElementById:()=>null},setAnalysisActive:x=>{state.isAnalyzing=x;},setStatus:()=>{},appendLog:()=>{},renderBars:()=>{}});
   await refreshSongStructure();assert.equal(c.structure.analysis.source_hash,'old');assert.equal(c.bars[0].section,'My intro');
 });
@@ -165,7 +166,7 @@ test('an opaque legacy source identity prevents a web relink from transferring u
   assert.equal(typeof s.bindSource,'function');s.bindSource(c,'original-media');
   const state={chart:c,audio:{path:'replacement-media'}};
   const {refreshSongStructure}=loadScript('src/renderer/song-structure-ui.js',['refreshSongStructure'],{
-    SongStructure:s,state,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>({version:1,analysis:{source_hash:'new',segments:[{id:'s',start:0,end:8}]}})}},
+    SongStructure:s,state,savedAudioFingerprint,isOriginalSourceUnverified,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>({version:1,analysis:{source_hash:'new',segments:[{id:'s',start:0,end:8}]}})}},
     document:{getElementById:()=>null},setAnalysisActive:x=>{state.isAnalyzing=x;},setStatus:()=>{},appendLog:()=>{},renderBars:()=>{}});
   await refreshSongStructure();assert.equal(c.structure.analysis.source_id,'original-media');assert.equal(c.structure.manual_segments[0].label,'My intro');
 });
@@ -219,7 +220,7 @@ test('structure-only refresh preserves the current naming choice without creatin
   const s=api(),c=detectedChart();assert.equal(typeof s.setDisplayMode,'function');s.setDisplayMode(c,'groups');
   const state={chart:c,audio:{path:'mix.wav'}};
   const {refreshSongStructure}=loadScript('src/renderer/song-structure-ui.js',['refreshSongStructure'],{
-    SongStructure:s,state,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>detectedChart().structure}},
+    SongStructure:s,state,savedAudioFingerprint,isOriginalSourceUnverified,hasChart:()=>true,window:{chordPilot:{analyzeStructure:async()=>detectedChart().structure}},
     document:{getElementById:()=>null},setAnalysisActive:x=>{state.isAnalyzing=x;},setStatus:()=>{},appendLog:()=>{},renderBars:()=>{}});
   await refreshSongStructure();
   assert.equal(c.structure.display_mode,'groups');
@@ -268,4 +269,17 @@ test('ChordPro-style textual view visibly retains both repeat markers and count'
   hasChart:()=>true,getChartDuration:()=>2,secondsPerBar:()=>2,barChordEvents:loadScript('src/renderer/chord-events.js',['barChordEvents']).barChordEvents,chordEventsForBar:()=>[],chordBeatLayout:()=>({events:[]}),
   document:{createElement:node,createTextNode:text=>{texts.push(text);return {};}}});
  renderChordProPreview(node());assert.match(texts.join(''),/\|:.*:\|.*4x/s);
+});
+
+test("late structure result cannot mutate a chart whose original became unverified",async()=>{
+ const s=api(),c=chart();s.ensure(c);const state={chart:c,audio:{path:'mix.wav'}};let finish;
+ const {refreshSongStructure}=loadScript('src/renderer/song-structure-ui.js',['refreshSongStructure'],{
+  SongStructure:s,state,savedAudioFingerprint,isOriginalSourceUnverified,hasChart:()=>true,
+  window:{chordPilot:{analyzeStructure:()=>new Promise(resolve=>finish=resolve)}},
+  document:{getElementById:()=>null},setAnalysisActive:x=>{state.isAnalyzing=x;},setStatus(){},appendLog(){},renderBars(){}
+ });
+ const before=JSON.stringify(c.structure),pending=refreshSongStructure();
+ state.audio.exists=false;
+ finish({version:1,analysis:{segments:[{id:'s',start:0,end:8,group:'B'}]},manual_segments:null});
+ await pending;assert.equal(JSON.stringify(c.structure),before);
 });
