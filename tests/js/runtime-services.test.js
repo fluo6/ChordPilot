@@ -1088,3 +1088,37 @@ test('native reopen does not register stale stems when the recording is rewritte
  assert.equal((await services.readSessionFile(sessionPath)).session.audio.exists,true);
  assert.deepEqual(services.resolveStudySourcePaths(source,['bass']),{bass});
 });
+
+test("native reopen verifies the recording after asynchronous vocal comparisons", async t => {
+  const { root, services } = makeServices(t);
+  const source = path.join(root, "source.wav"), vocals = path.join(root, "vocals.wav");
+  const lead = path.join(root, "lead.wav"), saved = path.join(root, "chart.json");
+  fs.writeFileSync(source, "original");
+  fs.writeFileSync(vocals, "combined");
+  fs.writeFileSync(lead, "isolated");
+  const hash = require("node:crypto").createHash("sha256").update("original").digest("hex");
+  fs.writeFileSync(saved, JSON.stringify({
+    audio: { path: source, content_sha256: hash },
+    chart: { title: "Keep me", stems: { ok: true,
+      stems: [{ name: "vocals", path: vocals }],
+      extra_stems: [{ name: "vocals_lead", path: lead }] } }
+  }));
+  const open = fs.promises.open;
+  let replaced = false;
+  t.mock.method(fs.promises, "open", async (file, ...args) => {
+    if (file === lead && !replaced) {
+      fs.writeFileSync(source, "replaced");
+      replaced = true;
+    }
+    return open(file, ...args);
+  });
+  const { session } = await services.readSessionFile(saved);
+  assert.equal(replaced, true);
+  assert.equal(session.chart.title, "Keep me");
+  assert.equal(session.audio.exists, false);
+  assert.equal(session.audio.url, "");
+  assert.throws(() => services.resolveStudySourcePaths(source, ["vocals"]), /unavailable/);
+  fs.writeFileSync(source, "original");
+  assert.equal((await services.readSessionFile(saved)).session.audio.exists, true);
+  assert.deepEqual(services.resolveStudySourcePaths(source, ["vocals"]), { vocals });
+});

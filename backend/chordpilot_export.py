@@ -396,7 +396,7 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
                 writer.writerow(row)
 
 def _xml_text(value: Any) -> str:
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(value if value is not None else ""))
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", str(value if value is not None else ""))
 
 
 def render_musicxml(chart: dict[str, Any]) -> str:

@@ -36,6 +36,7 @@ function fixOriginalName(name) {
 
 function apiError(error) {
   if (error instanceof HttpError) return error;
+  if (error.code === "STEM_TAKE_EXISTS") return new HttpError(409, error.code, error.message);
   if (error.code === "INVALID_STUDY") return new HttpError(400, "INVALID_STUDY", error.message);
   if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
     return new HttpError(413, "FILE_TOO_LARGE", "Uploaded file is too large.");

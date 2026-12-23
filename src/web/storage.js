@@ -886,7 +886,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!latestSaved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
-      throw new StorageError("INVALID_STUDY", "The chosen recording already has a prepared take.");
+      throw new StorageError("STEM_TAKE_EXISTS", "The chosen recording already has a prepared take.");
     }
     // Only references held by the stored session may be associated. A relink
     // may have no local stems (e.g. a desktop import); those stay unavailable.

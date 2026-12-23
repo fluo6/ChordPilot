@@ -1796,7 +1796,8 @@ test("explicit relink of a saved missing-source session authorizes only its regi
   const newBass=await runtime.storage.registerExisting({sourcePath:otherPath,originalName:"other-bass.wav",kind:"stem"});
   runtime.storage.associateStudyStems(other.id,[{name:"bass",id:newBass.id}]);
   const collision=await postJson(runtime,`/api/sessions/${older.id}/relink-stems`,{mediaId:other.id});
-  assert.notEqual(collision.status,200,"do not overwrite another take");
+  assert.equal(collision.status,409,"do not overwrite another take");
+  assert.equal(collision.body.error.code,"STEM_TAKE_EXISTS");
   assert.equal(runtime.storage.resolveStudySources(other.id,["bass"]).bass,runtime.storage.resolveMedia(newBass.id).path);
   const existing=await runtime.storage.saveSession({app:"ChordPilot",version:1,audio:other,chart:{stems:{ok:true,stems:[{name:"bass",id:newBass.id}]}}});
   const fresh=await uploadFixture(runtime,"fresh.wav",studyWav([440]));
