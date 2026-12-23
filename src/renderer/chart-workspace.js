@@ -149,6 +149,10 @@ function renderChartWorkspaceInspector(display) {
     elements.editorView.dataset.chartMixer=String(!hidden);
     event.currentTarget.setAttribute('aria-expanded',String(!hidden));
   });
-  window.addEventListener('afterprint',()=>{if(chartWorkspace.printing)setCompactChartPrinting(false);});
+  window.addEventListener('beforeprint', () => setTablePrintValues(true));
+  window.addEventListener('afterprint', () => {
+    setTablePrintValues(false);
+    if (chartWorkspace.printing) setCompactChartPrinting(false);
+  });
   syncChartWorkspace();
 })();
