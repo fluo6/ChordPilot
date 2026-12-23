@@ -14,7 +14,7 @@ const AUDIO_FORMAT_MESSAGE = "Upload an MP3, WAV, AIF, AIFF, FLAC, or M4A audio 
 const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi"]);
 const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
 // The disk-backed session path can handle larger charts without raising the generic JSON limit.
-const SESSION_UPLOAD_LIMIT_BYTES = 32 * 1024 * 1024;
+const DEFAULT_SESSION_UPLOAD_LIMIT_BYTES = 96 * 1024 * 1024;
 
 function inlineFilename(name) {
   return path.basename(String(name || "media"))
@@ -81,9 +81,24 @@ function audioExtension(name) {
   return path.extname(String(name || "")).slice(1).toLowerCase();
 }
 
-function exportFilename(name, format) {
-  const stem = path.basename(inlineFilename(name || "chordpilot-export"), path.extname(inlineFilename(name || "chordpilot-export")));
+// Browser download names are Unicode strings, unlike the ASCII-only inline
+// header fallback above. Preserve song-title dots and accidentals.
+function downloadTitle(value, fallback = "chordpilot-export") {
+  return String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
+    .trim().replace(/[. ]+$/, "") || fallback;
+}
+
+function exportFilename(name, format, isChartTitle = false) {
+  const clean = downloadTitle(name);
+  const stem = !isChartTitle && AUDIO_EXTENSIONS.has(audioExtension(clean))
+    ? clean.slice(0, -path.extname(clean).length) : clean;
   return `${stem || "chordpilot-export"}.${format}`;
+}
+
+function sessionFilename(session) {
+  return session?.chart?.title
+    ? exportFilename(session.chart.title, "chordpilot-session.json", true)
+    : exportFilename(session?.audio?.name || "chordpilot-session", "chordpilot-session.json");
 }
 
 function withoutMediaPaths(value) {
@@ -105,6 +120,7 @@ function createWebApp({
   queue,
   logBroker,
   uploadLimitBytes,
+  sessionUploadLimitBytes = DEFAULT_SESSION_UPLOAD_LIMIT_BYTES,
   analysisProgressIntervalMs = 30_000,
   buildInfo = getBuildInfo()
 }) {
@@ -164,7 +180,7 @@ function createWebApp({
         }
       }
     }),
-    limits: { fileSize: SESSION_UPLOAD_LIMIT_BYTES, files: 1, fields: 0, parts: 2 }
+    limits: { fileSize: sessionUploadLimitBytes, files: 1, fields: 0, parts: 2 }
   });
 
   async function resolveMedia(id) {
@@ -205,6 +221,7 @@ function createWebApp({
       id: saved.id,
       path: saved.id,
       session: saved.session,
+      filename: sessionFilename(saved.session),
       downloadUrl: `/api/sessions/${saved.id}/download`
     };
   }
@@ -493,8 +510,7 @@ function createWebApp({
     if (!session) {
       throw new HttpError(404, "SESSION_NOT_FOUND", "Session not found.");
     }
-    const title = session.chart?.title || session.audio?.name || "chordpilot-session";
-    res.attachment(`${path.basename(inlineFilename(title), path.extname(inlineFilename(title)))}.chordpilot-session.json`);
+    res.attachment(sessionFilename(session));
     res.json(session);
   }));
 
@@ -505,7 +521,9 @@ function createWebApp({
         next(new HttpError(
           error.code === "LIMIT_FILE_SIZE" ? 413 : 400,
           "INVALID_SESSION_UPLOAD",
-          "Upload exactly one session file in the session field."
+          error.code === "LIMIT_FILE_SIZE"
+            ? `Session file exceeds the ${sessionUploadLimitBytes.toLocaleString("en-US")} byte limit.`
+            : "Upload exactly one session file in the session field."
         ));
         return;
       }
@@ -519,19 +537,43 @@ function createWebApp({
     res.json(sessionResponse(imported));
   }));
 
-  app.post("/api/exports/chart", asyncRoute(async (req, res) => {
+  app.post("/api/exports/chart", (req, res, next) => {
+    // A complete dense HQ chart can exceed the generic JSON limit. Reuse
+    // the bounded disk-backed upload for one chart payload, not arbitrary fields.
+    if (!req.is("multipart/form-data")) return next();
+    sessionUpload.single("chart")(req, res, (error) => {
+      if (error) {
+        removeTempFile(req.file?.path);
+        return next(new HttpError(error.code === "LIMIT_FILE_SIZE" ? 413 : 400,
+          "INVALID_CHART_UPLOAD", error.code === "LIMIT_FILE_SIZE"
+            ? "Chart file exceeds the configured session upload limit." : "Upload exactly one chart file."));
+      }
+      if (!req.file) return next(new HttpError(400, "CHART_REQUIRED", "Upload one chart file."));
+      try {
+        const payload = JSON.parse(fs.readFileSync(req.file.path, "utf8"));
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)
+          || !payload.chart || typeof payload.chart !== "object" || Array.isArray(payload.chart)) {
+          throw new Error("Invalid chart payload.");
+        }
+        req.body = payload;
+      } catch (_error) {
+        return next(new HttpError(400, "INVALID_CHART_UPLOAD", "Chart data is invalid."));
+      } finally { removeTempFile(req.file.path); }
+      next();
+    });
+  }, asyncRoute(async (req, res) => {
     const format = String(req.body?.format || "").toLowerCase();
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
     const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
       ? ` - ${req.body.chart.midi_track}` : "";
-    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format)
+    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format, true)
       .replace(/\.mid$/, `${track}.mid`);
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("chart-export", async () => {
       try {
-        await services.exportChart({ chart: withoutMediaPaths(req.body?.chart || {}), format, outputPath });
+        await services.exportChart({ chart: redactLocationMetadata(req.body?.chart || {}), format, outputPath });
         return await registerExport({ outputPath, filename, format });
       } catch (error) {
         removeTempFile(outputPath);

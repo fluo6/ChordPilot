@@ -96,6 +96,7 @@ async function startTestServer(t, overrides = {}) {
     queue,
     logBroker,
     uploadLimitBytes: overrides.uploadLimitBytes || 1024 * 1024,
+    sessionUploadLimitBytes: overrides.sessionUploadLimitBytes,
     analysisProgressIntervalMs: overrides.analysisProgressIntervalMs
   });
   const server = http.createServer(app);
@@ -840,7 +841,7 @@ test("large session round trip retains media and chart data through disk upload"
 });
 
 test("session upload has a separate finite cap and removes an oversized temporary file", async (t) => {
-  const runtime = await startTestServer(t);
+  const runtime = await startTestServer(t, {sessionUploadLimitBytes:32*1024*1024});
   const form = new FormData();
   form.append("session", new Blob([Buffer.alloc((32 * 1024 * 1024) + 1)]), "oversize.json");
   const result = await fetch(`${runtime.url}/api/sessions/import`, { method: "POST", body: form });
@@ -1120,6 +1121,7 @@ test("environment defaults parse without starting the HTTP server", () => {
     dataRoot: path.resolve(".chordpilot-data"),
     cacheDir: path.resolve(".chordpilot-data", "cache"),
     uploadLimitBytes: 512 * 1024 * 1024,
+    sessionUploadLimitBytes: 96 * 1024 * 1024,
     pythonPath: process.platform === "win32" ? "python" : "python3",
     ffmpegPath: bundledFfmpeg && fs.existsSync(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg",
     ytDlpPath: "yt-dlp"
@@ -1135,6 +1137,7 @@ test("runtime composition applies custom environment and shares backend logs", a
     PORT: "43123",
     CHORDPILOT_DATA_ROOT: dataRoot,
     CHORDPILOT_UPLOAD_LIMIT_BYTES: "4096",
+    CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES: "8192",
     CHORDPILOT_PYTHON: "configured-python",
     CHORDPILOT_FFMPEG: "configured-ffmpeg",
     CHORDPILOT_YTDLP: "configured-yt-dlp",
@@ -1158,6 +1161,7 @@ test("runtime composition applies custom environment and shares backend logs", a
     dataRoot: path.resolve(dataRoot),
     cacheDir: path.resolve(dataRoot, "analysis-cache"),
     uploadLimitBytes: 4096,
+    sessionUploadLimitBytes: 8192,
     pythonPath: "configured-python",
     ffmpegPath: "configured-ffmpeg",
     ytDlpPath: "configured-yt-dlp"
@@ -1188,7 +1192,9 @@ test("environment rejects invalid numeric values", () => {
     ["PORT", "65536"],
     ["PORT", "not-a-number"],
     ["CHORDPILOT_UPLOAD_LIMIT_BYTES", "-1"],
-    ["CHORDPILOT_UPLOAD_LIMIT_BYTES", "1.5"]
+    ["CHORDPILOT_UPLOAD_LIMIT_BYTES", "1.5"],
+    ["CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES", "0"],
+    ["CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES", "134217729"]
   ]) {
     assert.throws(() => parseWebEnvironment({ [name]: value }), new RegExp(`${name} must be a positive integer`));
   }
@@ -1661,4 +1667,55 @@ test("analysis service errors preserve actionable 422 messages without local pat
   assert.equal(res.body.error.code,code);assert.match(res.body.error.message,/unsupported audio/);
   assert.match(res.body.error.message,/\[path\]/);assert.doesNotMatch(res.body.error.message,/Last|Music|secret|song\.wav/);
  }
+});
+
+test("default disk-backed session import accepts a genuine desktop-size chart over 32 MiB", async t => {
+  const runtime = await startTestServer(t);
+  const notes = "N".repeat(35 * 1024 * 1024);
+  const session = { app:"ChordPilot", version:1, chart:{title:"Large desktop session",bars:[{start:0,chord:"F#m7",notes}]},ui:{currentTime:13.25} };
+  const response = await importSessionFixture(runtime, session);
+  assert.equal(response.status, 200, `desktop-size import was rejected: ${response.status}`);
+  const {id}=await response.json();
+  const opened=await runtime.storage.openSession(id);
+  assert.equal(opened.session.chart.bars[0].notes.length, notes.length);
+  assert.equal(opened.session.chart.bars[0].notes, notes);
+  assert.equal(opened.session.ui.currentTime,13.25);
+  assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
+});
+
+test("large multipart chart export uses the same format and preserves musical evidence", async t => {
+  let actual;
+  const runtime=await startTestServer(t,{services:{async exportChart({chart,format,outputPath}){actual={chart,format};fs.writeFileSync(outputPath,JSON.stringify(chart));}}});
+  const payload={format:"json",chart:{title:"Big chart",source_path:"C:\\private\\session.wav",bars:[{chord:"F#m7",evidence:{source:"other/accompaniment stem"},source:"private/audio.wav"}],debug:"x".repeat(11*1024*1024)}};
+  assert.equal((await postJson(runtime,"/api/exports/chart",payload)).status,413);
+  const form=new FormData();form.append("chart",new Blob([JSON.stringify(payload)],{type:"application/json"}),"chart.json");
+  const reply=await fetch(runtime.url+"/api/exports/chart",{method:"POST",body:form});assert.equal(reply.status,200);
+  const saved=await reply.json();assert.equal(saved.format,"json");
+  assert.equal(actual.chart.debug.length,payload.chart.debug.length);assert.equal(actual.chart.bars[0].evidence.source,"other/accompaniment stem");
+  assert.equal(actual.chart.source_path,undefined);assert.equal(actual.chart.bars[0].source,undefined);
+  const download=await(await fetch(runtime.url+saved.downloadUrl)).json();assert.deepEqual(download,actual.chart);
+  assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
+});
+
+test("malformed or oversized multipart chart upload never starts export and cleans temporary files", async t => {
+  let calls=0;const runtime=await startTestServer(t,{sessionUploadLimitBytes:1024,services:{async exportChart(){calls++;}}});
+  for(const [content,expected] of [["{",400],["x".repeat(1025),413]]){
+    const form=new FormData();form.append("chart",new Blob([content]),"chart.json");
+    const r=await fetch(runtime.url+"/api/exports/chart",{method:"POST",body:form});assert.equal(r.status,expected);
+    assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
+  }
+  assert.equal(calls,0);
+});
+
+test("web chart and session filenames retain Unicode, meaningful dots, sharps and safe separators", async t => {
+  const runtime=await startTestServer(t,{services:{async exportChart({outputPath}){fs.writeFileSync(outputPath,"export");}}});
+  const title="我是愤怒 2.0 F#m / Live";
+  const chart=await postJson(runtime,"/api/exports/chart",{chart:{title,bars:[]},format:"txt"});
+  assert.equal(chart.status,200);
+  assert.equal(chart.body.filename,"我是愤怒 2.0 F#m - Live.txt");
+  const stored=await postJson(runtime,"/api/sessions",{app:"ChordPilot",version:1,chart:{title,bars:[]}});
+  assert.equal(stored.body.filename,"我是愤怒 2.0 F#m - Live.chordpilot-session.json");
+  const download=await fetch(runtime.url+stored.body.downloadUrl);
+  assert.match(download.headers.get("content-disposition"),/filename\*=UTF-8''/i);
+  assert.ok(download.headers.get("content-disposition").includes(encodeURIComponent("我是愤怒")));
 });

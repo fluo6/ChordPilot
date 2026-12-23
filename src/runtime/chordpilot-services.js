@@ -16,6 +16,11 @@ function sameFilePath(left, right) {
   const normalize = (value) => {
     try { return fs.realpathSync.native(value); } catch { return path.resolve(value); }
   };
+  // A different path can still identify the same file through a hard link.
+  try {
+    const a = fs.statSync(left, { bigint: true }), b = fs.statSync(right, { bigint: true });
+    if (a.ino !== 0n && a.ino === b.ino && a.dev === b.dev) return true;
+  } catch { /* The destination need not exist yet. */ }
   const a = normalize(left), b = normalize(right);
   return process.platform === "win32" || process.platform === "darwin"
     ? a.toLowerCase() === b.toLowerCase()
@@ -646,7 +651,7 @@ function createChordPilotServices({
     });
   }
 
-  function exportAudioTrack({ sourcePath, outputPath, format } = {}) {
+  async function exportAudioTrack({ sourcePath, outputPath, format } = {}) {
     const inputPath = String(sourcePath || "");
     const destinationPath = String(outputPath || "");
     if (!readableAudioFile(inputPath)) {
@@ -671,39 +676,38 @@ function createChordPilotServices({
     const extension = String(
       format || path.extname(destinationPath).slice(1) || "wav",
     ).toLowerCase();
-    return new Promise((resolve, reject) => {
-      const child = spawn(
-        ffmpegPath,
-        [
-          "-y",
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-i",
-          inputPath,
-          "-vn",
-          ...audioExportArgsForExtension(extension),
-          destinationPath,
-        ],
-        { windowsHide: true },
-      );
-
-      let stderr = "";
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
+    if (!["wav", "mp3", "flac", "m4a"].includes(extension)) {
+      throw new Error("Unsupported audio export format.");
+    }
+    // Encode in a private sibling directory, then replace the destination
+    // atomically. Neither encoder failure nor cleanup can erase an older export.
+    const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(destinationPath)), ".chordpilot-export-"));
+    const stagedPath = path.join(staging, `track.${extension}`);
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(
+          ffmpegPath,
+          ["-y", "-hide_banner", "-loglevel", "error", "-i", inputPath, "-vn",
+            ...audioExportArgsForExtension(extension), stagedPath],
+          { windowsHide: true },
+        );
+        let stderr = "";
+        child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code !== 0) reject(new Error((stderr || `ffmpeg exited with code ${code}`).trim()));
+          else resolve();
+        });
       });
-      child.on("error", reject);
-      child.on("close", (code) => {
-        if (code !== 0) {
-          fs.rmSync(destinationPath, { force: true });
-          reject(
-            new Error((stderr || `ffmpeg exited with code ${code}`).trim()),
-          );
-          return;
-        }
-        resolve({ path: destinationPath, format: extension });
-      });
-    });
+      if (!readableAudioFile(stagedPath)) throw new Error("Encoder did not produce an audio file.");
+      if (sameFilePath(inputPath, destinationPath)) {
+        throw new Error("Choose a different destination file instead of overwriting the source audio.");
+      }
+      fs.renameSync(stagedPath, destinationPath);
+      return { path: destinationPath, format: extension };
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
   }
 
   async function enrichChartPayload(payload) {

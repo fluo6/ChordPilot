@@ -260,7 +260,7 @@ test("audio export converts to the selected path without choosing a destination"
   const { root, services } = makeServices(t, {
     spawnImpl(command, args, options) {
       calls.push({ command, args, options });
-      return fakeChild();
+      return fakeChild({ onSpawn: () => fs.writeFileSync(args.at(-1), "complete audio") });
     }
   });
   const sourcePath = path.join(root, "source.wav");
@@ -274,8 +274,11 @@ test("audio export converts to the selected path without choosing a destination"
   assert.equal(calls[0].command, "ffmpeg");
   assert.deepEqual(calls[0].args, [
     "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-vn",
-    "-codec:a", "libmp3lame", "-b:a", "192k", outputPath
+    "-codec:a", "libmp3lame", "-b:a", "192k", calls[0].args.at(-1)
   ]);
+  assert.equal(path.extname(calls[0].args.at(-1)), ".mp3");
+  assert.notEqual(calls[0].args.at(-1), outputPath);
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "complete audio");
 });
 
 test("analysis invokes configured Python candidates and enriches stem URLs", async (t) => {
@@ -784,4 +787,48 @@ test("default file URLs encode #/%/? cleanly and audio export refuses overwritin
   }
   assert.equal(spawns, 0);
   assert.equal(fs.readFileSync(tricky, "utf8"), "ORIGINAL_BYTES");
+});
+
+test("audio export rejects a hard-linked source before spawning the encoder", async t => {
+  let spawns = 0;
+  const { root, services } = makeServices(t, { spawnImpl() { spawns++; return fakeChild(); } });
+  const sourcePath = path.join(root, "source.wav"), outputPath = path.join(root, "alias.wav");
+  fs.writeFileSync(sourcePath, "original");
+  fs.linkSync(sourcePath, outputPath);
+  await assert.rejects(services.exportAudioTrack({ sourcePath, outputPath, format: "wav" }), /different destination/i);
+  assert.equal(spawns, 0);
+  assert.equal(fs.readFileSync(sourcePath, "utf8"), "original");
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "original");
+});
+
+test("failed encoder preserves an existing destination, the source, and removes incomplete staging", async t => {
+  const { root, services } = makeServices(t, {
+    spawnImpl(_command, args) { return fakeChild({code: 1, stderr: "encoder failed", onSpawn: () => fs.writeFileSync(args.at(-1), "partial")}); }
+  });
+  const sourcePath = path.join(root, "source.wav"), outputPath = path.join(root, "previous.mp3");
+  fs.writeFileSync(sourcePath, "original");
+  fs.writeFileSync(outputPath, "previous good export");
+  const before = fs.readdirSync(root).sort();
+  await assert.rejects(services.exportAudioTrack({ sourcePath, outputPath, format: "mp3" }), /encoder failed/);
+  assert.equal(fs.readFileSync(sourcePath, "utf8"), "original");
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "previous good export");
+  assert.deepEqual(fs.readdirSync(root).sort(), before);
+});
+
+test("successful audio replacement commits only complete output and leaves no staging", async t => {
+  const { root, services } = makeServices(t, {
+    spawnImpl(_command, args) { return fakeChild({onSpawn: () => {
+      assert.equal(fs.readFileSync(outputPath, "utf8"), "previous");
+      assert.notEqual(args.at(-1), outputPath);
+      fs.writeFileSync(args.at(-1), "complete new audio");
+    }}); }
+  });
+  const sourcePath = path.join(root, "source.wav"), outputPath = path.join(root, "previous.flac");
+  fs.writeFileSync(sourcePath, "original");
+  fs.writeFileSync(outputPath, "previous");
+  const before = fs.readdirSync(root).sort();
+  assert.deepEqual(await services.exportAudioTrack({ sourcePath, outputPath, format: "flac" }), {path:outputPath, format:"flac"});
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "complete new audio");
+  assert.equal(fs.readFileSync(sourcePath, "utf8"), "original");
+  assert.deepEqual(fs.readdirSync(root).sort(), before);
 });

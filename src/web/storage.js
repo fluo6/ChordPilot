@@ -84,6 +84,9 @@ function isFilesystemLocation(value) {
 
 function shouldRedactLocationMetadata(key, value) {
   const normalized = String(key).replace(/[_-]/g, "").toLowerCase();
+  // Backend select_high_quality_chord_source uses this exact musical label,
+  // not a filesystem location. Do not relax redaction for arbitrary strings.
+  if (normalized === "source" && value === "other/accompaniment stem") return false;
   return isLocationMetadataKey(key)
     || (["source", "file"].includes(normalized) && isFilesystemLocation(value));
 }

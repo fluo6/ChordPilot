@@ -10,6 +10,8 @@ const { createStorage } = require("./storage");
 const { createLogBroker, createSerialQueue } = require("./work-queue");
 
 const DEFAULT_UPLOAD_LIMIT_BYTES = 512 * 1024 * 1024;
+const DEFAULT_SESSION_UPLOAD_LIMIT_BYTES = 96 * 1024 * 1024;
+const MAX_SESSION_UPLOAD_LIMIT_BYTES = 128 * 1024 * 1024;
 const DEFAULT_CHILD_SHUTDOWN_GRACE_MS = 2_000;
 const DEFAULT_CHILD_KILL_WAIT_MS = 250;
 
@@ -46,6 +48,8 @@ function parseWebEnvironment(env = process.env) {
       DEFAULT_UPLOAD_LIMIT_BYTES,
       "CHORDPILOT_UPLOAD_LIMIT_BYTES"
     ),
+    sessionUploadLimitBytes: positiveInteger(env.CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES,
+      DEFAULT_SESSION_UPLOAD_LIMIT_BYTES, "CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES", MAX_SESSION_UPLOAD_LIMIT_BYTES),
     pythonPath: String(env.CHORDPILOT_PYTHON || defaultPythonPath()),
     ffmpegPath: String(env.CHORDPILOT_FFMPEG || defaultFfmpegPath()),
     ytDlpPath: String(env.CHORDPILOT_YTDLP || "yt-dlp")
@@ -138,6 +142,7 @@ function createWebRuntime(env = process.env, {
     queue,
     logBroker,
     uploadLimitBytes: config.uploadLimitBytes,
+    sessionUploadLimitBytes: config.sessionUploadLimitBytes,
     buildInfo
   });
   const server = http.createServer(app);

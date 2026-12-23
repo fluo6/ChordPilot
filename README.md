@@ -176,7 +176,7 @@ To use a different host port, set `CHORDPILOT_PORT` when starting the stack, the
 CHORDPILOT_PORT=2713 docker compose up -d --build
 ```
 
-The default upload limit is 512 MiB. Override it in bytes with `CHORDPILOT_UPLOAD_LIMIT_BYTES` when starting Compose.
+The default audio upload limit is 512 MiB. Override it in bytes with `CHORDPILOT_UPLOAD_LIMIT_BYTES` when starting Compose. Disk-backed session imports have a separate 96 MiB default (up to 128 MiB via `CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES`). The 10 MiB JSON request limit is unchanged; larger sessions use the dedicated import endpoint and larger chart exports use a single multipart chart payload with the same bounded limit.
 
 All uploads, sessions, downloaded models, generated files, and analysis caches live in the `chordpilot-data` named volume. Stopping and removing the service preserves that volume:
 
