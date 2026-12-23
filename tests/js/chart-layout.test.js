@@ -84,3 +84,34 @@ test('anchored compound pulses share the same nonuniform written timing across c
  // Missing end anchor is not proof of a dotted-quarter grid.
  assert.equal(chordBeatLayout(bar,3,{...chart,beat_times:[0,1]},events).anchors[3],1.5);
 });
+
+test('switching chart renderer does not leave scrollbar-follow handling bound to the old view',()=>{
+ const handlers={},host={_chartFollowEvents:false,addEventListener:(event,handler)=>{handlers[event]=handler;}};
+ const makeView=()=>({querySelectorAll:()=>[],getBoundingClientRect:()=>({top:0,bottom:300}),closest:()=>host});
+ const table=makeView(),preview=makeView(),resume={hidden:true};
+ const state={chartRenderer:'table',chartAutoFollow:true,selectedIndex:-1,activeIndex:-1,chart:{bars:[]}};
+ const elements={chartPreview:preview,barsTable:table,chartResumeFollowBtn:resume,audioPlayer:{paused:true}};
+ const api=loadScript('src/renderer/chart-layout.js',['registerChartPlayback'],{state,elements,performance:{now:()=>1000},window:{innerHeight:800,addEventListener(){}},document:{}});
+ api.registerChartPlayback();state.chartRenderer='ireal';api.registerChartPlayback();
+ handlers.pointerdown({target:preview});
+ assert.equal(resume.hidden,false);
+});
+test('table selection scrolls to the chosen row even while playback cursor is still on another row',()=>{
+ const seen=[],rows=[0,1,2].map(i=>({classList:{toggle(){}},scrollIntoView(){seen.push(i)}}));
+ const state={chartRenderer:'table',selectedIndex:2,activeIndex:0,barRows:rows};
+ const api=loadScript('src/renderer/shell.js',['updateRowState'],{state,elements:{activeBarText:{}}});
+ for(const name of ['renderChartPreview','updateDetailPane','updateTimelineSelection','updateTimelineTransportInfo','updateButtons'])api.context[name]=()=>{};
+ api.context.getBarLabel=()=>'';api.updateRowState({scroll:true});assert.deepEqual(seen,[2]);
+});
+
+test('spreadsheet pickup leading placeholders cannot seek to nonexistent beats',()=>{
+ const state={chart:{duration:1,time_signature:'4/4',bars:[{start:0,pickup_beats:1,chord:'C'}]},spreadsheetChart:{barsPerLine:1,beatsPerCell:1}};
+ const {chordBeatLayout}=loadScript('src/renderer/chart-layout.js',['chordBeatLayout']);
+ const {spreadsheetChartModel}=loadScript('src/renderer/spreadsheet-chart.js',['spreadsheetChartModel'],{
+  state,chordBeatLayout,barEndTime:()=>1,chordEventsForBar:()=>[{start:0,end:1,chord:'C'}],formatChordDisplay:s=>s,
+  chartRows:()=>[[{index:0,section:'Intro',bar:state.chart.bars[0]}]]});
+ const cells=spreadsheetChartModel().rows[0].cells.slice(1);
+ assert.deepEqual(plain(cells.map(c=>c.text)),['','','','C']);
+ assert.deepEqual(plain(cells.map(c=>c.index??null)),[null,null,null,0]);
+ assert.equal(cells[3].beat,4);
+});

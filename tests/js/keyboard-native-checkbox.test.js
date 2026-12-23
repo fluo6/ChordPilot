@@ -7,3 +7,12 @@ for(const type of ['checkbox','radio','range'])test(`Space respects native ${typ
  handleKeyboardShortcut({key:' ',code:'Space',target:{tagName:'INPUT',type},preventDefault(){prevented=true}});
  assert.equal(prevented,type==='range');assert.equal(plays,type==='range'?1:0);
 });
+
+test('keyboard-focused native controls can activate with Space while pointer focus keeps transport shortcut',()=>{
+ const {isSpaceTypingTarget}=loadScript('src/renderer/keyboard.js',['isSpaceTypingTarget']);
+ for(const tagName of ['BUTTON','SELECT','SUMMARY']) {
+  assert.equal(isSpaceTypingTarget({tagName,matches:sel=>sel===':focus-visible'}),true,tagName);
+  assert.equal(isSpaceTypingTarget({tagName,matches:()=>false}),false,tagName);
+ }
+ assert.equal(isSpaceTypingTarget({tagName:'INPUT',type:'submit',matches:()=>true}),true);
+});

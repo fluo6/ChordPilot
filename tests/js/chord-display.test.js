@@ -74,3 +74,32 @@ test('G-flat spelling keeps roots and slash basses flat without changing qualiti
   assert.equal(letters.formatChordDisplay('F#6/9/C#','F#'), 'F#6/9/C#');
   assert.equal(display({roots:'tonic'},{key:'Gb'}).formatChordDisplay('F#6/9/C#'), '1 6/9/5');
 });
+
+test('major M key and minor m key remain distinct in relative number and numbered score views',()=>{
+ const d=display({roots:'relative'});
+ assert.equal(d.formatChordDisplay('C','CM'),'1');
+ assert.equal(d.formatChordDisplay('Cm','Cm'),'6m');
+ const {chordDisplayPitch}=loadScript('src/renderer/chord-display.js',['chordDisplayPitch']);
+ const {numberedChartKey}=loadScript('src/renderer/numbered-chart.js',['numberedChartKey'],{chordDisplayPitch});
+ assert.equal(numberedChartKey({key:'EbM'}).minor,false);
+ assert.equal(numberedChartKey({key:'EbM'}).name,'Eb');
+ assert.equal(numberedChartKey({key:'D♭ minor'}).minor,true);
+});
+
+test('lowercase imported chord roots and inversions format the same as uppercase',()=>{
+ const letters=display({style:'jazz'});
+ const numbers=display({roots:'tonic'});
+ assert.equal(letters.formatChordDisplay('f#m7/c#'),'F#−7/C#');
+ assert.equal(numbers.formatChordDisplay('f♯m7/c♯'),'♯4m7/♭2');
+ assert.equal(numbers.formatChordDisplay('ebM7/bb'),'♭3maj7/♭7');
+});
+
+test('accepted jazz aliases have consistent text and jazz display without changing chord identity',()=>{
+ const text=display(),jazz=display({style:'jazz'});
+ for(const [input,expected] of [['C-7','Cm7'],['C–7','Cm7'],['C−7','Cm7'],['Cminor9','Cm9'],['CM7','Cmaj7'],['CM6/9/E','C6/9/E'],['CmM7','Cmmaj7']]){
+  assert.equal(text.formatChordDisplay(input),expected,input);
+ }
+ assert.equal(jazz.formatChordDisplay('Bm7♭5'),'Bø7');
+ assert.equal(jazz.formatChordDisplay('C-M7'),'C−Δ7');
+ assert.equal(jazz.formatChordDisplay('CM11'),'CM11','unsupported uppercase-major label is not silently reinterpreted');
+});

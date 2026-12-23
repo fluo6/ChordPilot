@@ -2,11 +2,11 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { savedSourceHash, audioContentHash } = require("../runtime/source-identity");
+const { approvedOnlineCover } = require("../runtime/cover-art");
 const { sessionSchemaError } = require("../runtime/session-schema");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
-const REFERENCE_FIELDS = ["id", "name", "extension", "kind"];
 const ANALYSIS_CACHE_DIRECTORIES = ["decoded", "analysis", "stems", "history"];
 const MODEL_CACHE_DIRECTORIES = ["torch"];
 
@@ -108,6 +108,7 @@ function redactLocationMetadata(value, { preserveOpaqueMediaUrls = false } = {})
   }
   return Object.fromEntries(Object.entries(value)
     .filter(([key, child]) => !shouldRedactLocationMetadata(key, child)
+      || (key === "coverUrl" && approvedOnlineCover(value))
       || (preserveOpaqueMediaUrls && isOpaqueMediaUrl(key, child, value)))
     .map(([key, child]) => [key, redactLocationMetadata(child, { preserveOpaqueMediaUrls })]));
 }
@@ -125,12 +126,26 @@ function readableMediaFile(filePath) {
 }
 
 function referenceFrom(value) {
-  if (!value || typeof value !== "object" || !value.id) {
-    return null;
+  if (!value || typeof value !== "object" || !UUID_PATTERN.test(String(value.id || ""))) return null;
+  const ref = {id: value.id};
+  if (typeof value.name === "string" && value.name.trim()) ref.name = sanitizeName(value.name.split(/[\\/]/).pop(), "media");
+  if (typeof value.extension === "string" && /^[a-z0-9]+$/i.test(value.extension)) ref.extension = value.extension;
+  if (["source","stem","preview","cover","export","generated"].includes(value.kind)) ref.kind = value.kind;
+  return ref;
+}
+
+function safeSessionStem(stem) {
+  const safe = redactPaths(stem);
+  if (safe && typeof safe === "object" && !Array.isArray(safe)) {
+    if (!UUID_PATTERN.test(String(safe.id || ""))) delete safe.id;
+    if (typeof safe.name === "string") {
+      if (safe.name.trim()) safe.name = sanitizeName(safe.name.split(/[\\/]/).pop(), "stem");
+      else delete safe.name;
+    }
+    if ("extension" in safe && !(typeof safe.extension === "string" && /^[a-z0-9]+$/i.test(safe.extension))) delete safe.extension;
+    if ("kind" in safe && !["source","stem","preview","cover","export","generated"].includes(safe.kind)) delete safe.kind;
   }
-  return Object.fromEntries(REFERENCE_FIELDS
-    .filter((field) => value[field] !== undefined && value[field] !== "")
-    .map((field) => [field, value[field]]));
+  return safe;
 }
 
 function audioSessionMetadata(value) {
@@ -140,6 +155,8 @@ function audioSessionMetadata(value) {
     if (typeof text === "string" && text.trim()) result[field] = field === "name"
       ? sanitizeName(text.split(/[\\/]/).pop(), "audio") : text;
   }
+  const coverUrl = approvedOnlineCover(value);
+  if (coverUrl) result.coverUrl = coverUrl;
   if (typeof value?.comment === "string") result.comment = value.comment;
   if (Number.isFinite(value?.size) && value.size >= 0) result.size = value.size;
   if (typeof value?.content_sha256 === "string" && /^[a-f0-9]{64}$/i.test(value.content_sha256)) {
@@ -653,18 +670,31 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return normalized;
   }
 
-  async function normalizeSessionMedia(value, kind) {
+  function sessionMediaRecord(value, kind) {
     if (!value?.id) return null;
-    return normalizeMedia(referenceFrom(value), kind);
+    try {
+      const media = resolveMedia(value.id);
+      return media && (Array.isArray(kind) ? kind.includes(media.kind) : media.kind === kind) ? media : null;
+    } catch (error) {
+      // A corrupt registry entry belongs to the missing media, not the saved chart.
+      if (!(error instanceof StorageError) && !["ENOENT","EACCES","EPERM"].includes(error.code)) throw error;
+      return null;
+    }
   }
 
-  async function normalizeSessionStems(stems) {
+  async function normalizeSessionMedia(value, kind) {
+    if (!value?.id) return null;
+    return publicRecord(sessionMediaRecord(value, kind)) || referenceFrom(value);
+  }
+
+  async function normalizeSessionStems(stems, kind = "stem") {
     if (!Array.isArray(stems)) return stems;
-    return Promise.all(stems.map(async (stem) => {
-      const media = await normalizeSessionMedia(stem, "stem");
-      const safeStem = redactPaths(stem);
+    const valid = stems.filter(stem => stem && typeof stem === "object" && !Array.isArray(stem));
+    return Promise.all(valid.map(async (stem) => {
+      const media = await normalizeSessionMedia(stem, kind);
+      const safeStem = safeSessionStem(stem);
       const ref = media ? referenceFrom(media) : referenceFrom(stem);
-      return ref ? { ...safeStem, ...ref, ...(stem?.name ? { name: stem.name } : {}) } : safeStem;
+      return ref ? { ...safeStem, ...ref, ...(safeStem?.name ? { name: safeStem.name } : {}) } : safeStem;
     }));
   }
 
@@ -688,7 +718,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       if (session.audioPreview.stems && typeof session.audioPreview.stems === "object") {
         normalized.audioPreview.stems = {
           ...redactPaths(session.audioPreview.stems),
-          stems: await normalizeSessionStems(session.audioPreview.stems.stems)
+          stems: await normalizeSessionStems(session.audioPreview.stems.stems, ["stem","preview"])
         };
       }
     }
@@ -705,19 +735,21 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return normalized;
   }
 
-  function hydrateMedia(value) {
-    if (!value?.id) return value || null;
-    const media = resolveMedia(value.id);
+  function hydrateMedia(value, kind) {
+    if (!value) return null;
+    if (!value.id) return { ...safeSessionStem(value), exists: false };
+    const media = sessionMediaRecord(value, kind);
     if (!media || !media.size) return { ...referenceFrom(value), exists: false };
     return privatePath({ ...publicRecord(media), exists: true }, media.path);
   }
 
-  function hydrateStemList(stems) {
+  function hydrateStemList(stems, kind = "stem") {
     if (!Array.isArray(stems)) return stems;
-    return stems.map((stem) => {
-      const media = hydrateMedia(stem);
+    return stems.filter(stem => stem && typeof stem === "object" && !Array.isArray(stem)).map((stem) => {
+      const media = hydrateMedia(stem, kind);
       if (!media) return media;
-      const hydrated = { ...redactPaths(stem), ...media, ...(stem?.name ? { name: stem.name } : {}) };
+      const safe = safeSessionStem(stem);
+      const hydrated = { ...safe, ...media, ...(safe?.name ? { name: safe.name } : {}) };
       return Object.hasOwn(media, "path") ? privatePath(hydrated, media.path) : hydrated;
     });
   }
@@ -725,25 +757,25 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   function hydrateSession(session) {
     const hydrated = redactPaths(session || {});
     if (session?.audio) {
-      const media = hydrateMedia(session.audio);
+      const media = hydrateMedia(session.audio, "source");
       hydrated.audio = { ...audioSessionMetadata(session.audio), ...media };
       if (media && Object.hasOwn(media, "path")) privatePath(hydrated.audio, media.path);
       if (session.audio.cover) {
-        const cover = hydrateMedia(session.audio.cover);
+        const cover = hydrateMedia(session.audio.cover, "cover");
         hydrated.audio.cover = cover;
-        if (cover?.url) hydrated.audio.coverUrl = cover.url;
+        if (cover?.url && !hydrated.audio.coverUrl) hydrated.audio.coverUrl = cover.url;
       }
     }
     if (session?.audioPreview) {
-      const preview = hydrateMedia(session.audioPreview);
-      hydrated.audioPreview = { ...redactPaths(session.audioPreview), ...preview };
+      const preview = hydrateMedia(session.audioPreview, "preview");
+      hydrated.audioPreview = { ...safeSessionStem(session.audioPreview), ...preview };
       if (preview && Object.hasOwn(preview, "path")) {
         privatePath(hydrated.audioPreview, preview.path);
       }
       if (session.audioPreview.stems && typeof session.audioPreview.stems === "object") {
         hydrated.audioPreview.stems = {
           ...redactPaths(session.audioPreview.stems),
-          stems: hydrateStemList(session.audioPreview.stems.stems)
+          stems: hydrateStemList(session.audioPreview.stems.stems, ["stem","preview"])
         };
       }
     }
@@ -803,10 +835,19 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const saved = readStoredSession(sessionId);
     if (!saved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
     const expected = savedSourceHash(saved.session);
-    const target = readMedia(mediaId);
+    const target = sessionMediaRecord({id:mediaId}, "source");
     if (!target || target.kind !== "source") {
       throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     }
+    // Hashing another saved recording can yield to another request or an
+    // external replacement. Recheck the destination identity before writing.
+    const identity = file => {
+      const stat = fs.statSync(file, {bigint:true});
+      return [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(":");
+    };
+    let targetIdentity;
+    try { targetIdentity = identity(target.path); }
+    catch (_) { throw new StorageError("INVALID_STUDY", "Original audio is unavailable."); }
     if (expected) {
       let targetHash;
       try { targetHash = await audioContentHash(target.path); }
@@ -815,7 +856,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         throw new StorageError("INVALID_STUDY", "The chosen audio does not match the saved recording fingerprint.");
       }
     }
-    const original = saved.session.audio?.id && readMedia(saved.session.audio.id);
+    const original = sessionMediaRecord(saved.session.audio, "source");
     if (original) {
       let originalMatches = !expected;
       if (expected) {
@@ -825,6 +866,12 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       if (originalMatches) {
         throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
       }
+    }
+    try {
+      const latest = sessionMediaRecord({id:mediaId}, "source");
+      if (!latest || latest.path !== target.path || identity(latest.path) !== targetIdentity) throw new Error("changed");
+    } catch (_) {
+      throw new StorageError("INVALID_STUDY", "The chosen recording changed while verifying. Relink again.");
     }
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
@@ -848,11 +895,16 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         const id = path.basename(entry.name, ".json");
         try {
           const record = readStoredSession(id);
-          return record && {id, createdAt: record.createdAt, session: publicSession(record.session)};
+          // The chooser displays only a title and filename. Retaining hydrated
+          // 50–96 MB charts for every row can exhaust memory before one is opened.
+          if (!record) return null;
+          const audioName = audioSessionMetadata(record.session.audio).name || "";
+          return {id, createdAt: record.createdAt,
+            title: record.session.chart?.title || audioName || "Untitled", audioName};
         } catch (error) {
           // Keep the damaged file for recovery, and show the other sessions.
           if (!(error instanceof StorageError)) throw error;
-          return {id, createdAt: null, session: null, unavailable: true};
+          return {id, createdAt: null, title: "Unreadable saved session", audioName: "", unavailable: true};
         }
       })
       .filter(Boolean)
@@ -863,9 +915,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const session = publicSession(saved);
     const expected = savedSourceHash(saved);
     if (expected && session.audio?.id && session.audio.exists) {
-      const media = readMedia(session.audio.id);
       let matches = false, sourceMismatch = false;
       try {
+        const media = sessionMediaRecord(session.audio, "source");
         if (media) { matches = await audioContentHash(media.path) === expected; sourceMismatch = !matches; }
       } catch (_) { /* Moved or locked while opening. Retain the chart. */ }
       if (!matches) {

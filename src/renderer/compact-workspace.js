@@ -155,7 +155,7 @@ function syncCompactWorkspace() {
   }
   window.addEventListener('resize', applyCompactInspectorWidth);
   window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && compactWorkspace.mode === 'read' && !isTypingTarget(event.target)) {
+    if (event.key === 'Escape' && compactWorkspace.mode === 'read' && !isTypingTarget(event.target) && !document.querySelector?.('dialog[open]')) {
       compactWorkspace.mode = 'review'; syncCompactWorkspace(); resizeCompactWorkspace();
     }
   });

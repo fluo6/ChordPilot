@@ -597,3 +597,76 @@ test('cancelled import stops before committing a session and cleans its temporar
  await assert.rejects(storage.importSession(input,{shouldCommit:()=>false}),/cancelled/i);
  assert.equal(fs.existsSync(input),false);assert.equal(storage.listSessions().length,0);
 });
+
+test('cold reopen preserves only approved online cover art, never native or arbitrary URLs',async t=>{
+ const {storage}=await makeStorage(t);
+ const coverUrl='https://coverartarchive.org/release/12345678-1234-1234-1234-123456789abc/front-250';
+ for(const value of [coverUrl,'file:///private/image.jpg','https://evil.test/track.jpg']){
+  const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{name:'Song.wav',metadataSource:'MusicBrainz',coverUrl:value},chart:{title:'Song'}});
+  const result=(await storage.openSession(saved.id)).session.audio;
+  assert.equal(result.coverUrl,value===coverUrl?coverUrl:undefined);
+ }
+});
+
+test('a corrupted media registry or wrong-kind media cannot hide an otherwise valid saved chart',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const create=async (name,kind)=>{const p=path.join(root,'tmp',name);fs.writeFileSync(p,'media');return storage.commitMedia({tempPath:p,originalName:name,kind});};
+ const audio=await create('recording.wav','source'),bass=await create('bass.wav','stem'),cover=await create('cover.jpg','cover');
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{...audio,title:'Preserve me'},chart:{title:'Chart',bars:[],stems:{ok:true,stems:[{...bass,name:'bass'}]}}});
+ const bassMeta=path.join(root,'media',bass.id+'.json');
+ // Stems can live in generated rather than media; locate registered metadata only.
+ const metadata=[bassMeta,path.join(root,'generated',bass.id+'.json')].find(p=>fs.existsSync(p));assert.ok(metadata);
+ fs.writeFileSync(metadata,'{bad');
+ const reopened=(await storage.openSession(saved.id)).session;
+ assert.equal(reopened.chart.title,'Chart');assert.equal(reopened.chart.stems.stems[0].exists,false);
+ assert.equal(reopened.chart.stems.stems[0].url,undefined);assert.equal(reopened.audio.exists,true);
+ const wrong=await storage.saveSession({app:'ChordPilot',version:1,audio:{id:cover.id,name:'Wrong'},chart:{title:'Portable'}});
+ const restored=(await storage.openSession(wrong.id)).session;
+ assert.equal(restored.audio.exists,false);assert.equal(restored.audio.url,undefined);
+ assert.equal(restored.chart.title,'Portable');
+ assert.equal(fs.readFileSync(metadata,'utf8'),'{bad');
+});
+
+test('relink still recovers corrupt original registry but rejects a target changed during source verification',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const create=async(name,kind,bytes)=>{const p=path.join(root,'tmp',name);fs.writeFileSync(p,bytes);return storage.commitMedia({tempPath:p,originalName:name,kind});};
+ const original=await create('original.wav','source','original'),target=await create('target.wav','source','original'),bass=await create('bass.wav','stem','bass');
+ const hash=require('node:crypto').createHash('sha256').update('original').digest('hex');
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{...original,content_sha256:hash},chart:{bars:[],stems:{ok:true,stems:[{...bass,name:'bass'}]}}});
+ const originalPath=storage.resolveMedia(original.id).path,targetPath=storage.resolveMedia(target.id).path;
+ fs.writeFileSync(originalPath,'mismatch');
+ const read=fs.createReadStream;fs.createReadStream=function(file,...args){
+  if(file===originalPath)fs.writeFileSync(targetPath,'changed target after hash');
+  return read.call(this,file,...args);
+ };
+ try {await assert.rejects(storage.relinkSavedStems(saved.id,target.id),/recording.*changed|unavailable/i);}
+ finally {fs.createReadStream=read;}
+ assert.equal(fs.readFileSync(targetPath,'utf8'),'changed target after hash');
+ assert.throws(()=>storage.resolveStudySources(target.id,['bass']),/unavailable/);
+ fs.writeFileSync(targetPath,'original');
+ const meta=path.join(root,'media',original.id+'.json');fs.writeFileSync(meta,'{bad');
+ await storage.relinkSavedStems(saved.id,target.id);
+ assert.equal(storage.resolveStudySources(target.id,['bass']).bass,storage.resolveMedia(bass.id).path);
+ assert.equal(fs.readFileSync(meta,'utf8'),'{bad');
+});
+
+test('session chooser only materializes metadata summaries, not every saved chart and stem payload',async t=>{
+ const {storage}=await makeStorage(t);
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{name:'Song.wav'},chart:{title:'Large',bars:Array.from({length:500},(_,i)=>({start:i,chord:'C',debug:{data:'x'.repeat(1024)}}))}});
+ const [listed]=storage.listSessions();
+ assert.deepEqual(listed,{id:saved.id,createdAt:saved.createdAt,title:'Large',audioName:'Song.wav'});
+ assert.ok(JSON.stringify(listed).length<250);
+ assert.equal((await storage.openSession(saved.id)).session.chart.bars.length,500);
+});
+
+test('portable session media references cannot retain malformed path-like identifiers or names',async t=>{
+ const {storage}=await makeStorage(t);
+ const pathLike='C:\\private\\original.wav',unknown='11111111-1111-4111-8111-111111111111';
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{id:pathLike,name:pathLike,cover:{id:pathLike,name:pathLike}},chart:{title:'Keep',bars:[],stems:{ok:true,stems:[{id:pathLike,name:'bass'},{id:unknown,name:'vocals'}]}}});
+ for(const session of [saved.session,(await storage.openSession(saved.id)).session,storage.portableSession(saved.id)]){
+  assert.equal(JSON.stringify(session).includes('private'),false);
+  assert.equal(session.audio.name,'original.wav');assert.equal(session.audio.exists,false);
+  assert.equal(session.chart.stems.stems[0].id,undefined);
+  assert.equal(session.chart.stems.stems[1].id,unknown);
+ }
+});

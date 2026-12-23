@@ -21,6 +21,10 @@ test("actual timeline controls expose solo-only audition without a no-op Mute", 
   const lanes=players.map(player=>{
     const lane=element("div"); buildLane(lane,{type:"waveform",name:player.stem.name}); return lane;
   });
+  assert.equal(players[0].soloBtn["aria-label"],"Solo other");
+  assert.equal(players[0].muteBtn["aria-label"],"Mute other");
+  assert.equal(players[0].soloBtn["aria-pressed"],"false");
+  assert.equal(players[1].muteBtn["aria-pressed"],"true");
   const controls=lanes[2].children[0].children[1].children;
   assert.equal(players[2].muteBtn,null,"solo-only lane must not advertise a Mute button");
   assert.ok(controls.some(c=>c.textContent==="Solo only"),"policy is visible without hovering");

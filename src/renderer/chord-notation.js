@@ -56,9 +56,9 @@ function notationKeySignature(chart, enabled = true) {
   if (!enabled) return '';
   const text = String(chart?.detected_key || chart?.native_key || chart?.key || '').trim()
     .replaceAll('♭','b').replaceAll('♯','#');
-  const match = /^([A-Ga-g])([#b]?)(?:\s*(m|minor|major))?$/i.exec(text);
+  const match = /^([A-Ga-g])([#b]?)(?:\s*(m|M|minor|major))?$/i.exec(text);
   if (!match) return '';
-  let key = `${match[1].toUpperCase()}${match[2]}${['m','minor'].includes(match[3]?.toLowerCase()) ? 'm' : ''}`;
+  let key = `${match[1].toUpperCase()}${match[2]}${(match[3] === 'm' || match[3]?.toLowerCase() === 'minor') ? 'm' : ''}`;
   const aliases = { 'D#':'Eb','G#':'Ab','A#':'Bb','E#':'F','B#':'C','Fb':'E',
     Dbm:'C#m',Gbm:'F#m',Cbm:'Bm',Fbm:'Em','E#m':'Fm','B#m':'Cm' };
   key = aliases[key] || key;

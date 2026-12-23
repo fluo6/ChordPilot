@@ -117,3 +117,10 @@ test('staff spelling preserves chord accidentals, altered ninths, and enharmonic
   assert.deepEqual(plain(spellNotationPitch(68,' Dbmaj7 ')), {key:'ab/4', accidental:'b', label:'A♭4'});
   assert.deepEqual(plain(spellNotationPitch(68,'dbmaj7')), {key:'ab/4', accidental:'b', label:'A♭4'});
 });
+
+test('capital M in a source key does not turn the staff into a minor key signature',()=>{
+ const {notationKeySignature}=notation();
+ assert.equal(notationKeySignature({detected_key:'CM'}),'C');
+ assert.equal(notationKeySignature({detected_key:'Cm'}),'Cm');
+ assert.equal(notationKeySignature({detected_key:'Eb Major'}),'Eb');
+});

@@ -213,3 +213,12 @@ test('overlapping performed bass dyads cannot assign two held pitches to one str
  assert.equal(placed.length,4);
  assert.equal(new Set(placed.map(n=>n.position.string)).size,placed.length);
 });
+
+test('held bass dyad prefers an open-string alternative over avoidable wide fretted stretch',()=>{
+ const {bassFingerings}=loadScript('src/renderer/bass-view.js',['bassFingerings'],{BassTuning});
+ const notes=[{midi:33,start:0,end:1},{midi:55,start:0,end:1}];
+ bassFingerings(notes,4);
+ assert.ok(notes.every(n=>n.position));
+ assert.notEqual(notes[0].position.string,notes[1].position.string);
+ assert.ok(notes.some(n=>n.position.fret===0)||Math.abs(notes[0].position.fret-notes[1].position.fret)<=4);
+});

@@ -1905,3 +1905,15 @@ test("web save, cold reopen and portable download preserve musician song notes",
  const portable=runtime.storage.portableSession(saved.id);
  assert.equal(portable.audio.comment,'Play the bridge softly\nWatch the pickup.');
 });
+
+test('metadata lookup returns approved MusicBrainz cover without exposing local paths', async t=>{
+ const coverUrl='https://coverartarchive.org/release/12345678-1234-1234-1234-123456789abc/front-250';
+ let result={title:'Song',metadataSource:'MusicBrainz',coverUrl,coverPath:'/private/cover.jpg'};
+ const runtime=await startTestServer(t,{services:{async lookupAudioMetadata(){return result;}}});
+ const audio=await uploadFixture(runtime);
+ const lookup=()=>postJson(runtime,'/api/metadata',{audio:{id:audio.id}});
+ assert.equal((await lookup()).body.metadata.coverUrl,coverUrl);
+ assert.equal((await lookup()).body.metadata.coverPath,undefined);
+ result={...result, coverUrl:'https://coverartarchive.org.evil.test/release/12345678-1234-1234-1234-123456789abc/front-250'};
+ assert.equal((await lookup()).body.metadata.coverUrl,undefined);
+});

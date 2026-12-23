@@ -52,7 +52,14 @@ function tooltipTargetFrom(eventTarget) {
   const title = target.getAttribute("title");
   if (title) {
     target.dataset.tooltip = title;
-    target.setAttribute("aria-label", target.getAttribute("aria-label") || title);
+    // A tooltip is a description, not a replacement for a visible or
+    // associated label. Supply a name only for an otherwise unnamed icon button.
+    const button = target.tagName === "BUTTON" || target.getAttribute("role") === "button";
+    const unnamedField = ["INPUT","SELECT","TEXTAREA"].includes(target.tagName) &&
+      target.labels?.length === 0 && !target.getAttribute("placeholder") && !["button","submit","reset"].includes(target.type);
+    if (((button && !target.textContent?.trim()) || unnamedField) && !target.getAttribute("aria-label") && !target.getAttribute("aria-labelledby")) {
+      target.setAttribute("aria-label", title);
+    }
     target.removeAttribute("title");
   }
   return target.dataset.tooltip ? target : null;
@@ -211,7 +218,7 @@ function appendLog(message) {
     return;
   }
   updateAnalysisProgressMessage(message);
-  if (state.loadingCount > 0 && String(message).startsWith("youtube")) {
+  if (state.loadingCount > 0 && elements.youtubeStartBtn?.disabled && String(message).startsWith("youtube")) {
     const label = String(message).replace(/^youtube(?: setup)?:\s*/, "");
     elements.loadingText.textContent = label;
     if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = label;
@@ -313,6 +320,7 @@ function finishJob(job, message, status = "done") {
 function setView(view) {
   document.body.dataset.view = view;
   if (view !== state.currentView && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (view !== "song" && typeof cancelActiveStudyWaveDrag === "function") cancelActiveStudyWaveDrag();
   if (view !== "song" && typeof stopStudyPlayback === "function") stopStudyPlayback();
   updateProjectNavigation();
   if (view === "song" && !hasProject()) {
@@ -340,6 +348,7 @@ function setEditorPanel(name) {
   // Keep saved Song routes and existing callers compatible with the consolidated Timeline.
   name = !name || name === "arrange" ? "analysis" : name;
   if (name !== state.editorPanel && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (name !== "study" && typeof cancelActiveStudyWaveDrag === "function") cancelActiveStudyWaveDrag();
   if (name !== "study" && typeof stopStudyPlayback === "function") stopStudyPlayback();
   state.editorPanel = name;
   if(state.editorPanel!=="analysis"&&typeof setAnalysisSetupOpen==='function')setAnalysisSetupOpen(false,false);
@@ -963,7 +972,12 @@ function updateRowState(options = {}) {
     row.classList.toggle("selected", index === state.selectedIndex);
     row.classList.toggle("active", index === state.activeIndex);
   });
-  if (!options.playback) renderChartPreview();
+  // Selection alone only changes highlights and the inspector. Rebuilding the
+  // score here destroys keyboard focus and forces a long score to relayout.
+  if (options.scroll && typeof updateChartPlayback === "function") {
+    const time = state.unlinkedSourceTime ?? Number(elements.audioPlayer?.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+    updateChartPlayback(time, state.activeIndex);
+  } else if (!options.playback) renderChartPreview();
 
   elements.activeBarText.textContent = getBarLabel(state.activeIndex);
   updateDetailPane();
@@ -971,8 +985,8 @@ function updateRowState(options = {}) {
   updateTimelineTransportInfo();
   updateButtons();
 
-  if (options.scroll && state.chartRenderer === 'table' && state.activeIndex >= 0) {
-    const row = state.barRows[state.activeIndex];
+  if (options.scroll && state.chartRenderer === 'table' && state.selectedIndex >= 0) {
+    const row = state.barRows[state.selectedIndex];
     if (row) {
       row.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
@@ -1137,23 +1151,36 @@ function renderMeta() {
   if(typeof syncPrototypeWorkspace==='function')syncPrototypeWorkspace();
 }
 
-function createInput(value, onChange, className) {
+function createInput(value, onChange, className, ariaLabel) {
   const input = document.createElement("input");
   input.value = value ?? "";
   if (className) {
     input.className = className;
   }
-  input.addEventListener("input", () => onChange(input.value));
+  if (ariaLabel) input.setAttribute("aria-label", ariaLabel);
+  let before = input.value, cancelled = false;
+  input.addEventListener("focus", () => { before = input.value; cancelled = false; });
+  input.addEventListener("change", () => {
+    if (cancelled || onChange(input.value) === false) input.value = before;
+    else before = input.value;
+  });
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+    event.preventDefault();
+    if (event.key === "Escape") { cancelled = true; input.value = before; }
+    input.blur();
+  });
   return input;
 }
 
-function createTextarea(value, onChange, className) {
+function createTextarea(value, onChange, className, ariaLabel) {
   const textarea = document.createElement("textarea");
   textarea.value = value ?? "";
   textarea.rows = 2;
   if (className) {
     textarea.className = className;
   }
+  if (ariaLabel) textarea.setAttribute("aria-label", ariaLabel);
   textarea.addEventListener("input", () => onChange(textarea.value));
   return textarea;
 }

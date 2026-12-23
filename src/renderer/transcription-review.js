@@ -6,7 +6,12 @@ function transcriptionRawEvents(chart,bar,end,kind) {
     continuesFromPrevious:note.start<bar.start,continuesToNext:note.end>end}));
   if(kind==='drums') return (chart.drums?.events || []).filter(hit=>hit.time>=bar.start && hit.time<end);
   if(kind==='bass') return bar.bass_events || [];
-  return bar.chord_events?.length ? bar.chord_events : [{start:bar.start,end,chord:bar.chord || 'N.C.',confidence:bar.confidence}];
+  if (bar.chord_events?.length) return bar.chord_events;
+  const event = {start:bar.start,end,chord:bar.chord || 'N.C.'};
+  for (const field of ['confidence','chord_confidence','pitch_confidence','alternatives','evidence','bass_reference','debug','evidence_stale','evidence_history','manual']) {
+    if (bar[field] !== undefined) event[field] = bar[field];
+  }
+  return [event];
 }
 
 function transcriptionBasis(chart,bar,end,kind) {
@@ -100,7 +105,7 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
 
 function resetTranscriptionCorrection(chart,bar,end,kind) {
   const entry=bar.transcription_review?.[kind];
-  if(kind==='chords' && entry?.detected) {
+  if(kind==='chords' && Array.isArray(entry?.detected) && entry.detected.length) {
     const bounds=entry.capture_bounds || [entry.detected[0]?.start,entry.detected.at(-1)?.end];
     if(bounds[0]!==bar.start || bounds[1]!==end)throw new Error('Bar timing changed. Edit events to the current bar instead of restoring old bounds.');
     const copy={chord_events:JSON.parse(JSON.stringify(entry.detected))};
@@ -109,8 +114,9 @@ function resetTranscriptionCorrection(chart,bar,end,kind) {
     bar.chord_events=copy.chord_events;
     const dominant=bar.chord_events.reduce((a,b)=>b.end-b.start>a.end-a.start?b:a);
     bar.chord=dominant.chord;
-    for(const field of ['confidence','chord_confidence','evidence_stale','manual']) {
-      if(dominant[field]===undefined)delete bar[field];else bar[field]=dominant[field];
+    for(const field of ['confidence','chord_confidence','pitch_confidence','alternatives','evidence','bass_reference','debug','evidence_stale','evidence_history','manual']) {
+      if(dominant[field]===undefined)delete bar[field];
+      else bar[field]=typeof dominant[field]==='object' && dominant[field]!==null ? JSON.parse(JSON.stringify(dominant[field])) : dominant[field];
     }
   }
   if(bar.transcription_review)delete bar.transcription_review[kind];

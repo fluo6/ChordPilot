@@ -31,5 +31,10 @@ def export_candidate(symbol):
     if suffix not in CHORD_QUALITIES:
         return None
     base, _, slash = parts.groups()
+    # Resolve written enharmonics for pitch generation only. The MusicXML
+    # exporter keeps the original root/bass spelling; detector defaults stay unchanged.
+    aliases = {"E#": "F", "B#": "C", "CB": "B", "FB": "E"}
+    base = aliases.get(base.upper(), base)
+    slash = aliases.get(slash.upper(), slash) if slash else ""
     candidate = parse_candidate_symbol(base + suffix + (f"/{slash}" if slash else ""))
     return candidate if candidate and candidate["quality"] == suffix else None

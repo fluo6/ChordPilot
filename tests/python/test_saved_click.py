@@ -42,11 +42,26 @@ class SavedClickTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'anchor'):
             saved_click_events(chart([.1,.6,1.1],[.2],['4/4'],2),'saved')
 
+    def test_terminal_grid_anchor_is_not_an_audible_click(self):
+        c=chart([0,.5,1,1.5,2],[0],['4/4'],2)
+        self.assertEqual(saved_click_events(c,'saved'),[(0,True),(.5,False),(1,False),(1.5,False)])
+        with wave.open(io.BytesIO(render_saved_click(c,'saved'))) as w:
+            self.assertEqual(w.getnframes(),96000)
+        compound=chart([0,.25,.5,.75,1,1.25,1.5],[0],['6/8'],1.5)
+        self.assertEqual(saved_click_events(compound,'dotted-quarter'),[(0,True),(.75,False)])
+        c['beat_times'][-1]=2.01
+        with self.assertRaises(ValueError): saved_click_events(c,'saved')
+
     def test_bar_local_meter_reverts_to_chart_default_on_following_bars(self):
         c = {"duration": 4.0, "time_signature": "4/4", "beat_times": [0.0, 0.75, 1.5, 2.5],
              "bars": [{"start": 0.0, "time_signature": "6/8"}, {"start": 1.5}]}
         with self.assertRaisesRegex(ValueError, "6/8"):
             saved_click_events(c, "dotted-quarter")
+
+    def test_terminal_anchor_strip_still_requires_two_audible_pulses(self):
+        with self.assertRaisesRegex(ValueError, "beat times"):
+            saved_click_events({"duration": 1.0, "time_signature": "4/4", "beat_times": [0.0, 1.0],
+                                "bars": [{"start": 0.0}]}, "saved")
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 const helpers = loadScript("src/renderer/chord-events.js", ["barChordEvents", "summarizeChordEvents", "splitChordEvent", "mergeChordEvents", "splitEventsAtBoundary", "shiftChordEventTimes", "retimeChordEvents"]);
 
-const review = loadScript("src/renderer/transcription-review.js", ["transcriptionBasis", "transcriptionRawEvents", "effectiveTranscriptionEvents", "setTranscriptionCorrection", "transcriptionReviewStatus"]);
+const review = loadScript("src/renderer/transcription-review.js", ["transcriptionBasis", "transcriptionRawEvents", "effectiveTranscriptionEvents", "setTranscriptionCorrection", "transcriptionReviewStatus", "captureDetectedChords", "resetTranscriptionCorrection"]);
 
 function environment(bars, selectedIndex = 0) {
   const state = { chart: { duration: 4, bars }, selectedIndex, activeIndex: selectedIndex, selectedChordEventIndex: 0 };
@@ -247,4 +247,40 @@ test('legacy split and merge create valid chord events, not fake slash or concat
  assert.deepEqual(plain(env.state.chart.bars.slice(0,2).map(b=>b.chord)),['C/E','C/E']);
  env.state.selectedIndex=1;env.mergeBar();
  assert.deepEqual(plain(env.state.chart.bars[1].chord_events.map(e=>[e.start,e.end,e.chord])),[[1,2,'C/E'],[2,4,'G']]);
+});
+
+test('an existing chart with no selected bar cannot append an unsorted bar at zero',()=>{
+ const env=environment([{start:0,number:1,chord:'C'},{start:2,number:2,chord:'G'}],-1);
+ const before=JSON.stringify(env.state.chart);
+ env.addBar();
+ assert.equal(JSON.stringify(env.state.chart),before);
+});
+test('empty chart can create a first valid bar, while invalid selected event timing cannot crash split',()=>{
+ const empty=environment([],-1);
+ empty.addBar();
+ assert.equal(empty.state.chart.bars.length,1);assert.equal(empty.state.chart.bars[0].start,0);
+ const invalid=environment([{start:4,chord:'C'}]);invalid.state.chart.duration=4;
+ const before=JSON.stringify(invalid.state.chart);
+ assert.doesNotThrow(()=>invalid.splitSelectedChordEvent());
+ assert.equal(JSON.stringify(invalid.state.chart),before);
+ for(const action of ['addBar','duplicateBar','splitBar']){invalid[action]();assert.equal(JSON.stringify(invalid.state.chart),before,action);}
+});
+test('merging from the final chord event is a no-op rather than modifying its predecessor',()=>{
+ const env=environment([{start:0,chord:'C',chord_events:[{start:0,end:2,chord:'C'},{start:2,end:4,chord:'F'}]}]);
+ env.state.selectedChordEventIndex=1;
+ const before=JSON.stringify(env.state.chart);
+ env.mergeSelectedChordEvents();
+ assert.equal(JSON.stringify(env.state.chart),before);
+});
+
+test('split and merge chord buttons retain original detector events for Reset',()=>{
+ for(const action of ['splitSelectedChordEvent','mergeSelectedChordEvents']){
+  const original=[{start:0,end:2,chord:'C',confidence:.9},{start:2,end:4,chord:'G',confidence:.7}];
+  const env=environment([{start:0,chord:'C',chord_events:plain(original)}]);
+  env[action]();
+  const bar=env.state.chart.bars[0];
+  assert.deepEqual(plain(bar.transcription_review.chords.detected),original);
+  review.resetTranscriptionCorrection(env.state.chart,bar,4,'chords');
+  assert.deepEqual(plain(bar.chord_events),original);
+ }
 });

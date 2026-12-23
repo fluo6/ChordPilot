@@ -194,3 +194,44 @@ test("repeat labels display only valid whole repeat counts", () => {
   }
   for(const value of [2, "2", " 4 "]) assert.equal(b.barRepeatText({repeat_end:value}), `${Number(value)}x`);
 });
+
+test('inspector chord tones agree with exact export formulas for major aliases and Unicode',()=>{
+ const {chordToneSet,pitchIndex}=load();
+ for(const [symbol,tones] of [
+  ['CM',['C','E','G']],['CM6',['C','E','G','A']],['CM6/9',['C','E','G','A','D']],
+  ['CMadd9',['C','E','G','D']],['Cø7',['C','Eb','F#','Bb']],['C−7',['C','Eb','G','Bb']],
+  ['Cb7',['B','Eb','F#','A']],['E♯m7',['F','Ab','C','Eb']],
+  ['CM11',[]],['CM7b5',[]],['C7oops',[]],['C(foo)',[]]
+ ]) assert.deepEqual([...chordToneSet(symbol)],tones,symbol);
+ assert.equal(pitchIndex('D♭'),1);
+});
+
+test('display simplification handles written Unicode roots without rewriting the saved chord',()=>{
+ const b=load();
+ assert.equal(b.displayChordSymbol('D♭maj9/A♭',true),'D♭maj7/A♭');
+ assert.equal(b.displayChordSymbol('F♯9sus4',true),'F♯7sus4');
+ assert.equal(b.displayChordSymbol('D♭M7♯11',false),'D♭maj7♯11');
+});
+
+test('changing the dominant timed event clears stale summary confidence and evidence',()=>{
+ const bar={start:0,chord:'C',confidence:.9,chord_confidence:.8,alternatives:[{chord:'C7'}],debug:{old:true},
+   chord_events:[{start:0,end:.5,chord:'C',confidence:.9},{start:.5,end:2,chord:'Dm',manual:true}]};
+ const state={chart:{duration:2,bars:[bar]}};
+ const e=loadScript('src/renderer/chord-events.js',['barChordEvents','summarizeChordEvents']);
+ const {syncBarChordSummary}=loadScript('src/renderer/bars.js',['syncBarChordSummary'],{state,...e,hasChart:()=>true,elements:{}});
+ syncBarChordSummary(bar);
+ assert.equal(bar.chord,'Dm');
+ for(const key of ['confidence','chord_confidence','alternatives','debug'])assert.equal(bar[key],undefined,key);
+});
+
+test('keyboard focus on a dense chord measure selects individual timed events without global seeking',()=>{
+ const state={chart:{duration:2,bars:[{start:0,chord:'C',chord_events:[{start:0,end:1,chord:'C'},{start:1,end:2,chord:'F'}]}]},selectedIndex:0,selectedChordEventIndex:0};
+ const e=loadScript('src/renderer/chord-events.js',['barChordEvents']);const calls=[];
+ const api=loadScript('src/renderer/bars.js',['handleMeasureChordKey'],{state,...e,elements:{},hasChart:()=>true});
+ api.context.selectBar=(...args)=>calls.push(args);
+ const event={key:'ArrowRight',currentTarget:{matches:()=>true},preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};
+ api.handleMeasureChordKey(event,0);
+ assert.equal(event.prevented,true);assert.equal(event.stopped,true);assert.deepEqual(calls,[[0,true,1]]);
+ const pointer={...event,currentTarget:{matches:()=>false},prevented:false,stopped:false};
+ api.handleMeasureChordKey(pointer,0);assert.equal(pointer.prevented,false);assert.equal(calls.length,1);
+});

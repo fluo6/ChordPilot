@@ -247,3 +247,10 @@ test('only the current seek region plays while a repeated label stays lit until 
   updateChartPlayback(3,-1);
   assert.ok(events.every(e => e.classes.size === 0));
 });
+
+test('dense chord measures scale only as far as needed, with a bounded readable minimum',()=>{
+ const {chordLabelFitScale}=loadScript('src/renderer/chart-layout.js',['chordLabelFitScale']);
+ assert.equal(chordLabelFitScale([{width:28}],100),1);
+ assert.equal(chordLabelFitScale([{width:50},{width:50}],96),.9);
+ assert.equal(chordLabelFitScale([{width:80},{width:80},{width:80}],100),.78);
+});

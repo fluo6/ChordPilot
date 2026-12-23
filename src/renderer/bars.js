@@ -71,8 +71,9 @@ function syncBarChordSummary(bar) {
   const events = barChordEvents(bar, barEndTime(state.chart.bars.indexOf(bar)));
   const dominant = summarizeChordEvents(events);
   if (!dominant) return;
-  for (const field of ["chord", "confidence", "chord_confidence", "pitch_confidence", "alternatives", "evidence", "bass_reference", "debug", "evidence_stale", "evidence_history"]) {
+  for (const field of ["chord", "confidence", "chord_confidence", "pitch_confidence", "alternatives", "evidence", "bass_reference", "debug", "evidence_stale", "evidence_history", "manual"]) {
     if (dominant[field] !== undefined) bar[field] = dominant[field];
+    else delete bar[field];
   }
 }
 
@@ -235,18 +236,24 @@ function renderBars() {
 
     const barCell = document.createElement("td");
     barCell.appendChild(createInput(bar.number, (value) => {
-      bar.number = Number(value) || index + 1;
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < 1) return false;
+      bar.number = number;
       renderTimeline();
-    }, "bar-number"));
+      updateDetailPane();
+    }, "bar-number", `Bar ${index+1} number`));
 
     const sectionCell = document.createElement("td");
     sectionCell.appendChild(createInput(bar.section, (value) => {
       if(typeof SongStructure==='undefined'||!SongStructure.editBar(state.chart,index,value))bar.section=value;
       renderTimeline();
-    }));
+    }, undefined, `Bar ${index+1} section`));
 
     const chordCell = document.createElement("td");
     const chordInput = createInput(bar.chord, (value) => {
+      value = value.trim();
+      if (!value) return false;
+      if (value === bar.chord) return true;
       if(typeof captureDetectedChords==='function')captureDetectedChords(bar,barEndTime(index),Number(state.chart.key_offset) || 0);
       const markManual=target=>{target.manual=true;target.evidence_stale=true;delete target.confidence;delete target.chord_confidence;};
       if (Array.isArray(bar.chord_events) && bar.chord_events.length) {
@@ -256,8 +263,17 @@ function renderBars() {
         syncBarChordSummary(bar);
       } else bar.chord = value;
       markManual(bar);
+      confidenceCell.className = confidenceClass(undefined);
+      confidenceCell.textContent = formatChordScore(undefined);
+      chordCell.querySelectorAll(".bar-chord-event").forEach((button, eventIndex) => {
+        const event = chordEventsForBar(index)[eventIndex];
+        if (!event) return;
+        button.textContent = `${eventIndex+1}: ${displayChordSymbol(event.chord)}`;
+        button.setAttribute("aria-label", `Chord event ${eventIndex+1}: ${event.chord}`);
+      });
       renderTimeline();
-    }, "table-chord-input");
+      updateDetailPane();
+    }, "table-chord-input", `Bar ${index+1} chord`);
     chordInput.value = displayChordSymbol(bar.chord, false);
     chordInput.addEventListener('focus', () => { chordInput.value = bar.chord || ''; });
     chordInput.addEventListener('blur', () => { chordInput.value = displayChordSymbol(bar.chord, false); });
@@ -296,18 +312,19 @@ function renderBars() {
     repeatCell.appendChild(createInput(bar.repeat_start ? "start" : "", (value) => {
       bar.repeat_start = value.trim().toLowerCase() === "start";
       updateDetailPane();
-    }));
+    }, undefined, `Bar ${index+1} repeat start`));
     repeatCell.appendChild(createInput(bar.repeat_end ? String(bar.repeat_end) : "", (value) => {
       const count = repeatEndCount(value);
-      if (count === null) return;
+      if (count === null) return false;
       bar.repeat_end = count;
       updateDetailPane();
-    }));
+    }, undefined, `Bar ${index+1} repeat count`));
 
     const startCell = document.createElement("td");
     startCell.appendChild(createInput(formatSeconds(bar.start), (value) => {
-      if(updateBarStart(state.chart.bars.indexOf(bar),value))renderBars();
-    }));
+      if (!updateBarStart(state.chart.bars.indexOf(bar),value)) return false;
+      renderBars();
+    }, undefined, `Bar ${index+1} start seconds`));
 
     const lyricsCell = document.createElement("td");
     lyricsCell.className = "lyrics-table-cell";
@@ -318,13 +335,13 @@ function renderBars() {
       renderLyricsReferencePanel();
       renderChartPreview();
       updateDetailPane();
-    }, "lyrics-table-input"));
+    }, "lyrics-table-input", `Bar ${index+1} lyrics`));
 
     const notesCell = document.createElement("td");
     notesCell.appendChild(createInput(bar.notes, (value) => {
       bar.notes = value;
       updateDetailPane();
-    }));
+    }, undefined, `Bar ${index+1} playing notes`));
 
     const drumCell = document.createElement('td');drumCell.className='drum-table-cell';
     drumCell.textContent = typeof drumSummary === 'function' ? drumSummary(state.chart,bar,barEndTime(index)) : 'Not analysed';
@@ -367,8 +384,10 @@ function chartRows(measuresPerRow = typeof chartBarsPerLine === 'function' ? cha
 }
 
 function displayChordSymbol(symbol, simplify = elements.simplifyChordsInput?.checked ?? state.chart?.analysis_engine?.options?.simplify_chords ?? true, key) {
-  const canonical = String(symbol || "N.C.").replace(/^([A-G][#b]?)M(7|9|13)(?=[#b/]|$)/, "$1maj$2");
-  const visible = !simplify ? canonical : canonical.replace(/^([A-G][#b]?)9sus4(?=\/|$)/, (_, root) => `${root}7sus4`).replace(/^([A-G][#b]?)(maj(?:9|13)|m(?:9|11)|9|11|13|m?add9)(?=\/|$)/, (_, root, quality) => {
+  const canonical = String(symbol || "N.C.").trim().replace(/^[a-g]/, letter => letter.toUpperCase())
+    .replace(/^([A-G][#b♯♭]?)(?:minor|min|mi|[-−–])(?=$|\d|add|maj|M|\()/i, "$1m")
+    .replace(/^([A-G][#b♯♭]?)M(7(?:[#♯]11)?|9|13|add9)(?=\/|$)/, (_, root, ext) => `${root}${ext === "add9" ? "add9" : `maj${ext}`}`);
+  const visible = !simplify ? canonical : canonical.replace(/^([A-G][#b♯♭]?)9sus4(?=\/|$)/, (_, root) => `${root}7sus4`).replace(/^([A-G][#b♯♭]?)(maj(?:9|13)|m(?:9|11)|9|11|13|m?add9)(?=\/|$)/, (_, root, quality) => {
     const simple = quality.startsWith("maj") ? "maj7" : quality.startsWith("madd") ? "m" : quality === "add9" ? "" : quality.startsWith("m") ? "m7" : "7";
     return root + simple;
   });
@@ -376,7 +395,7 @@ function displayChordSymbol(symbol, simplify = elements.simplifyChordsInput?.che
 }
 
 function chordSymbolParts(symbol) {
-  const text = String(symbol || "N.C.").trim().replaceAll("♭","b").replaceAll("♯","#");
+  const text = String(symbol || "N.C.").trim().replaceAll("♭","b").replaceAll("♯","#").replace(/^[a-g]/, letter => letter.toUpperCase()).replace(/\/([a-g])(?=[#b]?$)/, (_, letter) => `/${letter.toUpperCase()}`);
   const match = /^([A-G][#b]?)(.*?)(?:\/([A-G][#b]?))?$/.exec(text);
   if (!match) return { root: text, quality: "", bass: "" };
   const accidental = (note) => note.replace("#", "♯").replace("b", "♭");
@@ -595,7 +614,7 @@ function barRepeatText(bar) {
 }
 
 function irealChordParts(symbol) {
-  const clean = String(symbol || "N.C.").trim();
+  const clean = String(symbol || "N.C.").trim().replace(/^[a-g]/, letter => letter.toUpperCase()).replace(/\/([a-g])(?=[#b♯♭]?$)/, (_, letter) => `/${letter.toUpperCase()}`);
   if (clean.toUpperCase() === "N.C.") {
     return { root: "N.C.", quality: "", extension: "", bass: "" };
   }
@@ -612,11 +631,13 @@ function irealChordParts(symbol) {
   let rest = (rootMatch[2] || "").trim();
   let quality = "";
 
-  if (/^(maj|M)/.test(rest)) {
-    rest = rest.replace(/^(maj|M)/, "^");
-  } else if (/^(?:min|m(?!aj)|[-−])/i.test(rest)) {
+  if (/^maj/i.test(rest)) {
+    rest = rest.replace(/^maj/i, "^");
+  } else if (/^(?:[Mm][Ii][Nn](?:[Oo][Rr])?|[Mm][Ii]|m(?!aj)|[-−–])/.test(rest)) {
     quality = "-";
-    rest = rest.replace(/^(?:min|m(?!aj)|[-−])/i, "");
+    rest = rest.replace(/^(?:[Mm][Ii][Nn](?:[Oo][Rr])?|[Mm][Ii]|m(?!aj)|[-−–])/, "");
+  } else if (/^M(?:7(?:[#♯]11)?|9|13)$/.test(rest)) {
+    rest = rest.replace(/^M/, "^");
   } else if (/^(?:dim|°)/i.test(rest)) {
     quality = "o";
     rest = rest.replace(/^(?:dim|°)/i, "");
@@ -777,6 +798,27 @@ function chordChartHeader() {
   return header;
 }
 
+// A deliberately keyboard-focused bar can choose every timed chord inside it;
+// pointer focus keeps the familiar global transport arrow shortcuts.
+function handleMeasureChordKey(event, index) {
+  if (!["ArrowLeft","ArrowRight"].includes(event.key) || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+    || !event.currentTarget?.matches?.(":focus-visible")) return;
+  const events = chordEventsForBar(index);
+  if (events.length < 2) return;
+  const selected = state.selectedIndex === index ? Number(state.selectedChordEventIndex) || 0 : -1;
+  const next = selected < 0 ? (event.key === "ArrowRight" ? 0 : events.length-1)
+    : Math.max(0, Math.min(events.length-1, selected + (event.key === "ArrowRight" ? 1 : -1)));
+  event.preventDefault(); event.stopPropagation();
+  selectBar(index, true, next);
+}
+
+function enableMeasureChordKeyboard(measure, index) {
+  if (chordEventsForBar(index).length < 2) return;
+  measure.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight");
+  measure.title += " · Focus and use arrow keys to select each chord";
+  measure.addEventListener("keydown", event => handleMeasureChordKey(event, index));
+}
+
 function renderMeasureGridPreview(container) {
   const grid = document.createElement("div");
   grid.className = "measure-grid-chart";
@@ -797,6 +839,7 @@ function renderMeasureGridPreview(container) {
       cell.classList.toggle("active", index === state.activeIndex);
       cell.title = `Bar ${bar.number || index + 1} - ${formatSeconds(bar.start)}s`;
       cell.addEventListener("click", () => selectBar(index, true));
+      enableMeasureChordKeyboard(cell, index);
 
       const number = document.createElement("span");
       number.className = "measure-number";
@@ -839,6 +882,7 @@ function renderIrealPreview(container) {
       measure.classList.toggle("active", index === state.activeIndex);
       measure.title = `Bar ${bar.number || index + 1} - ${formatSeconds(bar.start)}s`;
       measure.addEventListener("click", () => selectBar(index, true));
+      enableMeasureChordKeyboard(measure, index);
 
       const leftBar = document.createElement("span");
       leftBar.className = "ireal-barline left";
@@ -919,6 +963,7 @@ function renderChartPreview() {
   elements.barsTable.classList.toggle("hidden", !showTable);
   elements.chartPreview.classList.toggle("hidden", showTable);
   if (['bass','drums','melody'].includes(renderer) && hasChart()) {
+    if (elements.chartPreview.clientWidth === 0) { destroyAlphaTabChart(); elements.chartPreview.replaceChildren?.(); return; }
     renderAlphaTabChartPreview();
     return;
   }
@@ -1276,79 +1321,56 @@ function createChordDebug(bar) {
 }
 
 function normalizePitchName(note) {
-  const clean = String(note || "").trim();
-  if (!clean) {
-    return "";
-  }
+  const clean = String(note || "").trim().replaceAll("♯", "#").replaceAll("♭", "b");
+  if (!clean) return "";
   const root = clean.length >= 2 && ["#", "b"].includes(clean[1]) ? clean.slice(0, 2) : clean.slice(0, 1);
   const normalized = root[0]?.toUpperCase() + (root[1] || "");
-  return ENHARMONIC_TO_PITCH[normalized.toUpperCase()] || normalized;
+  return ({ "E#": "F", "B#": "C", CB: "B", FB: "E" })[normalized.toUpperCase()]
+    || ENHARMONIC_TO_PITCH[normalized.toUpperCase()] || normalized;
 }
 
 function pitchIndex(note) {
-  const normalized = normalizePitchName(note);
-  return PITCH_NAMES.indexOf(normalized);
+  return PITCH_NAMES.indexOf(normalizePitchName(note));
 }
 
+// Chart/inspector pitch projections follow the exact export vocabulary;
+// unsupported labels remain text, rather than sounding a guessed triad.
 function chordToneSet(symbol) {
-  const text = String(symbol || "").trim().replaceAll("♯", "#").replaceAll("♭", "b");
-  const slash = /\/([A-G][#b]?)$/.exec(text);
-  const clean = slash ? text.slice(0, slash.index) : text;
-  if (!clean || clean.toUpperCase() === "N.C.") {
-    return new Set();
-  }
-  const root = normalizePitchName(clean);
-  const rootIndex = pitchIndex(root);
-  if (rootIndex < 0) {
-    return new Set();
-  }
-  const qualityText = clean.replace(/^[A-Ga-g][#b]?/, "").replace(/^M(7|9|13)(?=[#b(]|$)/, "maj$1")
-    .replace(/\(([#b+]\d+)\)$/, '$1').replace('+5', '#5').replace(/^([79])\(sus4\)$/i, "$1sus4")
-    .replace(/^m(?:\(maj([79])\)|M([79]))$/, (_match, long, short) => `mmaj${long || short}`)
-    .replace('°', 'dim').replace('Δ', 'maj').replace(/^-/, 'm').toLowerCase();
-  let intervals = [0, 4, 7];
-  if (qualityText.includes("m7b5")) {
-    intervals = [0, 3, 6, 10];
-  } else if (qualityText.startsWith("dim")) {
-    intervals = [0, 3, 6];
-  } else if (qualityText.startsWith("aug")) {
-    intervals = [0, 4, 8];
-  } else if (qualityText.startsWith("sus2")) {
-    intervals = [0, 2, 7];
-  } else if (qualityText.includes("sus4") || qualityText.startsWith("sus")) {
-    intervals = [0, 5, 7];
-  } else if (qualityText.startsWith("m") && !qualityText.startsWith("maj")) {
-    intervals = [0, 3, 7];
-  }
-  const extended = /^(maj(?:9|13)|m(?:9|11)|9|11|13|9sus4)$/.test(qualityText);
-  if (extended) {
-    if (qualityText === "11") intervals = [0, 7];
-    intervals.push(qualityText.startsWith("maj") ? 11 : 10, 2);
-    if (qualityText.endsWith("11")) intervals.push(5);
-    if (qualityText.endsWith("13")) intervals.push(9);
-  } else if (qualityText.includes("maj7")) {
-    intervals.push(11);
-  } else if (qualityText.includes("7")) {
-    intervals.push(10);
-  } else if (qualityText.includes("6")) {
-    intervals.push(9);
-  }
-  if (qualityText.endsWith("add9")) intervals.push(2);
-  if (qualityText === "7#9") intervals.push(3);
+  const text = String(symbol || "").replace(/\s+/g, "").replaceAll("♯", "#").replaceAll("♭", "b")
+    .replaceAll("Δ", "maj").replaceAll("−", "-").replaceAll("–", "-");
+  const parts = /^([A-Ga-g][#b]?)(.*?)(?:\/([A-Ga-g][#b]?))?$/.exec(text);
+  if (!parts) return new Set();
+  const rootIndex = pitchIndex(parts[1]);
+  if (rootIndex < 0) return new Set();
+  let quality = parts[2].replace(/\(([#b+]\d+)\)$/, '$1')
+    .replace(/^(?:minor|min|mi|-)(?=$|\d|add|maj|M|\()/i, 'm');
+  if (quality.startsWith("M") && !/^M(?:aj|a7)/i.test(quality)) {
+    const major = {M:'',M6:'6','M6/9':'6/9',M69:'6/9',M6add9:'6/9',Madd9:'add9',
+      M7:'maj7',M9:'maj9',M13:'maj13','M7#11':'maj7#11'};
+    if (!Object.hasOwn(major, quality)) return new Set();
+    quality = major[quality];
+  } else quality = ({mM7:'mmaj7',mM9:'mmaj9'})[quality] ?? quality.toLowerCase();
+  const aliases = {maj:'',major:'',sus:'sus4','69':'6/9',m69:'m6/9', '6add9':'6/9',m6add9:'m6/9',
+    dom7:'7',dominant7:'7',ma7:'maj7',o:'dim',o7:'dim7','°':'dim','°7':'dim7','ø':'m7b5','ø7':'m7b5',
+    '+':'aug','7+5':'7#5','7(sus4)':'7sus4','9(sus4)':'9sus4','m(maj7)':'mmaj7','m(maj9)':'mmaj9'};
+  if (Object.hasOwn(aliases, quality)) quality=aliases[quality];
   const formulas = {
-    '6/9':[0,4,7,9,2], '69':[0,4,7,9,2], '6add9':[0,4,7,9,2],
-    'm6/9':[0,3,7,9,2], 'm69':[0,3,7,9,2], 'm6add9':[0,3,7,9,2],
-    'dim7':[0,3,6,9], 'o7':[0,3,6,9], 'mmaj7':[0,3,7,11],
+    '':[0,4,7],m:[0,3,7],'7':[0,4,7,10],maj7:[0,4,7,11],m7:[0,3,7,10],
+    dim:[0,3,6],aug:[0,4,8],sus2:[0,2,7],sus4:[0,5,7],'6':[0,4,7,9],m6:[0,3,7,9],
+    m7b5:[0,3,6,10],add9:[0,4,7,2],madd9:[0,3,7,2],'9':[0,4,7,10,2],m9:[0,3,7,10,2],
+    maj9:[0,4,7,11,2],'11':[0,7,10,2,5],m11:[0,3,7,10,2,5],
+    '13':[0,4,7,10,2,9],maj13:[0,4,7,11,2,9],'7#9':[0,4,7,10,3],
+    '7sus4':[0,5,7,10],'9sus4':[0,5,7,10,2],'6/9':[0,4,7,9,2], 'm6/9':[0,3,7,9,2],
+    dim7:[0,3,6,9],mmaj7:[0,3,7,11],
     '7b5':[0,4,6,10], '7#5':[0,4,8,10], '7b9':[0,4,7,10,1],
     '7#11':[0,4,7,10,6], '7b13':[0,4,7,10,8], 'maj7#11':[0,4,7,11,6],
     '9#11':[0,4,7,10,2,6], '13#11':[0,4,7,10,6,9],
     '13b9':[0,4,7,10,1,9], 'mmaj9':[0,3,7,11,2],
     '7b9#11':[0,4,7,10,1,6], '7#9#11':[0,4,7,10,3,6]
   };
-  if (formulas[qualityText]) intervals = formulas[qualityText];
-  const tones = new Set(intervals.map((interval) => PITCH_NAMES[(rootIndex + interval) % 12]));
-  const bass = slash?.[1];
-  if (bass && pitchIndex(bass) >= 0) tones.add(PITCH_NAMES[pitchIndex(bass)]);
+  if (!Object.hasOwn(formulas, quality)) return new Set();
+  const tones = new Set(formulas[quality].map(interval => PITCH_NAMES[(rootIndex + interval) % 12]));
+  if (parts[3] && pitchIndex(parts[3]) >= 0) tones.add(PITCH_NAMES[pitchIndex(parts[3])]);
   return tones;
 }
 

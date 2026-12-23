@@ -84,6 +84,7 @@ async function chooseAudio({ newProject = false } = {}) {
 
 async function startFromYoutubeLink(event) {
   event?.preventDefault();
+  if (elements.youtubeStartBtn.disabled) return;
   const url = elements.youtubeUrlInput.value.trim();
   if (!url) {
     setStatus("Paste a YouTube link first");
@@ -94,32 +95,33 @@ async function startFromYoutubeLink(event) {
   const current = captureProjectOpenScope();
   const finishLoading = beginLoading("Preparing YouTube download...");
   let applying = false;
-  elements.youtubeStartBtn.disabled = true;
-  elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
-  setStatus("Downloading YouTube audio...");
-  clearLog();
 
   try {
+    elements.youtubeStartBtn.disabled = true;
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
+    setStatus("Downloading YouTube audio...");
+    clearLog();
     const audio = await window.chordPilot.downloadYoutubeAudio(url);
     if (!current()) return;
     if (!audio) {
-      elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
+      if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
       setStatus("YouTube setup cancelled");
       return;
     }
     applying = true;
     startProjectWithAudio(audio, "YouTube audio loaded");
     elements.youtubeUrlInput.value = "";
-    elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   } catch (error) {
     if (!applying && !current()) return;
-    elements.youtubeSourceHint.textContent = "Download failed.";
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Download failed.";
     const message = String(error.message || "YouTube download failed.").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
     setStatus(message);
     showErrorDialog("YouTube Download Error", message);
   } finally {
     elements.youtubeStartBtn.disabled = false;
     finishLoading();
+    if (!applying && !current() && elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   }
 }
 
@@ -139,6 +141,9 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   // Relink swaps file identity, not musician-authored song details.
   for (const field of ["title", "artist", "album", "genre", "date", "track", "comment", "metadataSource"]) {
     if (typeof state.audio?.[field] === "string") linkedAudio[field] = state.audio[field];
+  }
+  if (state.audio?.metadataSource === "MusicBrainz" && /^https:\/\/coverartarchive\.org\/release\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/front-250$/i.test(state.audio.coverUrl || "")) {
+    linkedAudio.coverUrl = state.audio.coverUrl;
   }
   // In the browser a new upload has a new server-owned ID. A saved session
   // can carry live stems even when its original source file is missing.
@@ -722,6 +727,10 @@ async function reanalyzeSection(section) {
 // Snapshot valid corrections before changing the bounds so a split/merge cannot
 // duplicate detector evidence or silently discard a reviewed performance.
 function captureMeasureEvidence(bar, end, retainFrom = -Infinity) {
+  if (!bar || !Number.isFinite(Number(bar.start)) || !Number.isFinite(end) || end <= Number(bar.start)) {
+    if (typeof setStatus === "function") setStatus("Select a measure with valid timing before editing.");
+    return null;
+  }
   const chart = state.chart, tracks = {};
   for (const kind of ["bass", "drums", "melody"]) {
     const entry = bar.transcription_review?.[kind];
@@ -865,6 +874,10 @@ function preserveSplitRepeatBoundaries(left, right) {
 function addBar() {
   syncMetaToState();
   const selected = getSelectedBar();
+  if (!selected && state.chart.bars.length) {
+    if (typeof setStatus === "function") setStatus("Select a measure before adding a bar.");
+    return;
+  }
   const bar = selected ? cloneBar(selected) : {
     number: state.chart.bars.length + 1,
     section: "Unlabelled",
@@ -875,7 +888,7 @@ function addBar() {
     lyrics: "",
     notes: ""
   };
-  const end = selected ? barEndTime(state.selectedIndex) || (selected.start + secondsPerBar()) : 0;
+  const end = selected ? barEndTime(state.selectedIndex) : 0;
   const evidence = selected ? captureMeasureEvidence(selected, end) : null;
   if (selected && !evidence) return;
   const middle = selected ? (Number(selected.start) + end) / 2 : 0;
@@ -906,7 +919,7 @@ function duplicateBar() {
     return;
   }
   const next = cloneBar(selected);
-  const end = barEndTime(state.selectedIndex) || (selected.start + secondsPerBar());
+  const end = barEndTime(state.selectedIndex);
   const evidence = captureMeasureEvidence(selected, end);
   if (!evidence) return;
   const middle = (Number(selected.start) + end) / 2;
@@ -995,7 +1008,11 @@ function splitSelectedChordEvent() {
   const events = barChordEvents(bar, barEndTime(state.selectedIndex));
   const index = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, events.length - 1));
   const event = events[index];
-  bar.chord_events = splitChordEvent(events, index, (event.start + event.end) / 2);
+  if (!event || Number(event.end) - Number(event.start) < .1) return;
+  const next = splitChordEvent(events, index, (event.start + event.end) / 2);
+  if (next.length === events.length) return;
+  if (typeof captureDetectedChords === "function") captureDetectedChords(bar, barEndTime(state.selectedIndex), Number(state.chart.key_offset) || 0);
+  bar.chord_events = next;
   state.selectedChordEventIndex = index;
   syncBarChordSummary(bar);
   renderBars();
@@ -1005,9 +1022,12 @@ function mergeSelectedChordEvents() {
   const bar = getSelectedBar();
   if (!bar) return;
   const events = barChordEvents(bar, barEndTime(state.selectedIndex));
-  const index = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, events.length - 2));
-  if (events.length < 2) return;
-  bar.chord_events = mergeChordEvents(events, index);
+  const index = Math.max(0, Number(state.selectedChordEventIndex) || 0);
+  if (!Number.isInteger(index) || index >= events.length - 1) return;
+  const next = mergeChordEvents(events, index);
+  if (next.length === events.length) return;
+  if (typeof captureDetectedChords === "function") captureDetectedChords(bar, barEndTime(state.selectedIndex), Number(state.chart.key_offset) || 0);
+  bar.chord_events = next;
   state.selectedChordEventIndex = index;
   syncBarChordSummary(bar);
   renderBars();

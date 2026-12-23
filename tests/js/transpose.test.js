@@ -120,3 +120,32 @@ test("event transposition changes symbols but keeps times and raw pitch evidence
   t.transposeChartBySemitones(2);
   assert.deepEqual(plain(event), { start: 1, end: 2, chord: "D/A", alternatives: [{ chord: "Bm", score: .6 }], evidence: { detected_notes: [{ note: "C" }] }, debug: { chosen_chord: "D/A" } });
 });
+
+test("Unicode accidentals transpose as pitch classes rather than literal suffixes", () => {
+  const t=load();
+  assert.equal(t.transposePitchIndex("D♭"),1);
+  assert.equal(t.keyOffsetBetween("D♭ major","E♭ major"),2);
+  assert.equal(t.transposeKeyName("F♯m",2),"Abm");
+  assert.equal(t.transposeChordText("D♭maj7/F♯",2),"Ebmaj7/Ab");
+  assert.equal(t.transposeChordText("B♭Δ7 F♯m7",1),"BΔ7 Gm7");
+  assert.equal(t.detectedKeySuffix({detected_key:"D♭m"}),"m");
+  assert.equal(t.transposeChordText("C7(♭9)",2),"D7(♭9)");
+});
+
+test('non-integer and malformed saved offsets never emit undefined pitches', () => {
+  const t=load();
+  assert.equal(t.transposePitchName('C',0.5),'C');
+  assert.equal(t.transposePitchName('E',Infinity),'E');
+  assert.equal(t.wrapTransposeOffset(1.5),0);
+  assert.equal(t.keyOffsetBetween('Eb Major','F MAJOR'),2);
+  assert.equal(t.wrapTransposeOffset(Infinity),0);
+  assert.equal(t.wrapTransposeOffset(120000000001),1);
+  assert.equal(t.wrapTransposeOffset(-12),0);
+});
+
+test('legacy jazz minor dash and Unicode en-dash symbols transpose as chords',()=>{
+ const t=load();
+ assert.equal(t.transposeChordText('C-7/G',2),'D-7/A');
+ assert.equal(t.transposeChordText('C–7/G♭',2),'D–7/Ab');
+ assert.equal(t.transposeChordText('C-M7/Eb',2),'D-M7/F');
+});

@@ -43,7 +43,8 @@ function bassFingerings(notes, strings) {
 function repairOverlappingBassPositions(notes,strings) {
   const overlaps=(a,b)=>a.start<b.end-1e-6&&b.start<a.end-1e-6;
   if(!notes.some((note,i)=>note.position && notes.slice(0,i).some(other=>
-    other.position?.string===note.position.string&&overlaps(note,other))))return;
+    other.position && overlaps(note,other) && (other.position.string===note.position.string ||
+      (other.position.fret && note.position.fret && Math.abs(other.position.fret-note.position.fret)>4)))))return;
   const choices=notes.map(note=>bassPositions(note.midi,strings));
   const allowed=(position,index,placed)=>!placed.some((prior,j)=>prior?.string===position.string&&overlaps(notes[index],notes[j]));
   const cost=(p,index,placed)=>{
@@ -67,11 +68,21 @@ function repairOverlappingBassPositions(notes,strings) {
   // A safe greedy assignment also bounds the search on pathological detector
   // overlaps. Try alternate strings in small connected phrases to keep more
   // notes and prefer a comfortable fretted span over the original suggestion.
+  const hasCollision=notes.some((note,i)=>note.position && notes.slice(0,i).some(other=>
+    other.position && overlaps(note,other) && other.position.string===note.position.string));
   let best=[],bestCost=0;
   choices.forEach((_,i)=>{
     const choice=options(i,best)[0];best.push(choice?.p || null);bestCost+=choice?.cost || 0;
   });
   let bestCount=best.filter(Boolean).length,visits=0;
+  if(!hasCollision){
+    const incoming=notes.map(note=>note.position || null);
+    const incomingCount=incoming.filter(Boolean).length;
+    const incomingCost=incoming.reduce((sum,p,i)=>sum+(p?cost(p,i,incoming.slice(0,i)):0),0);
+    if(incomingCount>bestCount||(incomingCount===bestCount&&incomingCost<bestCost)){
+      best=incoming;bestCount=incomingCount;bestCost=incomingCost;
+    }
+  }
   const placed=[];
   function search(index,count,total) {
     const ceiling=count+notes.length-index;

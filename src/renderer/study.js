@@ -1,5 +1,6 @@
 function studyElement(id) { return document.getElementById(id); }
 function studyDuration() {
+  if (state.unlinkedSourceTime != null) return Number(state.chart?.duration || state.audio?.duration || 0);
   const duration = Number(elements.audioPlayer.duration) * (Number(state.audioPreview?.tempoRate) || 1);
   return Number.isFinite(duration) && duration > 0 ? duration : Number(state.chart?.duration || state.audio?.duration || 0);
 }
@@ -53,7 +54,7 @@ function newStudy() {
   return true;
 }
 function studyCurrentMoment() {
-  const duration = studyDuration(); const time = Number(elements.audioPlayer.currentTime) * (Number(state.audioPreview?.tempoRate) || 1);
+  const duration = studyDuration(); const time = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime) * (Number(state.audioPreview?.tempoRate) || 1);
   if (!state.audio || !Number.isFinite(duration) || duration < .05 || !Number.isFinite(time)) {
     setStatus("Load audio and wait for its duration before studying this moment."); return;
   }
@@ -94,7 +95,8 @@ function startStudyWaveDrag(event, body, viewport, duration) {
   const kind = validRange && ["start", "end"].includes(boundary) ? boundary : validRange && event.target.closest?.(".study-range-overlay") ? "move" : "pan";
   studyWaveDrag = { owner: state.study, identity: studyAudioIdentity(), body, viewport, duration, width: rect.width,
     pointerId: event.pointerId, clientX: event.clientX, scrollLeft: viewport.scrollLeft,
-    start: draft.start, end: draft.end, kind, moved: false };
+    start: draft.start, end: draft.end, dirty: state.study.dirty, wavePanned: state.study.wavePanned,
+    selectionAnchor: state.study.selectionAnchor, kind, moved: false };
   event.preventDefault(); body.setPointerCapture(event.pointerId);
   body.classList.add(kind === "pan" ? "study-panning" : "study-range-dragging");
   return true;
@@ -103,7 +105,7 @@ function moveStudyWaveDrag(event) {
   const drag = studyWaveDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
   if (state.study !== drag.owner || studyAudioIdentity() !== drag.identity || state.currentView !== "song" || state.editorPanel !== "study") {
-    finishStudyWaveDrag(event); return;
+    finishStudyWaveDrag(event, true); return;
   }
   const delta = event.clientX - drag.clientX;
   if (!drag.moved && Math.abs(delta) < 3) return;
@@ -126,13 +128,25 @@ function moveStudyWaveDrag(event) {
   state.study.selectionAnchor = null;
   setStudyRange(round(start), round(end));
 }
-function finishStudyWaveDrag(event) {
+function finishStudyWaveDrag(event, superseded = false) {
   const drag = studyWaveDrag;
-  if (!drag || event.pointerId !== drag.pointerId) return;
-  studyWaveSuppressClick = drag.moved;
+  if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+  const cancelled = superseded || ["pointercancel","lostpointercapture"].includes(event.type)
+    || state.currentView !== "song" || state.editorPanel !== "study";
+  studyWaveSuppressClick = !cancelled && drag.moved;
   studyWaveDrag = null;
+  if (cancelled && drag.kind !== "pan" && drag.moved
+    && state.study === drag.owner && studyAudioIdentity() === drag.identity) {
+    state.study.draft.start = drag.start; state.study.draft.end = drag.end;
+    state.study.dirty = drag.dirty; state.study.wavePanned = drag.wavePanned;
+    state.study.selectionAnchor = drag.selectionAnchor;
+    renderStudy();
+  }
   drag.body.classList.remove("study-panning", "study-range-dragging");
   if (!drag.body.hasPointerCapture || drag.body.hasPointerCapture(drag.pointerId)) drag.body.releasePointerCapture(drag.pointerId);
+}
+function cancelActiveStudyWaveDrag() {
+  if (studyWaveDrag) finishStudyWaveDrag({ type: "pointercancel", pointerId: studyWaveDrag.pointerId }, true);
 }
 function handleStudyRangeClick(event, body, duration, openWhenComplete = false) {
   if (!openWhenComplete && studyWaveSuppressClick) {

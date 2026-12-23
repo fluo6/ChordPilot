@@ -1031,3 +1031,35 @@ test("native opening a portable web session requires local source relinking and 
  assert.equal(opened.chart.stems.extra_stems[0].exists,false);assert.equal(opened.chart.stems.extra_stems[0].url,'');
  assert.equal(opened.ui.currentTime,12);assert.deepEqual(fs.readFileSync(file),raw);
 });
+
+test('desktop reopen replaces stale local cover URL and retains chosen approved remote artwork',async t=>{
+ const {root,services}=makeServices(t);
+ const audio=path.join(root,'song.wav'), coverPath=path.join(root,'cover.jpg'), session=path.join(root,'song.json');
+ fs.writeFileSync(audio,'recording');
+ const coverUrl='https://coverartarchive.org/release/12345678-1234-1234-1234-123456789abc/front-250';
+ const write=async values=>{fs.writeFileSync(session,JSON.stringify({audio:{path:audio,coverPath,...values},chart:{bars:[]}}));return (await services.readSessionFile(session)).session.audio;};
+ assert.equal((await write({coverUrl:'file:///old/cover.jpg'})).coverUrl,'');
+ fs.writeFileSync(coverPath,'jpg');
+ assert.equal((await write({coverUrl,metadataSource:'MusicBrainz'})).coverUrl,coverUrl);
+ assert.equal((await write({coverUrl:'https://untrusted.test/track.jpg'})).coverUrl,'test://cover.jpg');
+});
+
+test('cover cache rejects placeholders and refreshes an empty generated image',async t=>{
+ let coverCalls=0,valid=true;
+ const {root,services}=makeServices(t,{spawnImpl(_command,args){
+  if(args.includes('-frames:v')){coverCalls++;return fakeChild({onSpawn(){fs.writeFileSync(args.at(-1),valid?'image':'');}});}
+  return fakeChild();
+ }});
+ const audio=path.join(root,'song.wav');fs.writeFileSync(audio,'recording');
+ const first=await services.buildAudioPayload(audio);
+ assert.ok(first.coverPath);assert.equal(coverCalls,1);
+ fs.writeFileSync(first.coverPath,'');
+ const refreshed=await services.buildAudioPayload(audio);
+ assert.equal(refreshed.coverPath,first.coverPath);assert.equal(coverCalls,2);assert.equal(fs.readFileSync(first.coverPath,'utf8'),'image');
+ fs.unlinkSync(first.coverPath);valid=false;
+ const noImage=await services.buildAudioPayload(audio);
+ assert.equal(noImage.coverUrl,'');assert.equal(fs.existsSync(first.coverPath),false);
+ fs.mkdirSync(first.coverPath);
+ const blocked=await services.buildAudioPayload(audio);
+ assert.equal(blocked.coverUrl,'');assert.ok(fs.statSync(first.coverPath).isDirectory());
+});

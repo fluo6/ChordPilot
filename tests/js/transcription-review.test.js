@@ -240,3 +240,12 @@ test('removing a neighboring bass sustain invalidates the previously verified ou
  a.setTranscriptionCorrection(c,c.bars[1],4,'bass',[]);
  assert.equal(a.transcriptionReviewStatus(c,c.bars[0],2,'bass'),'Needs review');
 });
+
+test('chord reset restores all detector summary fields and clears stale fields',()=>{
+ const a=api(),chart=fixture(),bar=chart.bars[0];
+ bar.chord_events[0].debug={original:true};bar.chord_events[0].alternatives=[{chord:'Am'}];
+ a.captureDetectedChords(bar,2);
+ bar.chord_events=[{start:0,end:2,chord:'F'}];bar.debug={stale:true};bar.bass_reference={note:'F'};
+ a.resetTranscriptionCorrection(chart,bar,2,'chords');
+ assert.deepEqual(plain(bar.debug),{original:true});assert.deepEqual(plain(bar.alternatives),[{chord:'Am'}]);assert.equal(bar.bass_reference,undefined);
+});

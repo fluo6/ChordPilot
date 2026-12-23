@@ -8,6 +8,7 @@ const { StringDecoder } = require("node:string_decoder");
 
 const { usableLeadFile, completePcmWav } = require("./vocal-source");
 const { savedSourceHash, audioContentHash } = require("./source-identity");
+const { approvedOnlineCover } = require("./cover-art");
 const { sessionSchemaError } = require("./session-schema");
 
 function pathToFileUrl(filePath) {
@@ -387,39 +388,38 @@ function createChordPilotServices({
     }
 
     const coverPath = path.join(coverDir, `${metadataCacheKey(filePath)}.jpg`);
-    if (fs.existsSync(coverPath)) {
-      return Promise.resolve(coverPath);
-    }
-
+    if (readableAudioFile(coverPath)) return Promise.resolve(coverPath);
+    // Never pass a directory placeholder through as an image or remove it.
+    try { if (fs.existsSync(coverPath) && !fs.statSync(coverPath).isFile()) return Promise.resolve(null); }
+    catch (_) { return Promise.resolve(null); }
+    const temporary = path.join(coverDir, `cover-${crypto.randomUUID()}.jpg`);
     return new Promise((resolve) => {
-      const child = spawn(
-        ffmpegPath,
-        [
-          "-y",
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-i",
-          filePath,
-          "-an",
-          "-map",
-          "0:v:0",
-          "-frames:v",
-          "1",
-          coverPath,
-        ],
-        { windowsHide: true },
-      );
-
-      child.on("error", () => resolve(null));
-      child.on("close", (code) => {
-        if (code !== 0 || !fs.existsSync(coverPath)) {
-          fs.rmSync(coverPath, { force: true });
-          resolve(null);
-          return;
+      let settled = false;
+      const finish = (code) => {
+        if (settled) return;
+        settled = true;
+        let result = null;
+        try {
+          if (code === 0 && readableAudioFile(temporary)) {
+            if (!readableAudioFile(coverPath)) { try { fs.renameSync(temporary, coverPath); } catch (_) {} }
+            if (readableAudioFile(coverPath)) result = coverPath;
+          }
+        } catch (_) { /* Artwork is optional; the audio remains usable. */ }
+        finally {
+          try { fs.rmSync(temporary, { force: true }); } catch (_) {}
+          resolve(result);
         }
-        resolve(coverPath);
-      });
+      };
+      try {
+        const child = spawn(
+          ffmpegPath,
+          ["-y", "-hide_banner", "-loglevel", "error", "-i", filePath,
+            "-an", "-map", "0:v:0", "-frames:v", "1", temporary],
+          { windowsHide: true },
+        );
+        child.on("error", () => finish(-1));
+        child.on("close", finish);
+      } catch (_) { finish(-1); }
     });
   }
 
@@ -1068,8 +1068,8 @@ function createChordPilotServices({
 
   async function exportSavedClick({ sessionPath, outputPath, grouping } = {}) {
     if (!["saved", "dotted-quarter"].includes(grouping)) throw new Error("Select a click grouping.");
-    if (typeof sessionPath !== "string" || !fs.existsSync(sessionPath)) throw new Error("Select an existing saved session.");
-    if (typeof outputPath !== "string" || path.extname(outputPath).toLowerCase() !== ".wav") throw new Error("Choose a new WAV file.");
+    if (!readableAudioFile(sessionPath)) throw new Error("Select an existing saved session.");
+    if (typeof outputPath !== "string" || path.extname(outputPath).toLowerCase() !== ".wav" || fs.existsSync(outputPath)) throw new Error("Choose a new WAV file.");
     return runBackend(["export-saved-click", sessionPath, outputPath, "--grouping", grouping]);
   }
 
@@ -1115,16 +1115,14 @@ function createChordPilotServices({
         ...session.audio,
         name: session.audio.name || path.basename(session.audio.path),
         url: exists ? makeUrl(session.audio.path) : "",
-        coverUrl:
-          readableAudioFile(session.audio.coverPath)
-            ? makeUrl(session.audio.coverPath)
-            : session.audio.coverUrl || "",
+        coverUrl: approvedOnlineCover(session.audio) || (readableAudioFile(session.audio.coverPath)
+          ? makeUrl(session.audio.coverPath) : ""),
         exists, sourceMismatch,
       };
     } else if (session?.audio) {
       // Portable web sessions may carry opaque media IDs/URLs, but native
       // playback requires a verified local path. Retain metadata for relink.
-      session.audio = {...session.audio, url: "", exists: false, sourceMismatch: false};
+      session.audio = {...session.audio, url: "", coverUrl: approvedOnlineCover(session.audio), exists: false, sourceMismatch: false};
     }
     if (session?.chart) {
       session.chart = await enrichChartPayload(session.chart);

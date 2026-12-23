@@ -8,10 +8,15 @@ function isSpaceTypingTarget(target) {
   if (tag === "textarea" || target?.isContentEditable) {
     return true;
   }
+  // Preserve transport Space after a pointer click, but allow deliberate
+  // keyboard focus to activate a native control through its standard keys.
+  const keyboardFocus = target?.matches?.(":focus-visible");
+  if (["button", "select", "summary"].includes(tag) && keyboardFocus) return true;
   if (tag !== "input") {
     return false;
   }
   const type = String(target.type || "text").toLowerCase();
+  if (keyboardFocus && ["button", "submit", "reset", "file"].includes(type)) return true;
   return ["text", "search", "email", "url", "tel", "password", "checkbox", "radio"].includes(type);
 }
 
@@ -60,6 +65,7 @@ function canEditChartFromKeyboard() {
 
 function handleKeyboardShortcut(event) {
   // Modified keys belong to the OS/browser (Ctrl+A/S/D, etc.), not chart edits.
+  if (event.target?.closest?.("dialog[open]") || (typeof document !== "undefined" && document.querySelector?.("dialog[open]"))) return;
   if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || (typeof state !== "undefined" && state.loadingCount > 0)) return;
   if (typeof state !== "undefined" && event.key.toLowerCase() === "escape" && state.study?.selectionAnchor !== null && state.study?.selectionAnchor !== undefined && !isTypingTarget(event.target)) {
     state.study.selectionAnchor = null; state.study.selectMode = false;
