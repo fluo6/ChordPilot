@@ -643,7 +643,7 @@ function createChordPilotServices({
       throw new Error("ffmpeg is unavailable, so audio preview cannot be rendered.");
     }
 
-    const sourceRevision = expectedSourceHash == null ? audioRevision(sourcePath) : await verifyExpectedSource(sourcePath, expectedSourceHash);
+    const verify = await guardEncoding(sourcePath, expectedSourceHash);
     const cleanSemitones = clampNumber(semitones, 0, -12, 12);
     const cleanTempoRate = clampNumber(tempoRate, 1, 0.5, 2);
     const outputPath = path.join(
@@ -670,8 +670,7 @@ function createChordPilotServices({
       });
       if (!readableAudioFile(outputPath)) throw new Error("Encoder did not produce an audio file.");
       if (!await completePcmWav(outputPath)) throw new Error("Encoder produced an incomplete or invalid WAV preview.");
-      if (expectedSourceHash == null) assertAudioEncodingRevision(sourcePath, sourceRevision);
-      else if (await verifyExpectedSource(sourcePath, expectedSourceHash) !== sourceRevision) throw sourceUnverified();
+      await verify();
       previews.add(outputPath);
       return { path: outputPath, url: makeUrl(outputPath), semitones: cleanSemitones, tempoRate: cleanTempoRate };
     } catch (error) {
@@ -709,7 +708,7 @@ function createChordPilotServices({
     if (!["wav", "mp3", "flac", "m4a"].includes(extension)) {
       throw new Error("Unsupported audio export format.");
     }
-    const revision = expectedSourceHash == null ? audioRevision(inputPath) : await verifyExpectedSource(inputPath, expectedSourceHash);
+    const verify = await guardEncoding(inputPath, expectedSourceHash);
     // Encode in a private sibling directory, then replace the destination
     // atomically. Neither encoder failure nor cleanup can erase an older export.
     const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(destinationPath)), ".chordpilot-export-"));
@@ -736,8 +735,7 @@ function createChordPilotServices({
       if (sameFilePath(inputPath, destinationPath)) {
         throw new Error("Choose a different destination file instead of overwriting the source audio.");
       }
-      if (expectedSourceHash == null) assertAudioEncodingRevision(inputPath, revision);
-      else if (await verifyExpectedSource(inputPath, expectedSourceHash) !== revision) throw sourceUnverified();
+      await verify();
       assertExportDestination(destinationPath, [inputPath, ...(Array.isArray(protectedPaths) ? protectedPaths : [])]);
       fs.renameSync(stagedPath, destinationPath);
       return { path: destinationPath, format: extension };
@@ -897,7 +895,7 @@ function createChordPilotServices({
   async function analyze({ audioPath, mode = "fast", options = {}, expectedSourceHash } = {}) {
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
     const current = beginStudySourceUpdate(audioPath);
-    const revision = expectedSourceHash == null ? audioRevision(audioPath) : await verifyExpectedSource(audioPath, expectedSourceHash);
+    const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
     const chart = await enrichChartPayload(
       await runBackend([
         "analyze",
@@ -908,8 +906,7 @@ function createChordPilotServices({
         JSON.stringify(options),
       ]),
     );
-    if (expectedSourceHash == null) assertOriginalRevision(audioPath, revision);
-    else if (await verifyExpectedSource(audioPath, expectedSourceHash) !== revision) throw sourceUnverified();
+    await verify();
     if (current()) rememberStudySources(audioPath, chart);
     return chart;
   }
@@ -921,10 +918,9 @@ function createChordPilotServices({
     const input=JSON.stringify({duration:grid.duration,bars:grid.bars.map(bar=>({start:bar.start})),
       ...(typeof grid.bar_alignment==='string'?{bar_alignment:grid.bar_alignment.slice(0,160)}:{})});
     if(Buffer.byteLength(input)>2*1024*1024)throw Error('Structure grid is too large.');
-    const revision = expectedSourceHash == null ? audioRevision(audioPath) : await verifyExpectedSource(audioPath, expectedSourceHash);
+    const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
     const result = await runBackend(['analyze-structure',audioPath,'--grid','-'],input);
-    if (expectedSourceHash == null) assertOriginalRevision(audioPath, revision);
-    else if (await verifyExpectedSource(audioPath, expectedSourceHash) !== revision) throw sourceUnverified();
+    await verify();
     return result;
   }
 
@@ -1001,42 +997,49 @@ function createChordPilotServices({
     return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   }
 
-  function assertAudioEncodingRevision(file, revision) {
-    let unchanged = false;
-    try { unchanged = audioRevision(file) === revision; } catch (_) {}
-    if (!unchanged) throw Error("The audio track changed during encoding. Choose the current source and try again.");
-  }
-
-  function selectedTakeGuard(sources) {
-    const revisions = Object.entries(sources).map(([name, file]) => [name, file, audioRevision(file)]);
-    return () => {
-      for (const [name, file, revision] of revisions) {
-        let unchanged = false;
-        try { unchanged = audioRevision(file) === revision; } catch (_) {}
-        if (!unchanged) throw Error(`The selected ${name} take changed during analysis. Prepare stems again or relink the original recording.`);
-      }
-    };
-  }
-
-  function assertOriginalRevision(file, revision) {
-    let unchanged = false;
-    try { unchanged = audioRevision(file) === revision; } catch (_) {}
-    if (!unchanged) throw sourceUnverified();
-  }
-
   function sourceUnverified() {
     return Object.assign(new Error("The original recording changed or is unavailable. Relink the original recording."), { code: "SOURCE_UNVERIFIED" });
   }
 
-  async function verifyExpectedSource(audioPath, expectedSourceHash) {
-    if (expectedSourceHash == null) return;
-    if (typeof expectedSourceHash !== "string" || !/^[a-f0-9]{64}$/i.test(expectedSourceHash)) throw new Error("Recording fingerprint is invalid.");
-    try {
-      const before = audioRevision(audioPath);
-      const actual = await audioContentHash(audioPath);
-      if (actual !== expectedSourceHash.toLowerCase() || audioRevision(audioPath) !== before) throw sourceUnverified();
-      return before;
-    } catch (_) { throw sourceUnverified(); }
+  function takeChanged(name) {
+    return Error('The selected ' + name + ' take changed during analysis. Prepare stems again or relink the original recording.');
+  }
+
+  // Capture every input before the first asynchronous read. A same-size rewrite
+  // can preserve all Windows timestamps. Stream the bytes at both boundaries,
+  // then recheck every revision after the slowest stream has finished.
+  async function guardAudioInputs({original, expectedSourceHash, takes = {}, encoding}) {
+    if (expectedSourceHash != null && (typeof expectedSourceHash !== "string" || !/^[a-f0-9]{64}$/i.test(expectedSourceHash))) {
+      throw new Error("Recording fingerprint is invalid.");
+    }
+    const inputs = [];
+    if (original || expectedSourceHash != null) {
+      inputs.push({file:original, hash:expectedSourceHash?.toLowerCase(), error:sourceUnverified});
+    } else if (encoding) {
+      inputs.push({file:encoding, error:() => Error("The audio track changed during encoding. Choose the current source and try again.")});
+    }
+    for (const [name, file] of Object.entries(takes)) {
+      inputs.push({file, error:() => takeChanged(name)});
+    }
+    for (const input of inputs) {
+      try { input.revision = audioRevision(input.file); } catch { throw input.error(); }
+    }
+    async function verify() {
+      const hashes = await Promise.all(inputs.map(({file}) => audioContentHash(file).catch(() => null)));
+      for (const [index, input] of inputs.entries()) {
+        const hash = hashes[index];
+        let revision;
+        try { revision = audioRevision(input.file); } catch { throw input.error(); }
+        if (!hash || (input.hash && hash !== input.hash) || revision !== input.revision) throw input.error();
+        input.hash = hash;
+      }
+    }
+    await verify();
+    return verify;
+  }
+
+  function guardEncoding(file, expectedSourceHash) {
+    return guardAudioInputs(expectedSourceHash == null ? {encoding:file} : {original:file, expectedSourceHash});
   }
 
   async function analyzeRange({ audioPath, sourcePaths, start, end, options = {}, expectedSourceHash } = {}) {
@@ -1046,21 +1049,17 @@ function createChordPilotServices({
     for (const [name, filePath] of Object.entries(sourcePaths)) {
       if (!readableAudioFile(filePath)) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
     }
-    const sourceRevision = expectedSourceHash == null ? audioRevision(audioPath) : await verifyExpectedSource(audioPath, expectedSourceHash);
-    const unchangedTakes = selectedTakeGuard(Object.fromEntries(Object.entries(sourcePaths).filter(([name]) => name !== "full_mix")));
+    const {full_mix, ...takes} = sourcePaths;
+    const verify = await guardAudioInputs({original:audioPath, expectedSourceHash, takes});
     const result = await runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
-    if (expectedSourceHash == null) assertOriginalRevision(audioPath, sourceRevision);
-    else if (await verifyExpectedSource(audioPath, expectedSourceHash) !== sourceRevision) {
-      throw sourceUnverified();
-    }
-    unchangedTakes();
+    await verify();
     return result;
   }
 
   async function prepareStems({audioPath, options = {}, expectedSourceHash} = {}) {
     if (!readableAudioFile(audioPath)) throw new Error('Original audio is unavailable.');
     const current = beginStudySourceUpdate(audioPath);
-    const revision = expectedSourceHash == null ? audioRevision(audioPath) : await verifyExpectedSource(audioPath, expectedSourceHash);
+    const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
     const cliArgs = ['prepare-stems', audioPath];
     if (options && typeof options === 'object') {
       if (options.demucs_model) cliArgs.push('--model', String(options.demucs_model));
@@ -1071,8 +1070,7 @@ function createChordPilotServices({
     }
     const stems = (await enrichChartPayload({stems:await runBackend(cliArgs)})).stems;
     if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
-    if (expectedSourceHash == null) assertOriginalRevision(audioPath, revision);
-    else if (await verifyExpectedSource(audioPath, expectedSourceHash) !== revision) throw sourceUnverified();
+    await verify();
     if (current()) rememberStudySources(audioPath,{stems});
     return stems;
   }
@@ -1080,11 +1078,11 @@ function createChordPilotServices({
   async function analyzeDrums({audioPath,sourcePaths,force=false,expectedStemPaths,expectedSourceHash} = {}) {
     const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums'],expectedStemPaths);
     if (!readableAudioFile(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
-    const revision = expectedSourceHash == null ? undefined : await verifyExpectedSource(audioPath, expectedSourceHash);
-    const unchangedTake = selectedTakeGuard({drums:sources.drums});
+    const verify = await guardAudioInputs({
+      original:expectedSourceHash == null ? undefined : audioPath, expectedSourceHash, takes:{drums:sources.drums}
+    });
     const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
-    if (revision !== undefined && await verifyExpectedSource(audioPath, expectedSourceHash) !== revision) throw sourceUnverified();
-    unchangedTake();
+    await verify();
     if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
     return result;
   }
@@ -1094,7 +1092,17 @@ function createChordPilotServices({
     const registered=sourcePaths || (requestLead
       ? (typeof audioPath==='string' && studySourcePaths.get(path.resolve(audioPath))) || {}
       : resolveStudySourcePaths(audioPath,['vocals'],expectedStemPaths));
-    const lead=requestLead && await usableLeadFile(registered.vocals_lead,registered.vocals);
+    // Lead eligibility depends on both recordings. A changed combined mix
+    // could make a copy of the old mix appear to be an isolated voice.
+    const candidates = {};
+    for (const name of requestLead ? ["vocals", "vocals_lead"] : ["vocals"]) {
+      if (readableAudioFile(registered[name])) candidates[name] = registered[name];
+    }
+    if (!Object.keys(candidates).length) throw new Error('Vocal stem is unavailable. Prepare stems first.');
+    const verify = await guardAudioInputs({
+      original:expectedSourceHash == null ? undefined : audioPath, expectedSourceHash, takes:candidates
+    });
+    const lead=requestLead && await usableLeadFile(candidates.vocals_lead,candidates.vocals);
     if (!sourcePaths && requestLead) {
       assertExpectedStemPath('vocals', registered.vocals, expectedStemPaths);
       // The same lead may disappear after the chart is loaded; preserve the
@@ -1102,14 +1110,12 @@ function createChordPilotServices({
       if (lead || expectedStemPaths?.vocals_lead) assertExpectedStemPath('vocals_lead',registered.vocals_lead,expectedStemPaths);
     }
     const source=lead?'vocals_lead':'vocals';
-    const file=lead?registered.vocals_lead:registered.vocals;
-    if(!readableAudioFile(file))throw new Error('Vocal stem is unavailable. Prepare stems first.');
+    const file = candidates[source];
+    if (!file) throw new Error('Vocal stem is unavailable. Prepare stems first.');
+    if (candidates.vocals_lead && candidates.vocals) await verify();
     const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
-    const revision = expectedSourceHash == null ? undefined : await verifyExpectedSource(audioPath, expectedSourceHash);
-    const unchangedTake = selectedTakeGuard({[source]:file});
     const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])]);
-    if (revision !== undefined && await verifyExpectedSource(audioPath, expectedSourceHash) !== revision) throw sourceUnverified();
-    unchangedTake();
+    await verify();
     if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
     return requestLead?{...result,source,...(!lead?{source_fallback:'vocals_lead'}:{})}:result;
   }

@@ -1154,8 +1154,10 @@ test("a slow native session hash cannot replace the stem take from a later open"
 });
 
 test("a superseded stem separation cannot replace the same-source take opened afterward",async t=>{
- let finish;
+ let finish, ready;
+ const started = new Promise(resolve => { ready = resolve; });
  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){
+  ready();
   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
   finish=()=>{child.stdout.emit("data",Buffer.from(JSON.stringify({ok:true,stems:[{name:"bass",path:bassA}]})));child.emit("close",0);};
   return child;
@@ -1166,6 +1168,7 @@ test("a superseded stem separation cannot replace the same-source take opened af
  fs.writeFileSync(saved,JSON.stringify({app:"ChordPilot",version:1,audio:{path:source},
   chart:{stems:{ok:true,stems:[{name:"bass",path:bassB}]}}}));
  const old=services.prepareStems({audioPath:source});
+ await started;
  await services.readSessionFile(saved);
  assert.deepEqual(services.resolveStudySourcePaths(source,["bass"],{bass:bassB}),{bass:bassB});
  finish();await old;
@@ -1173,10 +1176,13 @@ test("a superseded stem separation cannot replace the same-source take opened af
 });
 
 test("new relink wins over pending same-path analysis without disturbing independent source registrations",async t=>{
- const pending=[];
+ const pending=new Map();
+ let ready;
+ const started = new Promise(resolve => { ready = resolve; });
  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(_cmd,args){
   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
-  pending.push({path:args[2],finish:stem=>{child.stdout.emit("data",Buffer.from(JSON.stringify({stems:{ok:true,stems:[{name:"bass",path:stem}]}})));child.emit("close",0);}});
+  pending.set(args[2],stem=>{child.stdout.emit("data",Buffer.from(JSON.stringify({stems:{ok:true,stems:[{name:"bass",path:stem}]}})));child.emit("close",0);});
+  if (pending.size === 2) ready();
   return child;
  }});
  const files=["old.wav","new.wav","other.wav","saved-bass.wav","stale-bass.wav","other-bass.wav"].map(name=>path.join(root,name));
@@ -1186,9 +1192,10 @@ test("new relink wins over pending same-path analysis without disturbing indepen
  fs.writeFileSync(save,JSON.stringify({app:"ChordPilot",version:1,audio:{path:oldPath},chart:{stems:{ok:true,stems:[{name:"bass",path:savedBass}]}}}));
  await services.readSessionFile(save);
  const previous=services.analyze({audioPath:newPath}),independent=services.analyze({audioPath:otherPath});
+ await started;
  services.relinkStudySources(oldPath,newPath);
- pending[1].finish(otherBass);await independent;
- pending[0].finish(staleBass);await previous;
+ pending.get(otherPath)(otherBass);await independent;
+ pending.get(newPath)(staleBass);await previous;
  assert.deepEqual(services.resolveStudySourcePaths(newPath,["bass"],{bass:savedBass}),{bass:savedBass});
  assert.deepEqual(services.resolveStudySourcePaths(otherPath,["bass"],{bass:otherBass}),{bass:otherBass});
 });
@@ -1321,6 +1328,86 @@ test("derived audio encoding refuses an in-flight rewrite even without a saved o
  assert.ok(await services.processAudioPreview({audioPath:stem}));
 });
 
+test("timestamp collisions cannot hide same-size rewrites of legacy audio or derived takes", async t => {
+  const {root, services} = makeServices(t, {
+    pythonCandidates: [{command:"python"}],
+    spawnImpl(_cmd, args) {
+      return fakeChild({stdout:JSON.stringify({ok:true,events:[]}), onSpawn() {
+        fs.writeFileSync(file, "changed!");
+        if (args.includes("-i")) fs.writeFileSync(args.at(-1), previewWav());
+      }});
+    }
+  });
+  const file = path.join(root, "take.wav");
+  fs.writeFileSync(file, "original");
+  const stat = fs.statSync, initial = stat(file, {bigint:true});
+  t.mock.method(fs, "statSync", (name, opts) =>
+    name === file && opts?.bigint ? initial : stat(name, opts));
+  const dest = path.join(root, "export.wav");
+  fs.writeFileSync(dest, "saved");
+  await assert.rejects(services.analyze({audioPath:file}), {code:"SOURCE_UNVERIFIED"});
+  fs.writeFileSync(file, "original");
+  await assert.rejects(services.analyzeDrums({sourcePaths:{drums:file}}), /take changed/i);
+  fs.writeFileSync(file, "original");
+  await assert.rejects(services.processAudioPreview({audioPath:file}), /track changed/i);
+  fs.writeFileSync(file, "original");
+  await assert.rejects(services.exportAudioTrack({sourcePath:file,outputPath:dest}), /track changed/i);
+  assert.equal(fs.readFileSync(dest, "utf8"), "saved");
+});
+
+test("a take changed while verifying the original never reaches the backend", async t => {
+  let runs = 0;
+  const {root, services} = makeServices(t, {pythonCandidates:[{command:"python"}],spawnImpl() {
+    runs++;
+    return fakeChild({stdout:JSON.stringify({ok:true,events:[]})});
+  }});
+  const audioPath = path.join(root,"original.wav"), stem = path.join(root,"stem.wav");
+  fs.writeFileSync(audioPath, "original");
+  const base = {audioPath, expectedSourceHash:require("node:crypto").createHash("sha256").update("original").digest("hex")};
+  const open = fs.createReadStream;
+  t.mock.method(fs, "createReadStream", (file, ...args) => {
+    const stream = open(file, ...args);
+    if (file === audioPath) stream.once("end", () => {
+      if (fs.readFileSync(stem, "utf8") === "take") fs.writeFileSync(stem, "a different take");
+    });
+    return stream;
+  });
+  for (const start of [
+    () => services.analyzeRange({...base, sourcePaths:{bass:stem}, start:0, end:1}),
+    () => services.analyzeDrums({...base, sourcePaths:{drums:stem}}),
+    () => services.analyzeMelody({...base, sourcePaths:{vocals:stem}}),
+    () => services.analyzeMelody({...base, sourcePaths:{vocals:stem, vocals_lead:path.join(root,"missing.wav")}, melodySource:"vocals_lead"})
+  ]) {
+    fs.writeFileSync(stem, "take");
+    await assert.rejects(start(), /take changed/i);
+    assert.equal(runs, 0);
+  }
+});
+
+test("changing the combined voice during lead comparison cannot turn a duplicate into a solo", async t => {
+  let runs = 0;
+  const {root,services} = makeServices(t, {pythonCandidates:[{command:"python"}], spawnImpl() {
+    runs++;
+    return fakeChild({stdout:JSON.stringify({ok:true,events:[]})});
+  }});
+  const vocals = path.join(root, "mix.wav"), lead = path.join(root, "lead.wav");
+  for (const file of [vocals, lead]) fs.writeFileSync(file, "same mix");
+  const open = fs.promises.open;
+  let swap = true;
+  t.mock.method(fs.promises, "open", async (file, ...args) => {
+    if (file === lead && swap) {
+      swap = false;
+      fs.writeFileSync(vocals, "another recording");
+    }
+    return open(file, ...args);
+  });
+  const request = {sourcePaths:{vocals, vocals_lead:lead}, melodySource:"vocals_lead"};
+  await assert.rejects(services.analyzeMelody(request), /vocals take changed/i);
+  assert.equal(runs, 0);
+  fs.writeFileSync(vocals, "same mix");
+  assert.equal((await services.analyzeMelody(request)).source, "vocals");
+});
+
 test("legacy analysis may use the chosen file but must not publish results after an in-flight original rewrite",async t=>{
  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(_cmd,args){
   return fakeChild({stdout:JSON.stringify(args.includes("prepare-stems")?{ok:true,stems:[]}:{ok:true,bars:[],events:[]}),onSpawn(){fs.writeFileSync(original,"changed!");}});
@@ -1338,8 +1425,10 @@ test("legacy analysis may use the chosen file but must not publish results after
 });
 
 test("cancelled same-source read cannot discard an earlier successful stem preparation",async t=>{
- let finish;
+ let finish, ready;
+ const started = new Promise(resolve => { ready = resolve; });
  const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){
+  ready();
   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
   finish=()=>{child.stdout.emit("data",Buffer.from(JSON.stringify({ok:true,stems:[{name:"bass",path:bass}]})));child.emit("close",0);};return child;
  }});
@@ -1347,6 +1436,7 @@ test("cancelled same-source read cannot discard an earlier successful stem prepa
  fs.writeFileSync(source,"original");fs.writeFileSync(bass,"bass");
  fs.writeFileSync(saved,JSON.stringify({app:"ChordPilot",version:1,audio:{path:source},chart:{bars:[{start:0}]}}));
  const preparing=services.prepareStems({audioPath:source});
+ await started;
  await services.readSessionFile(saved,{shouldCommit:()=>false});
  finish();assert.ok((await preparing).ok);
  assert.deepEqual(services.resolveStudySourcePaths(source,["bass"],{bass}),{bass});
