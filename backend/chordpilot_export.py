@@ -370,11 +370,15 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
                 row.update({"chord": event["chord"], "start": event["start"], "end": event["end"], "confidence": event.get("confidence", "")})
                 writer.writerow(row)
 
+def _xml_text(value: Any) -> str:
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(value if value is not None else ""))
+
+
 def render_musicxml(chart: dict[str, Any]) -> str:
     project_sections(chart)
     score = ET.Element("score-partwise", version="3.1")
     movement = ET.SubElement(score, "movement-title")
-    movement.text = chart.get("title", "Untitled")
+    movement.text = _xml_text(chart.get("title", "Untitled"))
 
     part_list = ET.SubElement(score, "part-list")
     score_part = ET.SubElement(part_list, "score-part", id="P1")
@@ -429,7 +433,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
         previous = chart['bars'][index-2] if index > 1 else {}
         if bar.get('section') and (bar.get('section_id') or bar['section']) != (previous.get('section_id') or previous.get('section')):
             direction = ET.SubElement(measure, 'direction', placement='above')
-            ET.SubElement(ET.SubElement(direction, 'direction-type'), 'rehearsal').text = bar['section']
+            ET.SubElement(ET.SubElement(direction, 'direction-type'), 'rehearsal').text = _xml_text(bar['section'])
         events = bar_chord_events(chart, index - 1)
         quarter_notes = measure_beats * 4 / beat_type
         measure_ticks = round(quarter_notes * 96)
@@ -450,7 +454,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
         if bar.get("lyrics"):
             direction = ET.SubElement(measure, "direction", placement="above")
             direction_type = ET.SubElement(direction, "direction-type")
-            ET.SubElement(direction_type, "words").text = str(bar.get("lyrics", ""))
+            ET.SubElement(direction_type, "words").text = _xml_text(bar.get("lyrics", ""))
 
         note = ET.SubElement(measure, "note")
         ET.SubElement(note, "rest", {} if pickup else {"measure": "yes"})
@@ -489,9 +493,9 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         ET.SubElement(harmony, "function")
         kind = ET.SubElement(harmony, "kind")
         kind.text = "none"
-        kind.set("text", symbol or "N.C.")
+        kind.set("text", _xml_text(symbol or "N.C."))
         return harmony
-    display_symbol = symbol or "C"
+    display_symbol = _xml_text(symbol or "C")
     symbol = _musicxml_symbol(symbol)
     flats = {"F#": "Gb", "C#": "Db"} if _export_key(key) == "Gb" else {}
     if flats:

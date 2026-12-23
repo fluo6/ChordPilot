@@ -598,6 +598,20 @@ class Post76ExportKeyTests(unittest.TestCase):
             export_chart(str(source), "txt", str(dest))
             self.assertIn(CHART["title"], dest.read_text(encoding="utf8"))
 
+    def test_musicxml_strips_xml10_illegal_control_characters(self):
+        dirty = {
+            **CHART,
+            "title": "Song\x00Title\x0c",
+            "bars": [
+                {"number": 1, "start": 0.0, "chord": "C", "section": "Verse\x07", "lyrics": "Hello\x0bworld\x1f"}
+            ]
+        }
+        xml_text = render_musicxml(dirty)
+        root = ET.fromstring(xml_text)
+        self.assertEqual(root.findtext("movement-title"), "SongTitle")
+        self.assertEqual(root.findtext(".//rehearsal"), "Verse")
+        self.assertEqual(root.findtext(".//words"), "Helloworld")
+
 
 if __name__ == "__main__":
     unittest.main()
