@@ -421,7 +421,7 @@
       if(runtime!==current)return false;
       current.ready=true;current.resizeObserver=new ResizeObserver(()=>{
         if(runtime!==current||(typeof chartWorkspace!=='undefined'&&chartWorkspace.printing))return;const width=Math.round(api.container.width||0);
-        if(width>0&&width!==current.width){current.width=width;api.render();}
+        if(width>0&&width!==current.width){current.width=width;renderAlphaTabChartPreview();}
       });current.resizeObserver.observe(container);current.width=Math.round(api.container.width||0);
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       if(runtime!==current)return false;
@@ -433,10 +433,13 @@
     return current.promise;
   }
   async function prepareAlphaTabPrint(stillCurrent = () => true){
+    while(stillCurrent()&&['bass','drums','melody'].includes(state.chartRenderer)){
+      await renderAlphaTabChartPreview();
+      if(!stillCurrent())return null;
+      if(runtime?.ready)return printParts();
+      if(!runtime?.promise)break;
+    }
     if(!stillCurrent()||!['bass','drums','melody'].includes(state.chartRenderer))return null;
-    await renderAlphaTabChartPreview();
-    if(!stillCurrent())return null;
-    if(runtime?.ready)return printParts();
     throw Error('The score could not be rendered for PDF export. Retry rendering before exporting.');
   }
   window.renderAlphaTabChartPreview=renderAlphaTabChartPreview;

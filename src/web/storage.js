@@ -228,11 +228,20 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     let count = 0;
     let bytes = 0;
     const visit = (current) => {
-      ensureOwnedDirectory(directory, current);
-      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (current === directory) ensureOwnedDirectory(directory, current);
+      else {
+        try { ensureOwnedDirectory(directory, current); }
+        catch (err) { if (err?.code === "ENOENT" || err?.code === "INVALID_DATA_DIRECTORY") return; throw err; }
+      }
+      let entries;
+      try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+      catch (err) { if (current !== directory && err?.code === "ENOENT") return; throw err; }
+      for (const entry of entries) {
         const candidate = path.join(current, entry.name);
         assertContained(directory, candidate);
-        const stats = fs.lstatSync(candidate);
+        let stats;
+        try { stats = fs.lstatSync(candidate); }
+        catch (err) { if (err?.code === "ENOENT") continue; throw err; }
         if (stats.isSymbolicLink()) {
           throw new StorageError("INVALID_DATA_DIRECTORY", "Configured ChordPilot storage is invalid.");
         }
@@ -873,13 +882,15 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     } catch (_) {
       throw new StorageError("INVALID_STUDY", "The chosen recording changed while verifying. Relink again.");
     }
+    const latestSaved = readStoredSession(sessionId);
+    if (!latestSaved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
       throw new StorageError("INVALID_STUDY", "The chosen recording already has a prepared take.");
     }
     // Only references held by the stored session may be associated. A relink
     // may have no local stems (e.g. a desktop import); those stay unavailable.
-    const bundle = hydrateSession(saved.session).chart?.stems;
+    const bundle = hydrateSession(latestSaved.session).chart?.stems;
     if (!bundle?.ok) return;
     const bases = (bundle.stems || []).filter(stem =>
       ["bass", "other", "drums", "vocals"].includes(stem?.name) && stem.id && stem.exists === true);

@@ -291,6 +291,7 @@
       const initial = await loadState();
       const selected = await browserWindow.chordPilotSessionDialog?.choose({
         ...initial,
+        onRefresh: loadState,
         onImport: importSessionFile,
         onDelete: async (id) => {
           await browserWindow.chordPilot.deleteSession(id);

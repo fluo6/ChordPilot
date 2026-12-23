@@ -34,7 +34,7 @@
   }
 
   let cancelActiveChoice;
-  function choose({ sessions = [], storage = {}, queue = {}, onImport, onDelete, onClearCache } = {}) {
+  function choose({ sessions = [], storage = {}, queue = {}, onImport, onDelete, onClearCache, onRefresh } = {}) {
     cancelActiveChoice?.();
     const focusedBeforeOpen = document.activeElement;
     let current = { sessions, storage, queue };
@@ -103,7 +103,14 @@
         if (settled) return;
         if (next && typeof next === "object") current = next;
         render();
-      } catch (_error) {
+      } catch (error) {
+        if (settled) return;
+        if (typeof onRefresh === "function") {
+          try {
+            const refreshed = await onRefresh();
+            if (!settled && refreshed && typeof refreshed === "object") { current = refreshed; render(); }
+          } catch (_) {}
+        }
         if (settled) return;
         if (storageError) {
           storageError.textContent = "Could not update server storage. Please try again.";

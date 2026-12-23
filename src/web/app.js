@@ -88,18 +88,17 @@ function removeTempFile(filePath) {
 function abortableDiskStorage(makePath) {
   return {
     _handleFile(req, file, callback) {
+      if (req.aborted) { callback(new Error("Upload cancelled.")); return; }
       let destination;
       try { destination = makePath(file); }
       catch (error) { callback(error); return; }
       const output = fs.createWriteStream(destination, { flags: "wx" });
-      let opened = false;
-      output.once("open", () => { opened = true; });
       const abort = () => output.destroy(new Error("Upload cancelled."));
       req.once("aborted", abort);
       pipeline(file.stream, output, error => {
         req.removeListener("aborted", abort);
         if (error) {
-          if (opened) removeTempFile(destination);
+          if (error.code !== "EEXIST") removeTempFile(destination);
           callback(error);
         } else callback(null, { path: destination, size: output.bytesWritten });
       });
@@ -415,9 +414,16 @@ function createWebApp({
 
   app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
+    if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
     const stems = await queue.enqueue('Prepare stems', async () => {
       const current = await resolveMedia(media.id);
-      const result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {}});
+      let result;
+      try {
+        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {}});
+      } catch (error) {
+        if (error instanceof HttpError || error?.code === "DEMUCS_UNAVAILABLE") throw error;
+        throw new HttpError(422, "STEM_PREPARATION_FAILED", sanitizePublicLogText(error.message || "Stem preparation failed."));
+      }
       const chart = await storage.normalizeChart({stems:result},{copy:true});
       storage.associateStudyStems(media.id,chart.stems.stems,chart.stems.extra_stems);
       return chart.stems;
@@ -465,6 +471,7 @@ function createWebApp({
 
   app.post("/api/analyze", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.body?.mediaId);
+    if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
     const queuedAt = Date.now();
     let startedAt;
     logBroker.publish("analysis: queued");
@@ -507,7 +514,8 @@ function createWebApp({
   app.post("/api/sessions", asyncRoute(async (req, res) => {
     const session = sanitizeSessionPaths(req.body);
     storage.assertSessionSchema(session);
-    res.json(sessionResponse(await storage.saveSession(session)));
+    const saved = await storage.saveSession(session, { shouldCommit: () => !req.aborted && !res.destroyed });
+    if (!res.destroyed) res.json(sessionResponse(saved));
   }));
 
   app.get("/api/sessions", asyncRoute(async (_req, res) => {
@@ -639,6 +647,8 @@ function createWebApp({
         return await registerExport({ outputPath, filename, format });
       } catch (error) {
         removeTempFile(outputPath);
+        if (error instanceof HttpError) throw error;
+        await resolveMedia(source.id);
         throw error;
       }
     });
