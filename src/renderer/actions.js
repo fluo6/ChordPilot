@@ -31,6 +31,7 @@ function sourceNeedsRelink() {
 }
 
 function captureProjectScope() {
+  if (typeof state === "undefined") return () => true;
   const { audio, chart, sessionPath } = state;
   return () => state.audio === audio && state.chart === chart && state.sessionPath === sessionPath;
 }
@@ -1060,11 +1061,13 @@ async function exportChart(format) {
     return;
   }
   syncMetaToState();
+  const current = captureProjectScope();
   const finishLoading = beginLoading(`Exporting ${format.toUpperCase()}...`);
   setStatus(`Exporting ${format.toUpperCase()}...`);
   try {
     if (format === 'pdf') {
       await prepareChartPrint();
+      if (!current()) return;
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
     const track = format === 'midi' ? document.getElementById('midiExportTrack')?.value : undefined;
@@ -1093,6 +1096,7 @@ async function exportChart(format) {
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
       : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format);
+    if (!current()) return;
     setStatus(result ? (combinedMode
       ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined
         ? ` Drum attacks skipped: ${result.skipped_reviewed_attacks}. Contours matched: ${result.matched_contours}, skipped: ${result.unmatched_contours}.`
@@ -1101,6 +1105,7 @@ async function exportChart(format) {
       ? `Exported MIDI. Contours matched: ${result.matched_contours}; skipped on changed notes: ${result.unmatched_contours}.`
       : `Exported ${format.toUpperCase()}`) : "Export cancelled");
   } catch (error) {
+    if (!current()) return;
     setStatus(error.message);
     showErrorDialog("Export Error", error.message);
   } finally {
@@ -1128,8 +1133,10 @@ async function exportAudioTrack(source) {
     return;
   }
 
+  const current = captureProjectScope();
   if (window.chordPilot.isWebRuntime) {
     const format = await chooseWebAudioExportFormat(source.label);
+    if (!current()) return;
     if (!format) { setStatus("Audio export cancelled"); return; }
     source = { ...source, format };
   }
@@ -1137,8 +1144,10 @@ async function exportAudioTrack(source) {
   setStatus(`Exporting ${source.label || "audio"}...`);
   try {
     const result = await window.chordPilot.exportAudioTrack(source);
+    if (!current()) return;
     setStatus(result ? `Exported ${source.label || "audio"} as ${String(result.format || "audio").toUpperCase()}` : "Audio export cancelled");
   } catch (error) {
+    if (!current()) return;
     setStatus(error.message);
     showErrorDialog("Audio Export Error", error.message);
   } finally {

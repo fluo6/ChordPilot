@@ -25,3 +25,52 @@ test('PDF layout failure is reported and clears the loading state',async()=>{
   const env=exporter(false,true);await env.exportChart('pdf');
   assert.deepEqual(env.calls,['sync','layout','layout failed','finished']);
 });
+
+test('a delayed PDF preparation cannot print the replacement song',async()=>{
+  const calls=[],state={chart:{title:'Old'}};let finish;
+  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{
+    state,hasChart:()=>true,syncMetaToState(){},prepareChartPrint:()=>new Promise(resolve=>finish=resolve),
+    beginLoading:()=>()=>calls.push('done'),setStatus:v=>calls.push(v),showErrorDialog:()=>calls.push('error'),
+    window:{print:()=>calls.push('print'),chordPilot:{isWebRuntime:true}}
+  });
+  const running=exportChart('pdf');state.chart={title:'New'};finish();await running;
+  assert.equal(calls.includes('print'),false);
+  assert.ok(!calls.includes('Print dialog closed'));
+  assert.equal(calls.at(-1),'done');
+});
+
+test('late export error belongs to the old song and must not show an error dialog over the replacement',async()=>{
+  const calls=[],state={chart:{title:'Old'}};let fail;
+  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{
+    state,hasChart:()=>true,syncMetaToState(){},beginLoading:()=>()=>calls.push('done'),
+    setStatus:v=>calls.push(v),showErrorDialog:()=>calls.push('error'),
+    window:{chordPilot:{exportChart:(chart)=>{assert.equal(chart.title,'Old');return new Promise((_,reject)=>fail=reject)}}}
+  });
+  const running=exportChart('csv');state.chart={title:'New'};fail(Error('old export failed'));await running;
+  assert.equal(calls.includes('error'),false);assert.ok(!calls.includes('old export failed'));
+  assert.equal(calls.at(-1),'done');
+});
+
+test('audio track export ignores late web format selection or completion after switching songs',async()=>{
+  const calls=[],state={chart:{title:'Old'},audio:{path:'old.wav'},sessionPath:'old.json'};
+  let closeDialog,failExport;
+  const dialog={open:false,returnValue:'cancel',showModal(){},addEventListener(_e,cb){closeDialog=cb;}};
+  const {exportAudioTrack}=loadScript('src/renderer/actions.js',['exportAudioTrack'],{
+    state,beginLoading:()=>()=>calls.push('done'),setStatus:v=>calls.push(v),showErrorDialog:()=>calls.push('error'),
+    document:{getElementById:id=>id==='webAudioExportDialog'?dialog:id==='webAudioExportFormat'?{value:'wav'}:{textContent:''}},
+    window:{chordPilot:{isWebRuntime:true,exportAudioTrack:()=>{calls.push('export');return Promise.resolve({format:'wav'});}}}
+  });
+  const pendingDialog=exportAudioTrack({path:'old-bass.wav',label:'Bass'});
+  state.chart={title:'New'};dialog.returnValue='export';closeDialog();await pendingDialog;
+  assert.deepEqual(calls,[]);
+
+  const desktopCalls=[],desktopState={chart:{title:'Old'},audio:{path:'old.wav'},sessionPath:'old.json'};
+  const desktop=loadScript('src/renderer/actions.js',['exportAudioTrack'],{
+    state:desktopState,beginLoading:()=>()=>desktopCalls.push('done'),setStatus:v=>desktopCalls.push(v),showErrorDialog:()=>desktopCalls.push('error'),
+    window:{chordPilot:{isWebRuntime:false,exportAudioTrack:()=>new Promise((_res,rej)=>{failExport=rej;})}}
+  });
+  const running=desktop.exportAudioTrack({path:'old-bass.wav',label:'Bass'});
+  desktopState.chart={title:'New'};failExport(Error('old audio failed'));await running;
+  assert.equal(desktopCalls.includes('error'),false);assert.ok(!desktopCalls.includes('old audio failed'));
+  assert.equal(desktopCalls.at(-1),'done');
+});

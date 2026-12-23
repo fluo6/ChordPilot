@@ -7,6 +7,17 @@ from chordpilot_structure import project_sections
 from chordpilot_chords import parse_candidate_symbol
 from chordpilot_midi import render_midi
 
+def _timing_tempo(chart: dict[str, Any]) -> float:
+    try:
+        value = chart.get("tempo")
+        tempo = float(value)
+        if isinstance(value, bool) or not math.isfinite(tempo) or tempo <= 0:
+            return 120.0
+        return max(1.0, tempo)
+    except (ValueError, TypeError, OverflowError):
+        return 120.0
+
+
 def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
     """Return valid complete timed events, or a non-mutating legacy bar view."""
     bars = chart.get("bars", [])
@@ -21,7 +32,7 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
             end = float(chart.get("duration") or 0)
             if end <= start:
                 _, _, beats = export_bar_meter(chart, bar)
-                end = start + (60.0 / max(1, int(chart.get("tempo", 120) or 120))) * beats
+                end = start + (60.0 / _timing_tempo(chart)) * beats
     except (TypeError, ValueError, OverflowError):
         return []
     if not math.isfinite(start) or not math.isfinite(end):
@@ -72,7 +83,7 @@ def has_valid_stored_events(chart: dict[str, Any], index: int) -> bool:
         end = float(bars[index + 1].get("start", start) or start) if index + 1 < len(bars) else float(chart.get("duration") or 0)
         if end <= start:
             _, _, beats = export_bar_meter(chart, bar)
-            end = start + (60.0 / max(1, int(chart.get("tempo", 120) or 120))) * beats
+            end = start + (60.0 / _timing_tempo(chart)) * beats
         if not math.isfinite(start) or not math.isfinite(end) or end <= start:
             return False
         cursor = start
@@ -114,7 +125,7 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
             span = beats[-1] - beats[-2]
             return len(beats) - 1 + (time - beats[-1]) / span if span > 0 else len(beats) - 1
         return max(0.0, beat_position(event_start) - beat_position(bar_start)) * beat_scale
-    tempo = max(1, int(chart.get("tempo", 120) or 120))
+    tempo = _timing_tempo(chart)
     return max(0.0, (event_start - bar_start) * tempo / 60.0 * beat_scale)
 
 def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: float) -> str:
@@ -335,6 +346,19 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             ET.SubElement(barline, "bar-style").text = "heavy-light"
             ET.SubElement(barline, "repeat", direction="forward")
 
+        if index == 1:
+            tempo = chart.get("tempo")
+            if (isinstance(tempo, (int, float)) and not isinstance(tempo, bool)
+                    and math.isfinite(tempo) and 4 <= tempo <= 1000):
+                # Nominal written tempo, consistent with MIDI's quarter BPM.
+                # Do not invent a beat unit for ambiguous compound-meter pulses.
+                value = str(tempo)
+                direction = ET.SubElement(measure, "direction", placement="above")
+                mark = ET.SubElement(ET.SubElement(direction, "direction-type"), "metronome")
+                ET.SubElement(mark, "beat-unit").text = "quarter"
+                ET.SubElement(mark, "per-minute").text = value
+                ET.SubElement(direction, "sound", tempo=value)
+
         previous = chart['bars'][index-2] if index > 1 else {}
         if bar.get('section') and (bar.get('section_id') or bar['section']) != (previous.get('section_id') or previous.get('section')):
             direction = ET.SubElement(measure, 'direction', placement='above')
@@ -381,6 +405,13 @@ def render_musicxml(chart: dict[str, Any]) -> str:
     ET.indent(score, space="  ")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")
 
+def _musicxml_symbol(symbol: str) -> str:
+    clean = (symbol or "").strip().replace("♭", "b").replace("♯", "#").replace("−", "-").replace("–", "-")
+    # The half-diminished sign already contains the seventh quality.
+    clean = re.sub(r"ø7(?=/|$)", "ø", clean)
+    return re.sub(r"^([A-Ga-g][#b]?\s*)-(?=M[79](?:/|$))", r"\1m", clean)
+
+
 def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     if (symbol or "").strip().lower() in {"n.c.", "nc", "no chord", "no-chord"}:
         harmony = ET.Element("harmony")
@@ -391,9 +422,14 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         kind.text = "none"
         kind.set("text", symbol or "N.C.")
         return harmony
+    display_symbol = symbol or "C"
+    symbol = _musicxml_symbol(symbol)
     flats = {"F#": "Gb", "C#": "Db"} if key == "Gb" else {}
     if flats:
-        symbol = re.sub(r"^(F#|C#)|(?<=/)(F#|C#)$", lambda match: flats[match[0]], symbol or "")
+        respelled = re.sub(r"^(F#|C#)|(?<=/)(F#|C#)$", lambda match: flats[match[0]], symbol)
+        if respelled != symbol:
+            display_symbol = respelled
+        symbol = respelled
     root_name, kind_text = parse_chord_symbol(symbol)
     root_name = flats.get(root_name, root_name)
     harmony = ET.Element("harmony")
@@ -403,16 +439,19 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         ET.SubElement(root, "root-alter").text = "1" if root_name[1] == "#" else "-1"
     kind = ET.SubElement(harmony, "kind")
     kind.text = kind_text
-    kind.set("text", symbol or "C")
+    kind.set("text", display_symbol)
     candidate = parse_candidate_symbol(symbol)
     if candidate and candidate["bass"] is not None:
-        bass_name = PITCH_NAMES[candidate["bass"]]
+        # Use the written inversion, not the recognition engine's chromatic
+        # canonical spelling (e.g. Db must not become C# in a Gb chart).
+        bass_match = re.search(r"/([A-Ga-g][#b]?)$", symbol.strip().replace(" ", ""))
+        bass_name = bass_match[1].capitalize() if bass_match else PITCH_NAMES[candidate["bass"]]
         bass_name = flats.get(bass_name, bass_name)
         bass = ET.SubElement(harmony, "bass")
         ET.SubElement(bass, "bass-step").text = bass_name[0]
         if len(bass_name) > 1:
             ET.SubElement(bass, "bass-alter").text = "1" if bass_name[1] == "#" else "-1"
-    if re.match(r"^[A-G][#b]?m?add9(?:/|$)", symbol or ""):
+    if candidate and candidate["quality"] in {"add9", "madd9"}:
         degree = ET.SubElement(harmony, "degree")
         ET.SubElement(degree, "degree-value").text = "9"
         ET.SubElement(degree, "degree-alter").text = "0"
@@ -454,17 +493,31 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     return harmony
 
 def parse_chord_symbol(symbol: str) -> tuple[str, str]:
+    symbol = _musicxml_symbol(symbol)
     candidate = parse_candidate_symbol(symbol)
     if candidate:
-        kinds = {"6": "major-sixth", "m6": "minor-sixth", "6/9": "major-sixth", "m6/9": "minor-sixth",
-            "dim7": "diminished-seventh", "mmaj7": "major-minor", "m7b5": "half-diminished",
-            "sus2": "suspended-second",
+        # The normalizer already recognizes aliases such as M7, -7, min9
+        # and °7. Derive all supported kinds from its normalized quality,
+        # rather than reinterpreting the original spelling a second time.
+        kinds = {
+            "": "major", "m": "minor", "7": "dominant", "maj7": "major-seventh",
+            "m7": "minor-seventh", "dim": "diminished", "aug": "augmented",
+            "sus2": "suspended-second", "sus4": "suspended-fourth",
+            "6": "major-sixth", "m6": "minor-sixth", "6/9": "major-sixth",
+            "m6/9": "minor-sixth", "dim7": "diminished-seventh",
+            "mmaj7": "major-minor", "m7b5": "half-diminished",
+            "add9": "major", "madd9": "minor", "9": "dominant-ninth",
+            "m9": "minor-ninth", "maj9": "major-ninth", "11": "dominant-11th",
+            "m11": "minor-11th", "13": "dominant-13th", "maj13": "major-13th",
+            "7#9": "dominant", "7sus4": "suspended-fourth", "9sus4": "suspended-fourth",
             "7b5": "dominant", "7#5": "dominant", "7b9": "dominant", "7#11": "dominant",
             "7b13": "dominant", "maj7#11": "major-seventh",
             "9#11": "dominant-ninth", "13#11": "dominant-13th", "13b9": "dominant-13th",
-            "mmaj9": "major-minor", "7b9#11": "dominant", "7#9#11": "dominant"}
-        if candidate['quality'] in kinds:
-            return PITCH_NAMES[candidate['root']], kinds[candidate['quality']]
+            "mmaj9": "major-minor", "7b9#11": "dominant", "7#9#11": "dominant",
+        }
+        root = re.match(r"^([A-Ga-g][#b]?)", symbol.strip())
+        return (root[1].capitalize() if root else PITCH_NAMES[candidate["root"]],
+                kinds[candidate["quality"]])
     clean = (symbol or "C").strip().split()[0].split("/")[0]
     if len(clean) >= 2 and clean[1] in {"#", "b"}:
         root = clean[:2]

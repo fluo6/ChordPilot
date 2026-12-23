@@ -459,3 +459,24 @@ for (const solo of ["bass", "piano", "horn"]) {
     }
   });
 }
+
+test("preview rejects a preserved solo when the stem bundle is omitted or unavailable", async () => {
+  for (const stems of [undefined, { ok: false, error: "unavailable" }]) {
+    const f = previewSession();
+    f.open("song.wav");
+    f.state.chart.stems = stems;
+    f.state.stemPlayers = [];
+    f.state.soloStem = "bass";
+    f.state.useStemMixPlayback = true;
+    let status;
+    const { missingRestrictedPreviewStem } = loadScript("src/renderer/stems.js", ["missingRestrictedPreviewStem"], {
+      state: f.state, window: { chordPilot: {} }
+    });
+    Object.assign(f.api.context, { missingRestrictedPreviewStem, setStatus: value => status = value, appendLog: noop });
+    f.bridge.processAudio = async ({ audioPath }) => preview(audioPath);
+    await f.api.applyAudioPreview();
+    assert.equal(f.master.src, "song.wav");
+    assert.equal(f.state.audioPreview, null);
+    assert.match(status, /no matching bass stem/);
+  }
+});

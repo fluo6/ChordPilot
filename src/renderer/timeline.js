@@ -54,7 +54,7 @@ function renderTimeline() {
   const laneMetadata = new Map(descriptions.map(lane => [lane.id, lane]));
   const rows = StemManifest.preferredRows([...stems, ...extraStems]);
   // Saved manifests can outlive a deleted media row. Keep Clear solo reachable.
-  if (state.soloStem && laneMetadata.has(state.soloStem) && !rows.some(row => row.name === state.soloStem)) {
+  if (state.soloStem && !rows.some(row => row.name === state.soloStem)) {
     rows.push({ name: state.soloStem, exists: false });
   }
   rows.forEach((stem) => {

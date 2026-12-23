@@ -26,6 +26,17 @@ async function playStudySelection({ loop = false } = {}) {
   }
   elements.audioPlayer.pause(); pauseStems(); stopMetronome();
   const range = [draft.start, draft.end];
+  const sourceNames = [...draft.sources];
+  const isWeb = typeof window !== "undefined" && Boolean(window.chordPilot?.isWebRuntime);
+  const ref = row => row?.url && row.exists !== false ? (isWeb ? row.id : row.path) || row.id || row.path || row.url : null;
+  const refs = sourceNames.map(name => ref(sources[name]));
+  const currentTake = () => {
+    const latest = studyOriginalSources();
+    if (sourceNames.every((name, i) => refs[i] === ref(latest[name]))) return true;
+    stopStudyPlayback();
+    setStudyMessage("A selected source take changed. Play the selection again.");
+    return false;
+  };
   const players = draft.sources.map((name) => {
     const player = new Audio(sources[name].url); player.preload = "auto";
     player.currentTime = range[0];
@@ -46,19 +57,20 @@ async function playStudySelection({ loop = false } = {}) {
   // Media events keep the interval bounded when a background tab suspends animation frames.
   const checkBoundary = () => {
     if (generation !== studyPlayback.generation) return;
+    if (!currentTake()) return;
     const master = players[0];
     if (master.currentTime < range[1] && !master.ended) return;
     if (!loop) { stopStudyPlayback(); return; }
     players.forEach((player) => { player.currentTime = range[0]; });
     Promise.all(players.map((player) => player.play())).then(() => {
-      if (generation !== studyPlayback.generation) players.forEach((player) => player.pause());
+      if (generation !== studyPlayback.generation || !currentTake()) players.forEach((player) => player.pause());
     }).catch(() => { if (generation === studyPlayback.generation) { stopStudyPlayback(); setStudyMessage("Selection playback failed."); } });
   };
   players[0].addEventListener("timeupdate", checkBoundary);
   players[0].addEventListener("ended", checkBoundary);
   try {
     await Promise.all(players.map((player) => player.play()));
-    if (generation !== studyPlayback.generation) { players.forEach((player) => player.pause()); return false; }
+    if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
     studyPlayback.active = true;
     const tick = () => {
       if (generation !== studyPlayback.generation) return;

@@ -84,6 +84,13 @@ function stemLaneModes(stemsResult) {
   return new Map((StemManifest.withStemManifest(stemsResult)?.manifest?.lanes || []).map(lane => [lane.id, lane.mode]));
 }
 
+// A lane can be absent from a newly prepared manifest. A syntactically
+// valid saved active solo is still an explicit restriction, not permission
+// to substitute other audio. The timeline exposes its Clear solo control.
+function validSoloId(value) {
+  return typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value);
+}
+
 function stemMixerSettings(stemsResult) {
   const current = stemMixSnapshot();
   const lanes = [];
@@ -92,7 +99,7 @@ function stemMixerSettings(stemsResult) {
     if (!allowed.has(id) || !Number.isFinite(pref.volume)) continue;
     lanes.push({ id, ...(allowed.get(id) === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
   }
-  return { version: 1, active: current.active, solo: allowed.has(current.soloStem) ? current.soloStem : null, lanes };
+  return { version: 1, active: current.active, solo: allowed.has(current.soloStem) || (current.active && validSoloId(current.soloStem)) ? current.soloStem : null, lanes };
 }
 
 function restoreStemMixer(value, stemsResult) {
@@ -105,7 +112,7 @@ function restoreStemMixer(value, stemsResult) {
     if (allowed.get(row.id) !== "solo" && typeof row.muted !== "boolean") continue;
     players.set(row.id, { muted: allowed.get(row.id) !== "solo" && row.muted, volume: Math.max(0, Math.min(1, row.volume)) });
   }
-  state.stemMixMemory = { soloStem: allowed.has(value.solo) ? value.solo : null, active: value.active === true, players };
+  state.stemMixMemory = { soloStem: allowed.has(value.solo) || (value.active === true && validSoloId(value.solo)) ? value.solo : null, active: value.active === true, players };
 }
 
 function isSourcePlaybackMode() {
@@ -141,10 +148,14 @@ function restrictedStemSetting(mode, setting) {
 // An unselected audition-only lane can use the existing fallback, but any
 // selected solo, mixed component, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
-  if (!bundle?.ok) return null;
+  const mix = stemMixSnapshot();
+  if (!bundle?.ok) {
+    const activeSolo = state.soloStem || (mix.active ? mix.soloStem : null);
+    return validSoloId(activeSolo) ? activeSolo : null;
+  }
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const baseRows = StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable);
-  const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
+  const modes = stemLaneModes(bundle);
   const activeSolo = state.soloStem || mix.soloStem;
   const soloMode = modes.get(activeSolo);
   // Any selected or restored solo must stay intact: require a usable bundle
@@ -186,8 +197,9 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   state.useStemMixPlayback = Boolean(previousMix.active);
   const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
+  const removedSolo = previousMix.active && validSoloId(previousMix.soloStem) && !lanes.has(previousMix.soloStem);
   if (!hasCompletePreviewStems(stems.filter(StemManifest.usable), previewStems)) {
-    if (activePreviewSolo && lanes.has(previousMix.soloStem)) state.soloStem = previousMix.soloStem;
+    if (removedSolo || (activePreviewSolo && lanes.has(previousMix.soloStem))) state.soloStem = previousMix.soloStem;
     appendLog?.(state.soloStem
       ? "stems: selected preview take unavailable; full mix kept muted"
       : "stems: using transposed preview mix because matching preview stems are unavailable");
@@ -237,7 +249,7 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   });
   // Preserve a known original lane selection even if its file is missing.
   // An explicit solo must not become an unrestricted mix during restore.
-  if (previousMix.soloStem && (state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)
+  if (previousMix.soloStem && (removedSolo || state.stemPlayers.some((player) => player.stem.name === previousMix.soloStem)
     || ((!state.audioPreview || activePreviewSolo) && lanes.has(previousMix.soloStem)))) {
     state.soloStem = previousMix.soloStem;
   } else if (state.audioPreview && previousMix.soloStem) {
@@ -298,6 +310,15 @@ function ensureStemPlayersForTimeline(stemsResult) {
 }
 
 function renderStems(stemsResult) {
+  const previousMix = stemMixSnapshot();
+  if (!stemsResult?.ok && previousMix.active && validSoloId(previousMix.soloStem)) {
+    // Fast reanalysis or a failed replacement can omit the whole bundle.
+    // Keep the explicit audition silent until the user clears it.
+    createStemPlayers({ ok: true, stems: [] }, previousMix);
+    renderTimeline();
+    applyStemMix();
+    return;
+  }
   if (!stemsResult) {
     clearStems();
     renderTimeline();

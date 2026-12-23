@@ -407,3 +407,42 @@ test("desktop Passage Lab pins the actual auditioned take by path",async()=>{
  await env.analyzeStudySelection();
  assert.deepEqual(plain(request.expectedStemPaths),{bass:"new"});
 });
+
+test("a completed analysis cannot become a current Passage Lab run after the selected stem take changes", async () => {
+  let finish;
+  const env = environment({ bridge: { isWebRuntime: true, analyzeRange() {
+    return new Promise(resolve => { finish = resolve; });
+  } }, state: { chart: { stems: { ok: true, stems: [
+    { name: "bass", id: "take-a", url: "bass-a" },
+    { name: "other", id: "other-a", url: "other-a" }
+  ] } } } });
+  env.setStudyRange(1, 2);
+  const running = env.analyzeStudySelection();
+  env.state.chart.stems.stems[0] = { name: "bass", id: "take-b", url: "bass-b" };
+  finish({ chord: "C", range: [1, 2], sources: ["bass", "other"] });
+  await running;
+  assert.equal(env.state.study.pendingRuns.length, 0);
+  assert.equal(env.state.study.busy, false);
+  assert.match(env.state.study.message, /source|take/i);
+});
+
+test("a harmless row refresh or different unselected take does not discard a Passage Lab run", async () => {
+  let finish;
+  const env = environment({ bridge: { isWebRuntime: true, analyzeRange() {
+    return new Promise(resolve => { finish = resolve; });
+  } }, state: { chart: { stems: { ok: true, stems: [
+    { name: "bass", id: "take-a", url: "bass-a" },
+    { name: "other", id: "other-a", url: "other-a" }
+  ] } } } });
+  env.setStudyRange(1, 2);
+  env.state.study.draft.sources = ["bass"];
+  const running = env.analyzeStudySelection();
+  env.state.chart.stems.stems = [
+    { name: "other", id: "other-b", url: "other-b" },
+    { name: "bass", id: "take-a", url: "bass-a", duration: 10 }
+  ];
+  finish({ chord: "C", range: [1, 2], sources: ["bass"] });
+  await running;
+  assert.equal(env.state.study.pendingRuns.length, 1);
+  assert.equal(env.state.study.busy, false);
+});
