@@ -138,8 +138,8 @@ function restrictedStemSetting(mode, setting) {
 }
 
 // Preflight before replacing the playable master or clearing its working lanes.
-// An omitted audition-only lane can use the existing fallback, but a mixed
-// component, primary/component solo, base mute or custom gain cannot use a full mix.
+// An unselected audition-only lane can use the existing fallback, but any
+// selected solo, mixed component, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
   if (!bundle?.ok) return null;
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
@@ -155,9 +155,10 @@ function missingRestrictedPreviewStem(bundle, preview) {
   }
   const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
   const soloMode = modes.get(mix.soloStem);
-  if (soloMode !== "base" && soloMode !== "component" && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
+  if (!["base", "component", "solo"].includes(soloMode) && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
-    StemManifest.usable(row) && modes.get(row.name) === "component" && (row.name === mix.soloStem || restrictedStemSetting("component", mix.players.get(row.name))));
+    StemManifest.usable(row) && (row.name === mix.soloStem ||
+      (modes.get(row.name) === "component" && restrictedStemSetting("component", mix.players.get(row.name)))));
   const required = [...baseRows, ...components];
   return required.find(row => !hasCompletePreviewStems([row], matches, preview))?.name || null;
 }
@@ -413,20 +414,12 @@ function applyStemMix() {
     // Starting from pause or soloing a new lane can stall its decoder without
     // producing another seeked event on the master.
     if (starting && stemStarted) settleStemSeek();
-    if (!stemStarted && solo && state.soloStem === solo) {
-      const failedSolo = audiblePlayers.find((player) => player.stem.name === solo && player.audio.error);
-      if (failedSolo) {
-        state.soloStem = null;
-        failedSolo.soloBtn?.classList.toggle("active-control", false);
-        if (restrictedMix) {
-          if (typeof appendLog === "function") appendLog(`stems: ${stemLaneLabel(solo)} unavailable; restoring the selected mix`);
-          return applyStemMix();
-        }
-        elements.audioPlayer.muted = false;
-        if (typeof appendLog === "function") {
-          appendLog(`stems: ${stemLaneLabel(solo)} unavailable; playing the full mix`);
-        }
+    if (!stemStarted && solo && state.soloStem === solo &&
+        audiblePlayers.some(player => player.stem.name === solo && player.audio.error)) {
+      if (typeof appendLog === "function") {
+        appendLog(`stems: ${stemLaneLabel(solo)} unavailable; prepare stems again or select another lane. Full mix kept muted.`);
       }
+      return false;
     }
     if (!stemStarted && elements.audioPlayer.muted && typeof appendLog === "function") {
       appendLog("stems: selected audio could not start; full mix kept muted");

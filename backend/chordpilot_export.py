@@ -340,10 +340,17 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             direction = ET.SubElement(measure, 'direction', placement='above')
             ET.SubElement(ET.SubElement(direction, 'direction-type'), 'rehearsal').text = bar['section']
         events = bar_chord_events(chart, index - 1)
+        quarter_notes = measure_beats * 4 / beat_type
+        measure_ticks = round(quarter_notes * 96)
         for event in events:
             harmony = chord_to_harmony(event["chord"], chart.get("key", ""))
             offset = round(event_offset_quarters(
                 chart, float(bar.get("start", 0) or 0), float(event["start"]), beat_type) * 96)
+            # Recorded-clock events belong to this saved bar. An extrapolated
+            # beat grid or a rounded final offset may sit past the written
+            # meter; keep the harmony within the measure without retiming
+            # saved events, CSV or MIDI.
+            offset = min(offset, max(0, measure_ticks - 1))
             if offset:
                 ET.SubElement(harmony, "offset").text = str(offset)
             measure.append(harmony)
@@ -355,8 +362,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
 
         note = ET.SubElement(measure, "note")
         ET.SubElement(note, "rest", {} if pickup else {"measure": "yes"})
-        quarter_notes = measure_beats * 4 / beat_type
-        ET.SubElement(note, "duration").text = str(round(quarter_notes * 96))
+        ET.SubElement(note, "duration").text = str(measure_ticks)
         if pickup:
             # A measure rest uses its duration, not a fixed note type. Pickups
             # use an explicit rest type when one simple or dotted type fits.
@@ -414,7 +420,7 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     alterations = {"6/9": [(9, 0)], "m6/9": [(9, 0)], "7#9": [(9, 1)],
         "7b5": [(5, -1)], "7#5": [(5, 1)], "7b9": [(9, -1)],
         "7#11": [(11, 1)], "maj7#11": [(11, 1)], "7b13": [(13, -1)],
-        "9#11": [(11, 1)], "13#11": [(11, 1)], "13b9": [(9, -1)],
+        "9#11": [(11, 1)],
         "mmaj9": [(9, 0)], "7b9#11": [(9, -1), (11, 1)],
         "7#9#11": [(9, 1), (11, 1)]}
     for value, alteration in alterations.get(candidate["quality"], []) if candidate else []:
@@ -422,6 +428,22 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         ET.SubElement(degree, "degree-value").text = str(value)
         ET.SubElement(degree, "degree-alter").text = str(alteration)
         ET.SubElement(degree, "degree-type").text = "alter" if value == 5 else "add"
+    # MusicXML extended kinds include their conventional stack of thirds.
+    # Our named formulas omit specific degrees; explicit semantics avoid
+    # adding wrong pitches in independent score readers. The kind text
+    # already spells the user's chord, so do not print the modifiers twice.
+    formula_adjustments = {
+        "11": [(3, 0, "subtract")],
+        "13": [(11, 0, "subtract")],
+        "maj13": [(11, 0, "subtract")],
+        "13#11": [(9, 0, "subtract"), (11, 1, "alter")],
+        "13b9": [(11, 0, "subtract"), (9, -1, "alter")],
+    }
+    for value, alteration, action in formula_adjustments.get(candidate["quality"], []) if candidate else []:
+        degree = ET.SubElement(harmony, "degree", {"print-object": "no"})
+        ET.SubElement(degree, "degree-value").text = str(value)
+        ET.SubElement(degree, "degree-alter").text = str(alteration)
+        ET.SubElement(degree, "degree-type").text = action
     if candidate and candidate["quality"] in {"7sus4", "9sus4"}:
         kind.text = "suspended-fourth"
         for value, alteration in [(7, -1)] + ([(9, 0)] if candidate["quality"] == "9sus4" else []):
@@ -436,6 +458,7 @@ def parse_chord_symbol(symbol: str) -> tuple[str, str]:
     if candidate:
         kinds = {"6": "major-sixth", "m6": "minor-sixth", "6/9": "major-sixth", "m6/9": "minor-sixth",
             "dim7": "diminished-seventh", "mmaj7": "major-minor", "m7b5": "half-diminished",
+            "sus2": "suspended-second",
             "7b5": "dominant", "7#5": "dominant", "7b9": "dominant", "7#11": "dominant",
             "7b13": "dominant", "maj7#11": "major-seventh",
             "9#11": "dominant-ninth", "13#11": "dominant-13th", "13b9": "dominant-13th",

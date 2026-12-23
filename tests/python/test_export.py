@@ -49,6 +49,29 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(pickup.findtext('note/type'),'half')
         self.assertIsNotNone(pickup.find('note/dot'))
 
+    def test_musicxml_late_in_bar_event_stays_inside_written_measure(self):
+        chart = {"key": "C", "tempo": 107, "time_signature": "4/4",
+                 "duration": 2.2533333333333333,
+                 "beat_times": [0, .56, 1.12, 1.68],
+                 "bars": [{"number": 1, "start": 0, "chord": "C", "chord_events": [
+                     {"start": 0, "end": .56, "chord": "C"},
+                     {"start": .56, "end": 2.253, "chord": "G"},
+                     {"start": 2.253, "end": 2.2533333333333333, "chord": "N.C."}]}]}
+        events = [dict(e) for e in chart["bars"][0]["chord_events"]]
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        offsets = [int(h.findtext("offset", "0")) for h in measure.findall("harmony")]
+        self.assertEqual(offsets, [0, 96, 383])
+        self.assertEqual(measure.findtext("note/duration"), "384")
+        self.assertEqual(measure.findall("harmony")[-1].findtext("kind"), "none")
+        self.assertEqual(chart["bars"][0]["chord_events"], events)
+
+        # A legitimate pickup also has a short written duration.
+        chart["bars"][0]["pickup_beats"] = 2
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        offsets = [int(h.findtext("offset", "0")) for h in measure.findall("harmony")]
+        self.assertEqual(offsets, [0, 96, 191])
+        self.assertEqual(measure.findtext("note/duration"), "192")
+
     def test_timed_events_are_preserved_in_text_csv_and_musicxml_with_irregular_beats(self):
         chart = {
             "title": "Timed", "tempo": 120, "time_signature": "7/8",
@@ -203,6 +226,24 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measures[0].findtext("attributes/time/beats"), "3")
         self.assertEqual(measures[0].findtext("direction/direction-type/words"), "Hello & goodbye")
         self.assertEqual(measures[1].find("barline/repeat").attrib, {"direction": "backward", "times": "2"})
+
+    def test_musicxml_harmony_pitches_preserve_suspended_and_extended_formulas(self):
+        cases = {
+            "Csus2": ("suspended-second", []),
+            "C11": ("dominant-11th", [(3, 0, "subtract")]),
+            "C13": ("dominant-13th", [(11, 0, "subtract")]),
+            "Cmaj13": ("major-13th", [(11, 0, "subtract")]),
+            "C13#11": ("dominant-13th", [(9, 0, "subtract"), (11, 1, "alter")]),
+            "C13b9": ("dominant-13th", [(11, 0, "subtract"), (9, -1, "alter")]),
+        }
+        for symbol, (kind, degrees) in cases.items():
+            with self.subTest(symbol=symbol):
+                h = chord_to_harmony(symbol)
+                self.assertEqual(h.findtext("kind"), kind)
+                self.assertEqual(h.find("kind").get("text"), symbol)
+                actual = [(int(d.findtext("degree-value")), int(d.findtext("degree-alter")),
+                           d.findtext("degree-type")) for d in h.findall("degree")]
+                self.assertEqual(actual, degrees)
 
     def test_musicxml_repeat_start_precedes_notes_on_left_boundary(self):
         measure = ET.fromstring(render_musicxml(CHART)).find("./part/measure")

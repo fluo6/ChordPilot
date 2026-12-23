@@ -123,6 +123,16 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     return false;
   }
   const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
+  // In the browser a new upload has a new server-owned ID. A saved session
+  // can carry live stems even when its original source file is missing.
+  if (state.sessionPath && state.chart?.stems?.ok && window.chordPilot.relinkSavedStems) {
+    try {
+      await window.chordPilot.relinkSavedStems(state.sessionPath, audio.path);
+    } catch (_error) {
+      if (stillCurrent()) appendLog?.("stems: saved take could not be restored; prepare stems again for analysis.");
+    }
+    if (!stillCurrent()) return false;
+  }
   // Only an accepted desktop relink should carry this chart's registered stems forward.
   window.chordPilot.relinkStudySources?.(state.chart?.stems?.ok ? state.audio?.path : null, audio.path);
   const sourceTime = state.unlinkedSourceTime ??

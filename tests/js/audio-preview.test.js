@@ -279,9 +279,9 @@ for(const scenario of [
   {name:'muted piano solo',lane:'piano',muted:true,solo:'piano',failed:'piano',reject:true},
   {name:'piano solo with a missing base',lane:'piano',muted:true,solo:'piano',failed:'drums',reject:true},
   {name:'complete primary solo',lane:'bass',muted:false,solo:'bass',failed:'horn',reject:false},
-  {name:'optional solo-only with missing base',lane:'horn',muted:true,solo:'horn',failed:'drums',reject:false},
+  {name:'optional solo-only with missing base',lane:'horn',muted:true,solo:'horn',failed:'drums',reject:true},
   {name:'optional solo with underlying base mute',lane:'vocals',muted:true,solo:'horn',failed:'drums',reject:true},
-  {name:'optional solo-only lane',lane:'horn',muted:true,solo:'horn',failed:'horn',reject:false},
+  {name:'optional solo-only lane',lane:'horn',muted:true,solo:'horn',failed:'horn',reject:true},
   {name:'unrestricted fallback',lane:'vocals',muted:false,failed:'drums',reject:false},
   {name:'all transformed lanes ready',lane:'vocals',muted:true,failed:null,reject:false}
 ])test('preview respects '+scenario.name+' when a stem encoder succeeds or fails',async()=>{

@@ -789,6 +789,30 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return { id, createdAt: record.createdAt, session: publicSession(record.session) };
   }
 
+  function relinkSavedStems(sessionId, mediaId) {
+    const saved = readStoredSession(sessionId);
+    if (!saved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
+    if (saved.session.audio?.id && readMedia(saved.session.audio.id)) {
+      throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
+    }
+    const target = readMedia(mediaId);
+    if (!target || target.kind !== "source") {
+      throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
+    }
+    const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
+    if (Object.keys(metadata.study_stems || {}).length) {
+      throw new StorageError("INVALID_STUDY", "The chosen recording already has a prepared take.");
+    }
+    // Only references held by the stored session may be associated. A relink
+    // may have no local stems (e.g. a desktop import); those stay unavailable.
+    const bundle = hydrateSession(saved.session).chart?.stems;
+    if (!bundle?.ok) return;
+    const bases = (bundle.stems || []).filter(stem =>
+      ["bass", "other", "drums", "vocals"].includes(stem?.name) && stem.id && stem.exists === true);
+    const extras = (bundle.extra_stems || []).filter(stem => stem?.id && stem.exists === true);
+    associateStudyStems(target.id, bases, extras);
+  }
+
   function listSessions() {
     const sessionsDirectory = ensureDirectory("sessions");
     return fs.readdirSync(sessionsDirectory, { withFileTypes: true })
@@ -857,6 +881,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     resolveMedia,
     publicMedia,
     associateStudyStems,
+    relinkSavedStems,
     resolveStudySources,
     resolveMelodySources,
     normalizeMedia,

@@ -178,6 +178,7 @@ test("web bridge exposes the complete preload method surface", () => {
     "openSessionPath",
     "prepareStems",
     "processAudio",
+    "relinkSavedStems",
     "saveSession",
     "showMessage",
     "storageSummary"
@@ -675,4 +676,11 @@ test("web session downloads use the stored server-provided title-based filename"
   const runtime=bridgeEnvironment({fetch:async url=>url==="/api/sessions"?response({id:"id",filename:"我是愤怒 2.0.chordpilot-session.json",downloadUrl:"/api/sessions/id/download"}):response({bytes:"session"})});
   await runtime.bridge.saveSession({app:"ChordPilot",version:1,chart:{title:"我是愤怒 2.0"}});
   assert.equal(runtime.anchors[0].download,"我是愤怒 2.0.chordpilot-session.json");
+});
+
+test("saved-stem relink bridge sends only opaque session and chosen media IDs",async()=>{
+ const runtime=bridgeEnvironment();
+ await runtime.bridge.relinkSavedStems("session-id","new-recording-id");
+ assert.equal(runtime.calls[0][0],"/api/sessions/session-id/relink-stems");
+ assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"new-recording-id"});
 });

@@ -508,6 +508,11 @@ function createWebApp({
     res.json(sessionResponse(opened));
   }));
 
+  app.post("/api/sessions/:id/relink-stems", asyncRoute(async (req, res) => {
+    storage.relinkSavedStems(req.params.id, req.body?.mediaId);
+    res.json({ linked: true });
+  }));
+
   app.delete("/api/sessions/:id", asyncRoute(async (req, res) => {
     if (!storage.deleteSession(req.params.id)) {
       throw new HttpError(404, "SESSION_NOT_FOUND", "Session not found.");

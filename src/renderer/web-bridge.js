@@ -183,6 +183,10 @@
       return browserChart({stems:result.stems}).stems;
     },
 
+    async relinkSavedStems(sessionId, chosenPath) {
+      return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/relink-stems`, { mediaId: mediaId(chosenPath) });
+    },
+
     async analyzeRange(payload = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,

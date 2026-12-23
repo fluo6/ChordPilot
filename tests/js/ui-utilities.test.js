@@ -123,7 +123,7 @@ test("stem playback keeps source audible when stems cannot start", async () => {
   assert.equal(audioPlayer.muted, true);
 });
 
-test("an unreadable solo clears only the current solo and keeps the mix audible", async () => {
+test("an unreadable solo never clears a newer selection or un-mutes the recording", async () => {
   let finishOld;
   let indicator = false;
   const logs = [];
@@ -157,10 +157,10 @@ test("an unreadable solo clears only the current solo and keeps the mix audible"
   state.soloStem = "piano";
   piano.audio.play = () => Promise.reject(new Error("media unavailable"));
   assert.equal(await applyStemMix(), false);
-  assert.equal(state.soloStem, null);
-  assert.equal(indicator, false);
-  assert.equal(audioPlayer.muted, false);
-  assert.match(logs[0], /piano.*full mix/i);
+  assert.equal(state.soloStem, "piano");
+  assert.equal(indicator, true);
+  assert.equal(audioPlayer.muted, true);
+  assert.match(logs[0], /piano.*full mix kept muted/i);
 });
 
 test("stem volume slider updates live stem playback", async () => {
