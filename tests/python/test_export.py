@@ -204,6 +204,22 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measures[0].findtext("direction/direction-type/words"), "Hello & goodbye")
         self.assertEqual(measures[1].find("barline/repeat").attrib, {"direction": "backward", "times": "2"})
 
+    def test_musicxml_repeat_start_precedes_notes_on_left_boundary(self):
+        measure = ET.fromstring(render_musicxml(CHART)).find("./part/measure")
+        barline = measure.find("barline")
+        self.assertEqual(barline.get("location"), "left")
+        self.assertEqual(barline.find("repeat").attrib, {"direction": "forward"})
+        self.assertLess(list(measure).index(barline), list(measure).index(measure.find("note")))
+
+    def test_musicxml_single_bar_repeat_preserves_both_boundaries_and_count(self):
+        chart = {"title":"One bar","tempo":120,"duration":2,"time_signature":"4/4",
+                 "bars":[{"number":1,"start":0,"chord":"Cm7","repeat_start":True,"repeat_end":4}]}
+        measure = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        self.assertEqual([(b.get("location"),b.find("repeat").get("direction"),b.find("repeat").get("times"))
+                          for b in measure.findall("barline")], [("left","forward",None),("right","backward","4")])
+        self.assertEqual(measure.findtext("note/duration"),"384")
+        self.assertEqual(measure[-1].tag,"barline")
+
     def test_musicxml_preserves_bar_meters_pickup_and_denominator_specific_offsets(self):
         chart = {"time_signature": "4/4", "tempo": 120, "duration": 12,
                  "beat_times": [n / 2 for n in range(24)],

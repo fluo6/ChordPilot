@@ -153,7 +153,10 @@ function emitBackendLog(message) {
 
 const chosenAudio = new WeakMap();
 ipcMain.handle("audio:choose", async (event) => {
-  chosenAudio.delete(event.sender);
+  // The chooser and metadata extraction can both finish out of order. A
+  // later invocation (including cancellation) supersedes the earlier one.
+  const selection = {};
+  chosenAudio.set(event.sender, selection);
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "Choose an audio file",
     properties: ["openFile"],
@@ -162,14 +165,26 @@ ipcMain.handle("audio:choose", async (event) => {
       { name: "All Files", extensions: ["*"] }
     ]
   });
-  if (result.canceled || !result.filePaths.length) return null;
-  const audio = await services.buildAudioPayload(result.filePaths[0]);
-  chosenAudio.set(event.sender, audio.path);
+  if (chosenAudio.get(event.sender) !== selection) return null;
+  if (result.canceled || !result.filePaths.length) {
+    chosenAudio.delete(event.sender);
+    return null;
+  }
+  let audio;
+  try {
+    audio = await services.buildAudioPayload(result.filePaths[0]);
+  } catch (error) {
+    if (chosenAudio.get(event.sender) !== selection) return null;
+    chosenAudio.delete(event.sender);
+    throw error;
+  }
+  if (chosenAudio.get(event.sender) !== selection) return null;
+  selection.path = audio.path;
   return audio;
 });
 
 ipcMain.on("audio:relinkStudySources", (event, previousPath, chosenPath) => {
-  if (!chosenPath || chosenAudio.get(event.sender) !== chosenPath) return;
+  if (!chosenPath || chosenAudio.get(event.sender)?.path !== chosenPath) return;
   chosenAudio.delete(event.sender);
   services.relinkStudySources(previousPath, chosenPath);
 });

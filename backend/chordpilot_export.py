@@ -330,6 +330,11 @@ def render_musicxml(chart: dict[str, Any]) -> str:
                 ET.SubElement(clef, "line").text = "2"
         previous_meter = meter
 
+        if bar.get("repeat_start"):
+            barline = ET.SubElement(measure, "barline", location="left")
+            ET.SubElement(barline, "bar-style").text = "heavy-light"
+            ET.SubElement(barline, "repeat", direction="forward")
+
         previous = chart['bars'][index-2] if index > 1 else {}
         if bar.get('section') and (bar.get('section_id') or bar['section']) != (previous.get('section_id') or previous.get('section')):
             direction = ET.SubElement(measure, 'direction', placement='above')
@@ -362,12 +367,10 @@ def render_musicxml(chart: dict[str, Any]) -> str:
                 ET.SubElement(note, "type").text = types[quarter_notes / 1.5]
                 ET.SubElement(note, "dot")
 
-        if bar.get("repeat_start") or bar.get("repeat_end"):
+        if bar.get("repeat_end"):
             barline = ET.SubElement(measure, "barline", location="right")
-            repeat = ET.SubElement(barline, "repeat")
-            repeat.set("direction", "backward" if bar.get("repeat_end") else "forward")
-            if bar.get("repeat_end"):
-                repeat.set("times", str(bar.get("repeat_end")))
+            ET.SubElement(barline, "bar-style").text = "light-heavy"
+            ET.SubElement(barline, "repeat", direction="backward", times=str(bar["repeat_end"]))
 
     ET.indent(score, space="  ")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")

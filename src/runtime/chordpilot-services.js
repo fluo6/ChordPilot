@@ -6,7 +6,7 @@ const { pathToFileURL } = require("node:url");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
-const { usableLeadFile } = require("./vocal-source");
+const { usableLeadFile, completePcmWav } = require("./vocal-source");
 
 function pathToFileUrl(filePath) {
   return pathToFileURL(path.resolve(String(filePath || ""))).href;
@@ -599,73 +599,58 @@ function createChordPilotServices({
     });
   }
 
-  function processAudioPreview({ audioPath, semitones = 0, tempoRate = 1 }) {
+  function removePreview(file) {
+    try {
+      fs.rmSync(file, { force: true });
+      previews.delete(file);
+    } catch {
+      // Windows may still hold the file open. Retry at cleanup without
+      // throwing from an encoder event handler or hiding the original error.
+      previews.add(file);
+    }
+  }
+
+  async function processAudioPreview({ audioPath, semitones = 0, tempoRate = 1 }) {
     const sourcePath = String(audioPath || "");
     if (!readableAudioFile(sourcePath)) {
-      return Promise.reject(
-        new Error("Choose an audio file before applying audio preview."),
-      );
+      throw new Error("Choose an audio file before applying audio preview.");
     }
     if (!ffmpegPath) {
-      return Promise.reject(
-        new Error(
-          "ffmpeg is unavailable, so audio preview cannot be rendered.",
-        ),
-      );
+      throw new Error("ffmpeg is unavailable, so audio preview cannot be rendered.");
     }
 
     const cleanSemitones = clampNumber(semitones, 0, -12, 12);
     const cleanTempoRate = clampNumber(tempoRate, 1, 0.5, 2);
     const outputPath = path.join(
       previewDir,
-      `chordpilot-preview-${Date.now()}-${Math.random().toString(16).slice(2)}.wav`,
+      `chordpilot-preview-${crypto.randomUUID()}.wav`,
     );
     const filter = buildAudioPreviewFilter(cleanSemitones, cleanTempoRate);
 
-    return new Promise((resolve, reject) => {
-      const child = spawn(
-        ffmpegPath,
-        [
-          "-y",
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-i",
-          sourcePath,
-          "-vn",
-          "-af",
-          filter,
-          "-ar",
-          "48000",
-          "-ac",
-          "2",
-          outputPath,
-        ],
-        { windowsHide: true },
-      );
-
-      let stderr = "";
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
-      });
-      child.on("error", reject);
-      child.on("close", (code) => {
-        if (code !== 0) {
-          fs.rmSync(outputPath, { force: true });
-          reject(
-            new Error((stderr || `ffmpeg exited with code ${code}`).trim()),
-          );
-          return;
-        }
-        previews.add(outputPath);
-        resolve({
-          path: outputPath,
-          url: makeUrl(outputPath),
-          semitones: cleanSemitones,
-          tempoRate: cleanTempoRate,
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(ffmpegPath, [
+          "-y", "-hide_banner", "-loglevel", "error",
+          "-xerror", "-abort_on", "empty_output_stream",
+          "-i", sourcePath, "-vn", "-af", filter,
+          "-ar", "48000", "-ac", "2", outputPath,
+        ], { windowsHide: true });
+        let stderr = "";
+        child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+        child.once("error", reject);
+        child.once("close", code => {
+          if (code === 0) resolve();
+          else reject(new Error((stderr || `ffmpeg exited with code ${code}`).trim()));
         });
       });
-    });
+      if (!readableAudioFile(outputPath)) throw new Error("Encoder did not produce an audio file.");
+      if (!await completePcmWav(outputPath)) throw new Error("Encoder produced an incomplete or invalid WAV preview.");
+      previews.add(outputPath);
+      return { path: outputPath, url: makeUrl(outputPath), semitones: cleanSemitones, tempoRate: cleanTempoRate };
+    } catch (error) {
+      removePreview(outputPath);
+      throw error;
+    }
   }
 
   async function exportAudioTrack({ sourcePath, outputPath, format } = {}) {
@@ -1098,8 +1083,7 @@ function createChordPilotServices({
   }
 
   function cleanup() {
-    previews.forEach((previewPath) => fs.rmSync(previewPath, { force: true }));
-    previews.clear();
+    previews.forEach(removePreview);
   }
 
   return {

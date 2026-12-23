@@ -1740,3 +1740,34 @@ test("web chart and session filenames retain Unicode, meaningful dots, sharps an
   assert.match(download.headers.get("content-disposition"),/filename\*=UTF-8''/i);
   assert.ok(download.headers.get("content-disposition").includes(encodeURIComponent("我是愤怒")));
 });
+
+test("failed web audio preview is actionable, not mistaken for a missing source", async t => {
+  const runtime=await startTestServer(t,{services:{
+    async processAudioPreview() {throw Error('Corrupt input packet at "/private/secrets/original.mp3"');}
+  }});
+  const audio=await uploadFixture(runtime,"damaged.wav",studyWav([220]));
+  const source=runtime.storage.resolveMedia(audio.id).path;
+  const before=fs.readFileSync(source);
+  const response=await postJson(runtime,"/api/preview",{mediaId:audio.id,tempoRate:1.2});
+  assert.equal(response.status,422);
+  assert.equal(response.body.error.code,"AUDIO_PREVIEW_FAILED");
+  assert.match(response.body.error.message,/could not render.*preview/i);
+  assert.doesNotMatch(JSON.stringify(response.body),/private\/secrets|original\.mp3/);
+  assert.equal(response.body.preview,undefined);
+  assert.deepEqual(fs.readFileSync(source),before);
+  const missing=await postJson(runtime,"/api/preview",{mediaId:"00000000-0000-4000-8000-000000000000"});
+  assert.equal(missing.status,404);assert.equal(missing.body.error.code,"MEDIA_NOT_FOUND");
+});
+
+test("preview requests relinking if the source disappears during decoding", async t => {
+  const runtime = await startTestServer(t, { services: {
+    async processAudioPreview({ audioPath }) {
+      fs.unlinkSync(audioPath);
+      throw new Error("no longer available");
+    }
+  } });
+  const audio = await uploadFixture(runtime, "removed.wav", studyWav([220]));
+  const response = await postJson(runtime, "/api/preview", { mediaId: audio.id });
+  assert.equal(response.status, 404);
+  assert.equal(response.body.error.code, "MEDIA_NOT_FOUND");
+});
