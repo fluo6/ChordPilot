@@ -56,6 +56,9 @@ def match_reviewed_drums(raw_session, evidence):
     if evidence.get("session_sha256") != hashlib.sha256(raw_session).hexdigest():
         raise ValueError("Reviewed drum velocities belong to a different saved session.")
     chart, drums, coordinate, counts = _saved_drum_review_context(raw_session)
+    section = chart.get("drums")
+    if not isinstance(section, dict) or not section.get("ok") or section.get("stale"):
+        raise ValueError("A saved session with current drum analysis is required.")
     accepted = {}
     seen = set()
     for reviewed in evidence["hits"]:
@@ -89,7 +92,10 @@ def matched_projection_velocities(source_chart, projected_chart, velocities):
             or not isinstance(source, dict) or not source.get("ok") or source.get("stale") or not source.get("fingerprint")
             or target.get("fingerprint") != source["fingerprint"]):
         raise ValueError("The edited drum analysis must be current and match the saved session.")
-    _, tick_at = _clock(source_chart, source_chart.get("bars", []))
+    bars = source_chart.get("bars")
+    if not isinstance(bars, list) or any(not isinstance(bar, dict) for bar in bars):
+        raise ValueError("The saved chart bars are invalid.")
+    _, tick_at = _clock(source_chart, bars)
 
     def identities(section):
         unique = {}

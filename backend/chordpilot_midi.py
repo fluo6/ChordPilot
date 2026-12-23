@@ -153,7 +153,8 @@ def _clock(chart, bars, name="Tempo"):
 
     def tick_at(seconds):
         segment = bisect_right(moments, seconds) - 1
-        return ticks[segment] + round((seconds - moments[segment]) * PPQ * 1_000_000 / micros[segment])
+        tick = ticks[segment] + round((seconds - moments[segment]) * PPQ * 1_000_000 / micros[segment])
+        return min(tick, ticks[segment + 1]) if segment + 1 < len(ticks) else tick
 
     events = [(0, 0, _meta(3, name.encode("ascii")))]
     events.extend((tick, 0, _meta(81, us.to_bytes(3, "big"))) for tick, us in zip(ticks, micros))
@@ -218,7 +219,12 @@ def render_midi(chart, *, reviewed_melody_contour=None, reviewed_drum_velocities
         if not generated:
             raise ValueError("No supported chart chords to generate accompaniment.")
         sources["accompaniment"] = (generated, 2, ACCOMPANIMENT_NAME, 0)
-    chosen = sources.values() if choice == "all" else (sources[choice],)
+    chosen = tuple(sources.values()) if choice == "all" else (sources[choice],)
+    if reviewed_drum_velocities:
+        if any(type(v) is not int or not 1 <= v <= 127 for v in reviewed_drum_velocities.values()):
+            raise ValueError("Reviewed MIDI velocity must be an integer from 1 to 127.")
+        if sources["drums"] not in chosen or not sources["drums"][0]:
+            raise ValueError("Reviewed drum velocities require detected drum hits in the exported MIDI.")
     if not any(groups for groups, *_ in chosen):
         track = "bass, drum, or melody" if choice == "all" else choice
         raise ValueError(f"No detected {track} notes to export as MIDI.")

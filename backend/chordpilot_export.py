@@ -149,15 +149,23 @@ def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: fl
     return f"{units:.3g}"
 
 def _saved_piano_events(chart):
-    return [event for index, bar in enumerate(chart.get("bars", []))
-            for event in (bar.get("chord_events") or bar_chord_events(chart, index))]
+    bars = chart.get("bars")
+    if not isinstance(bars, list):
+        return []
+    events = []
+    for index, bar in enumerate(bars):
+        if not isinstance(bar, dict):
+            continue
+        stored = bar.get("chord_events")
+        events.extend(stored if isinstance(stored, list) and stored else bar_chord_events(chart, index))
+    return events
 
 
 def _known_export_inputs(payload):
     chart = payload.get("chart", payload)
     audio = payload.get("audio")
     bundle = chart.get("stems") if isinstance(chart, dict) else None
-    values = [audio.get("path")] if isinstance(audio, dict) else []
+    values = [audio.get("path"), audio.get("coverPath")] if isinstance(audio, dict) else []
     if isinstance(chart, dict):
         values.append(chart.get("source_path"))
     if isinstance(bundle, dict):
@@ -231,8 +239,12 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
             inputs.append(Path(edited_midi_projection))
             projection = json.loads(Path(edited_midi_projection).read_bytes())
             def grid(value):
-                return (value.get('tempo'), value.get('time_signature'), value.get('beat_times', []),
-                        [(bar.get('start'), bar.get('time_signature')) for bar in value.get('bars', [])])
+                bars = value.get('bars')
+                if not isinstance(bars, list) or any(not isinstance(bar, dict) for bar in bars):
+                    raise ValueError('The edited chart clock differs from the saved contour session. Save and review a fresh contour.')
+                beat_times = value.get('beat_times')
+                return (value.get('tempo'), value.get('time_signature'), [] if beat_times is None else beat_times,
+                        [(bar.get('start'), bar.get('time_signature')) for bar in bars])
             if not isinstance(projection, dict) or grid(projection) != grid(chart):
                 raise ValueError('The edited chart clock differs from the saved contour session. Save and review a fresh contour.')
             melody, source = projection.get('melody'), chart['melody']
@@ -242,13 +254,25 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
             if melody.get('source', 'vocals') != source['source']:
                 raise ValueError('The edited chart vocal source differs from the saved contour session.')
             # Never bend an inserted, retimed, repitched or ambiguous note.
-            identities = {}
-            for index, event in enumerate(melody.get('events', [])):
-                key = (event.get('start'), event.get('end'), event.get('midi'))
-                identities[key] = None if key in identities else index
+            def unique_notes(section):
+                events = section.get('events')
+                if not isinstance(events, list):
+                    raise ValueError('Malformed edited melody events.')
+                table = {}
+                for index, event in enumerate(events):
+                    if not isinstance(event, dict):
+                        raise ValueError('Malformed edited melody events.')
+                    key = (event.get('start'), event.get('end'), event.get('midi'))
+                    if any(isinstance(part, (list, dict, set)) for part in key):
+                        raise ValueError('Malformed edited melody events.')
+                    table[key] = None if key in table else index
+                return table
+            source_identities = unique_notes(source)
+            identities = unique_notes(melody)
             matching = []
             for note in contour:
-                index = identities.get((note['start'], note['end'], note['midi']))
+                key = (note['start'], note['end'], note['midi'])
+                index = identities.get(key) if source_identities.get(key) is not None else None
                 if index is not None:
                     matching.append({**note, 'index': index})
             result.update(matched_contours=len(matching), unmatched_contours=len(contour) - len(matching))
@@ -259,12 +283,13 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                 velocities = retained
             # The supplied edit contains performance lanes; generated chords must come
             # from the original saved chart and only when the explicit option is on.
-            if reviewed_drum_velocities is not None:
-                projection.pop('accompaniment_events', None)
-                if generated_accompaniment:
-                    projection['accompaniment_events'] = _saved_piano_events(chart)
+            projection.pop('accompaniment_events', None)
+            if reviewed_drum_velocities is not None and generated_accompaniment:
+                projection['accompaniment_events'] = _saved_piano_events(chart)
             contour = sorted(matching,key=lambda note: note['index'])
             chart = {**projection, 'midi_track': midi_track}
+        else:
+            chart.pop('accompaniment_events', None)
     _require_separate_export(destination, inputs)
 
     if velocities is not None:

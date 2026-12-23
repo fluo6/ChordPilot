@@ -265,29 +265,37 @@ function finishChartLayout(preview=elements.chartPreview,registerPlayback=true) 
 
 async function prepareChartPrint(stillCurrent = () => true) {
   if (!hasChart() || !stillCurrent()) return;
-  if(typeof setCompactChartPrinting==='function')setCompactChartPrinting(true);
-  renderChartPreview();
-  const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint(stillCurrent):null;
-  if (!stillCurrent()) return;
-  await document.fonts.ready;
-  if (!stillCurrent()) return;
-  if (state.chartRenderer === 'spreadsheet') {
-    // A3 landscape content width after the same 12 mm margins used below.
-    fitSpreadsheetChartPrint(elements.chartPreview, Math.floor((420 - 24) * 96 / 25.4));
+  if (state.chartRenderer !== 'table' && elements.chartPreview?.clientWidth === 0) {
+    throw Error('Open the Charts panel before exporting a PDF.');
   }
-  finishChartLayout();
-  // Preserve glyph scale on unusually dense scores by widening the page.
-  const preview = elements.chartPreview;
-  if(Number.isFinite(alphaWidth))preview.style.setProperty('--chart-paper-width',`${alphaWidth}px`);
-  // ChordPro is a text chart. Wrap the long lines at measure boundaries for
-  // ordinary A4 paper instead of enlarging the printing surface indefinitely.
-  if(state.chartRenderer==='chordpro')preview.style.setProperty('--chart-paper-width','700px');
-  const width = Math.max(700, parseFloat(preview.style.getPropertyValue('--chart-paper-width')) || 700);
-  let style = document.getElementById('chartPageSize');
-  if (!style) { style = document.createElement('style'); style.id = 'chartPageSize'; document.head.append(style); }
-  const required=Math.ceil(width*25.4/96+24);
-  const paper=required<=210 ? [210,297] : required<=297 ? [297,210] : required<=420 ? [420,297] : [required,297];
-  const margins=Number.isFinite(alphaWidth)||state.chartRenderer==='ireal'?'10mm 12mm':'12mm';
-  style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; }`;
-  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if(typeof setCompactChartPrinting==='function')setCompactChartPrinting(true);
+  try {
+    renderChartPreview();
+    const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint(stillCurrent):null;
+    if (!stillCurrent()) return;
+    await document.fonts.ready;
+    if (!stillCurrent()) return;
+    if (state.chartRenderer === 'spreadsheet') {
+      // A3 landscape content width after the same 12 mm margins used below.
+      fitSpreadsheetChartPrint(elements.chartPreview, Math.floor((420 - 24) * 96 / 25.4));
+    }
+    finishChartLayout();
+    // Preserve glyph scale on unusually dense scores by widening the page.
+    const preview = elements.chartPreview;
+    if(Number.isFinite(alphaWidth))preview.style.setProperty('--chart-paper-width',`${alphaWidth}px`);
+    // ChordPro is a text chart. Wrap the long lines at measure boundaries for
+    // ordinary A4 paper instead of enlarging the printing surface indefinitely.
+    if(state.chartRenderer==='chordpro')preview.style.setProperty('--chart-paper-width','700px');
+    const width = Math.max(700, parseFloat(preview.style.getPropertyValue('--chart-paper-width')) || 700);
+    let style = document.getElementById('chartPageSize');
+    if (!style) { style = document.createElement('style'); style.id = 'chartPageSize'; document.head.append(style); }
+    const required=Math.ceil(width*25.4/96+24);
+    const paper=required<=210 ? [210,297] : required<=297 ? [297,210] : required<=420 ? [420,297] : [required,297];
+    const margins=Number.isFinite(alphaWidth)||state.chartRenderer==='ireal'?'10mm 12mm':'12mm';
+    style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; }`;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  } catch (error) {
+    if (stillCurrent() && typeof setCompactChartPrinting === 'function') setCompactChartPrinting(false);
+    throw error;
+  }
 }

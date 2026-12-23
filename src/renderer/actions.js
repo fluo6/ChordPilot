@@ -1147,7 +1147,9 @@ async function exportChart(format) {
   const printRequest = printSequence === null ? undefined
     : (window.crypto?.randomUUID?.() || `${Date.now()}-${printSequence}`);
   const current = () => sameProject() && (printSequence === null ||
-    (printSequence === pdfExportSequence && state.chartRenderer === printRenderer));
+    (printSequence === pdfExportSequence && state.chartRenderer === printRenderer
+      && (state.currentView === undefined || state.currentView === 'song')
+      && (state.editorPanel === undefined || state.editorPanel === 'table')));
   if (printRequest) window.chordPilotPrintScope = token => token === printRequest && current();
   const finishLoading = beginLoading(`Exporting ${format.toUpperCase()}...`);
   setStatus(`Exporting ${format.toUpperCase()}...`);
@@ -1167,7 +1169,7 @@ async function exportChart(format) {
       : ['all-with-contour','all-edited-with-contour'].includes(track) ? 'all' : null;
     const editedProjection = editedBendMode ? midiExportData(state.chart, editedBendMode) : undefined;
     if (editedProjection) {
-      if (!['vocals', 'vocals_lead'].includes(state.chart.melody?.source) || !state.chart.melody?.fingerprint || state.chart.melody?.stale) {
+      if (!state.chart.melody?.ok || !['vocals', 'vocals_lead'].includes(state.chart.melody?.source) || !state.chart.melody?.fingerprint || state.chart.melody?.stale) {
         throw Error('Reanalyse Vocal Melody before matching a reviewed contour to edits.');
       }
       editedProjection.melody.fingerprint = state.chart.melody.fingerprint;

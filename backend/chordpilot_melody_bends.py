@@ -23,8 +23,10 @@ def load_melody_contour(path, session_bytes, melody):
     if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1
             or data.get('usage') != 'review-evidence-only'):
         raise ValueError('Choose a version 1 ChordPilot melody contour.')
+    fingerprint = melody.get('fingerprint')
     if (data.get('session_sha256') != sha256(session_bytes).hexdigest()
-            or data.get('melody_fingerprint') != melody.get('fingerprint')):
+            or not isinstance(fingerprint, str) or not fingerprint
+            or data.get('melody_fingerprint') != fingerprint):
         raise ValueError('The contour does not match this saved session.')
     if data.get('melody_source', 'vocals') != melody['source']:
         raise ValueError('The contour does not identify this saved vocal source.')
@@ -87,7 +89,7 @@ def bend_messages(notes, groups, channel, to_tick, exported_spans):
                     or not _number(confidence) or not .5 <= confidence <= 1
                     or abs(pitch - midi) > 2):
                 if run:
-                    segments.append((run,min(b, to_tick(prior + .015))))
+                    segments.append((run,min(b, to_tick(time), to_tick(prior + .015))))
                 run = []
             prior = time
             if (sample.get('usable') is True and sample.get('voiced') is True

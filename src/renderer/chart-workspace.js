@@ -27,13 +27,15 @@ function applyChartWorkspacePresentation() {
   });
 }
 
+let printRestoreFrame=null;
 function setCompactChartPrinting(printing) {
   const next=Boolean(printing);
   if(chartWorkspace.printing===next)return;
   clearTimeout(chartZoomTimer);
+  if(printRestoreFrame!==null){cancelAnimationFrame(printRestoreFrame);printRestoreFrame=null;}
   chartWorkspace.printing=next;
   applyChartWorkspacePresentation();
-  if(!printing)requestAnimationFrame(()=>renderChartPreview());
+  if(!printing)printRestoreFrame=requestAnimationFrame(()=>{printRestoreFrame=null;if(!chartWorkspace.printing)renderChartPreview();});
 }
 
 function chartWorkspaceReviewKind() {
@@ -134,7 +136,7 @@ function renderChartWorkspaceInspector(display) {
   const changeZoom=value=>{
     chartWorkspace.zoom=Math.max(75,Math.min(150,Number(value)||100));
     applyChartWorkspacePresentation();saveChartWorkspace();
-    clearTimeout(chartZoomTimer);chartZoomTimer=setTimeout(()=>renderChartPreview(),120);
+    clearTimeout(chartZoomTimer);chartZoomTimer=setTimeout(()=>{if(!chartWorkspace.printing)renderChartPreview();},120);
   };
   zoom.addEventListener('input',()=>changeZoom(zoom.value));
   document.getElementById('chartZoomReset').addEventListener('click',()=>changeZoom(100));
