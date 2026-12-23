@@ -1130,7 +1130,7 @@ function createChordPilotServices({
     if (session?.chart) {
       session.chart = await enrichChartPayload(session.chart);
     }
-    rememberStudySources(session?.audio?.path, session?.chart, { relinkOnly: Boolean(session?.audio?.sourceMismatch) });
+    rememberStudySources(session?.audio?.path, session?.chart, { relinkOnly: Boolean(session?.audio?.sourceMismatch || (savedSourceHash(session) && !session?.audio?.exists)) });
     return { path: sessionPath, session };
   }
 

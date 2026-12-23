@@ -1063,3 +1063,28 @@ test('cover cache rejects placeholders and refreshes an empty generated image',a
  const blocked=await services.buildAudioPayload(audio);
  assert.equal(blocked.coverUrl,'');assert.ok(fs.statSync(first.coverPath).isDirectory());
 });
+
+test('native reopen does not register stale stems when the recording is rewritten during hashing',async t=>{
+ const {root,services}=makeServices(t);
+ const source=path.join(root,'source.wav'),bass=path.join(root,'bass.wav'),sessionPath=path.join(root,'saved.json');
+ fs.writeFileSync(source,'original');fs.writeFileSync(bass,'bass');
+ const hash=require('node:crypto').createHash('sha256').update('original').digest('hex');
+ fs.writeFileSync(sessionPath,JSON.stringify({app:'ChordPilot',version:1,audio:{path:source,content_sha256:hash},chart:{stems:{ok:true,stems:[{name:'bass',path:bass}]}}}));
+ const time=new Date('2026-01-01T00:00:00Z');fs.utimesSync(source,time,time);
+ assert.equal((await services.readSessionFile(sessionPath)).session.audio.exists,true);
+ const read=fs.createReadStream;
+ fs.createReadStream=function(file,...args){
+  const stream=read.call(this,file,...args);
+  if(file===source)stream.once('end',()=>{fs.writeFileSync(source,'replaced');fs.utimesSync(source,time,time);});
+  return stream;
+ };
+ let result;
+ try {result=(await services.readSessionFile(sessionPath)).session;}
+ finally {fs.createReadStream=read;}
+ assert.equal(result.audio.exists,false);
+ assert.equal(result.audio.url,'');
+ assert.throws(()=>services.resolveStudySourcePaths(source,['bass']),/unavailable/);
+ fs.writeFileSync(source,'original');
+ assert.equal((await services.readSessionFile(sessionPath)).session.audio.exists,true);
+ assert.deepEqual(services.resolveStudySourcePaths(source,['bass']),{bass});
+});
