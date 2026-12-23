@@ -144,21 +144,25 @@ function missingRestrictedPreviewStem(bundle, preview) {
   if (!bundle?.ok) return null;
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const baseRows = StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable);
-  // A solo already missing from the current mix must stay silent unless the
-  // new preview actually supplies matching audio for it and its base lanes.
-  if (state.soloStem && !state.stemPlayers.some(player => player.stem.name === state.soloStem)) {
+  const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
+  const activeSolo = state.soloStem || mix.soloStem;
+  const soloMode = modes.get(activeSolo);
+  // Any selected or restored solo must stay intact: require a usable bundle
+  // row, matching preview audio for that solo, and all usable base lanes.
+  const requireSolo = Boolean(activeSolo) && (
+    ["base", "component", "solo"].includes(soloMode) ||
+    !state.stemPlayers.some(player => player.stem.name === activeSolo)
+  );
+  if (requireSolo) {
     const soloRow = StemManifest.preferredRows([...(bundle.stems || []), ...(bundle.extra_stems || [])])
-      .find(row => row.name === state.soloStem && StemManifest.usable(row));
-    if (!soloRow || !hasCompletePreviewStems([soloRow], matches, preview)) return state.soloStem;
+      .find(row => row.name === activeSolo && StemManifest.usable(row));
+    if (!soloRow || !hasCompletePreviewStems([soloRow], matches, preview)) return activeSolo;
     const missingBase = baseRows.find(row => !hasCompletePreviewStems([row], matches, preview));
     if (missingBase) return missingBase.name;
   }
-  const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
-  const soloMode = modes.get(mix.soloStem);
-  if (!["base", "component", "solo"].includes(soloMode) && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
+  if (!requireSolo && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
-    StemManifest.usable(row) && (row.name === mix.soloStem ||
-      (modes.get(row.name) === "component" && restrictedStemSetting("component", mix.players.get(row.name)))));
+    StemManifest.usable(row) && modes.get(row.name) === "component" && restrictedStemSetting("component", mix.players.get(row.name)));
   const required = [...baseRows, ...components];
   return required.find(row => !hasCompletePreviewStems([row], matches, preview))?.name || null;
 }
