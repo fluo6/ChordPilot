@@ -255,9 +255,9 @@ ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {
 });
 
 ipcMain.handle("chart:export", async (_event, payload) => {
-  const { chart, format } = payload;
+  const { chart, format } = payload || {};
   const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid", pdf: "pdf" };
-  if (!Object.hasOwn(extensions, format)) throw new Error("Unsupported chart export format.");
+  if (!chart || typeof chart !== "object" || !Object.hasOwn(extensions, format)) throw new Error("Unsupported chart export format.");
   const extension = extensions[format];
   const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
     ? ` - ${chart.midi_track}` : "";
@@ -274,6 +274,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     // The save dialog and print operation are both asynchronous.
     const token = payload.printRequest;
     const stillCurrent = async () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
       if (typeof token !== 'string' || !token || token.length > 100) return false;
       try {
         return await mainWindow.webContents.executeJavaScript(
@@ -347,7 +348,7 @@ ipcMain.handle("session:cancelVocalGeneration", (event) => {
   const job = vocalGeneration;
   if (!job || job.sender !== event.sender) return false;
   // The marker belongs to this job, not the renderer or the output folder.
-  if (job.cancelFile) fs.writeFileSync(job.cancelFile, "");
+  if (job.cancelFile) { try { fs.writeFileSync(job.cancelFile, ""); } catch (_) {} }
   job.cancelled = true;
   return true;
 });

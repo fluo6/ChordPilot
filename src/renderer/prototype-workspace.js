@@ -153,9 +153,12 @@ function renderPrototypePins() {
 }
 function syncPrototypeResumePlayback() {
   const player=elements.audioPlayer,button=document.getElementById('prototypeResumePlay');if(!button)return;
-  button.replaceChildren(prototypeIcon(player.paused?'play':'pause'));button.disabled=!state.audio;
+  button.replaceChildren(prototypeIcon(player.paused?'play':'pause'));button.disabled=!state.audio||state.audio.exists===false;
   button.setAttribute('aria-label',player.paused?'Play current song':'Pause current song');
-  const duration=player.duration||getChartDuration()||0,time=player.currentTime||0;
+  const rate=Number(state.audioPreview?.tempoRate)||1;
+  const duration=(Number.isFinite(player.duration)&&player.duration>0?player.duration*rate:getChartDuration())||0;
+  const rawTime=state.unlinkedSourceTime!=null?Number(state.unlinkedSourceTime):(Number(player.currentTime)||0)*rate;
+  const time=Math.max(0,Number.isFinite(rawTime)?(duration?Math.min(duration,rawTime):rawTime):0);
   document.getElementById('prototypeResumeTime').textContent=`${formatTimelineTransportTime(time).split('.')[0]} / ${formatTimelineTransportTime(duration).split('.')[0]}`;
   const progress=document.getElementById('prototypeResumeProgress');progress.max=duration||1;progress.value=time;
 }
@@ -368,7 +371,10 @@ function toggleChartLyricsDisclosure(lyrics, button) {
   const byId=id=>document.getElementById(id),body=panel=>panel.lastElementChild;
   const shell=prototypeElement('div','prototype-shell'),content=prototypeElement('div','prototype-content');
   shell.id='prototypeShell';
-  shell.addEventListener('keydown',event=>{if((event.code==='Space'||event.key==='Enter')&&event.target.closest('button,summary'))event.stopPropagation();});
+  shell.addEventListener('keydown',event=>{
+    const control=event.target?.closest?.('button,summary');
+    if(control&&(event.key==='Enter'||(event.code==='Space'&&(!control.matches||control.matches(':focus-visible')))))event.stopPropagation();
+  });
   const frame=document.querySelector('.app-frame');frame.append(shell);
   shell.append(document.querySelector('.topbar'),document.querySelector('.transport'),content,byId('appFooter'));
   content.append(elements.homeView,elements.helpView,elements.editorView);

@@ -487,17 +487,20 @@ function createChordPilotServices({
     const date =
       best.release?.date || best.recording["first-release-date"] || "";
 
+    const releaseCover = best.release?.id
+      ? approvedOnlineCover({ coverUrl: `https://coverartarchive.org/release/${best.release.id}/front-250`, metadataSource: "MusicBrainz" })
+      : "";
+    const recordingId = typeof best.recording.id === "string" && /^[0-9a-f-]{36}$/i.test(best.recording.id)
+      ? best.recording.id : "";
     return {
       title: best.recording.title || "",
       artist,
       album: best.release?.title || "",
       date: date ? String(date).slice(0, 4) : "",
-      coverUrl: best.release?.id
-        ? `https://coverartarchive.org/release/${best.release.id}/front-250`
-        : "",
+      coverUrl: releaseCover,
       metadataSource: "MusicBrainz",
-      metadataUrl: best.recording.id
-        ? `https://musicbrainz.org/recording/${best.recording.id}`
+      metadataUrl: recordingId
+        ? `https://musicbrainz.org/recording/${recordingId}`
         : "",
       matchScore: best.score,
     };
