@@ -145,8 +145,8 @@ class ChordVocabularyTests(unittest.TestCase):
     def test_second_batch_musicxml_preserves_each_altered_degree(self):
         cases = {
             'C9#11/E': ('dominant-ninth', [('11','1')]),
-            'C13#11': ('dominant-13th', [('11','1')]),
-            'C13b9': ('dominant-13th', [('9','-1')]),
+            'C13#11': ('dominant-13th', [('9','0'),('11','1')]),
+            'C13b9': ('dominant-13th', [('11','0'),('9','-1')]),
             'Cm(maj9)': ('major-minor', [('9','0')]),
             'C7b9#11': ('dominant', [('9','-1'),('11','1')]),
             'C7#9#11': ('dominant', [('9','1'),('11','1')]),

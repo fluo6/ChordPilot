@@ -1771,3 +1771,34 @@ test("preview requests relinking if the source disappears during decoding", asyn
   assert.equal(response.status, 404);
   assert.equal(response.body.error.code, "MEDIA_NOT_FOUND");
 });
+
+test("explicit relink of a saved missing-source session authorizes only its registered stems for the new recording", async t => {
+  const calls=[];
+  const runtime=await startTestServer(t,{services:{async analyzeRange(payload){calls.push(payload);return {chord:"C"};}}});
+  const old=await uploadFixture(runtime,"old.wav",studyWav([220]));
+  const replacement=await uploadFixture(runtime,"new.wav",studyWav([220]));
+  const tonePath=path.join(runtime.root,"bass-fixture.wav");fs.writeFileSync(tonePath,studyWav([110]));
+  const bass=await runtime.storage.registerExisting({sourcePath:tonePath,originalName:"bass.wav",kind:"stem"});
+  const older=await runtime.storage.saveSession({app:"ChordPilot",version:1,audio:old,chart:{bars:[{start:0,chord:"C"}],stems:{ok:true,stems:[{name:"bass",id:bass.id}]} }});
+  fs.unlinkSync(runtime.storage.resolveMedia(old.id).path);
+  const request={mediaId:replacement.id,sources:["bass"],expectedStemIds:{bass:bass.id},start:.1,end:.5};
+  assert.notEqual((await postJson(runtime,"/api/analyze-range",request)).status,200);
+  const linked=await postJson(runtime,`/api/sessions/${older.id}/relink-stems`,{mediaId:replacement.id,stems:[{name:"bass",path:"attacker.wav"}]});
+  assert.equal(linked.status,200,JSON.stringify(linked.body));
+  const result=await postJson(runtime,"/api/analyze-range",request);
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].sourcePaths.bass,runtime.storage.resolveMedia(bass.id).path);
+  assert.equal((await runtime.storage.openSession(older.id)).session.audio.exists,false,"saved original session remains unchanged");
+
+  const other=await uploadFixture(runtime,"other.wav",studyWav([330]));
+  const otherPath=path.join(runtime.root,"other-bass.wav");fs.writeFileSync(otherPath,studyWav([165]));
+  const newBass=await runtime.storage.registerExisting({sourcePath:otherPath,originalName:"other-bass.wav",kind:"stem"});
+  runtime.storage.associateStudyStems(other.id,[{name:"bass",id:newBass.id}]);
+  const collision=await postJson(runtime,`/api/sessions/${older.id}/relink-stems`,{mediaId:other.id});
+  assert.notEqual(collision.status,200,"do not overwrite another take");
+  assert.equal(runtime.storage.resolveStudySources(other.id,["bass"]).bass,runtime.storage.resolveMedia(newBass.id).path);
+  const existing=await runtime.storage.saveSession({app:"ChordPilot",version:1,audio:other,chart:{stems:{ok:true,stems:[{name:"bass",id:newBass.id}]}}});
+  const fresh=await uploadFixture(runtime,"fresh.wav",studyWav([440]));
+  assert.notEqual((await postJson(runtime,`/api/sessions/${existing.id}/relink-stems`,{mediaId:fresh.id})).status,200,"only missing-source session may relink");
+});

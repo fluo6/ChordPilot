@@ -279,9 +279,9 @@ for(const scenario of [
   {name:'muted piano solo',lane:'piano',muted:true,solo:'piano',failed:'piano',reject:true},
   {name:'piano solo with a missing base',lane:'piano',muted:true,solo:'piano',failed:'drums',reject:true},
   {name:'complete primary solo',lane:'bass',muted:false,solo:'bass',failed:'horn',reject:false},
-  {name:'optional solo-only with missing base',lane:'horn',muted:true,solo:'horn',failed:'drums',reject:false},
+  {name:'optional solo-only with missing base',lane:'horn',muted:true,solo:'horn',failed:'drums',reject:true},
   {name:'optional solo with underlying base mute',lane:'vocals',muted:true,solo:'horn',failed:'drums',reject:true},
-  {name:'optional solo-only lane',lane:'horn',muted:true,solo:'horn',failed:'horn',reject:false},
+  {name:'optional solo-only lane',lane:'horn',muted:true,solo:'horn',failed:'horn',reject:true},
   {name:'unrestricted fallback',lane:'vocals',muted:false,failed:'drums',reject:false},
   {name:'all transformed lanes ready',lane:'vocals',muted:true,failed:null,reject:false}
 ])test('preview respects '+scenario.name+' when a stem encoder succeeds or fails',async()=>{
@@ -427,3 +427,35 @@ test("resetAudioPreview rebuilds stems and arms mute before resuming playback", 
   f.api.resetAudioPreview();
   assert.deepEqual(order, ["renderStems", "applyPlaybackRate", "play:muted=true"]);
 });
+
+for (const solo of ["bass", "piano", "horn"]) {
+  test(`preview rejects a restored or stale-player ${solo} solo whose bundle row is unusable`, async () => {
+    for (const fromMemoryOnly of [true, false]) {
+      const f = previewSession();
+      f.open("song.wav");
+      const row = (name, exists = true) => exists ? { name, ...source(name + ".wav") } : { name, path: name + ".wav", exists: false };
+      const base = ["vocals", "drums", "bass", "other"].map(name => row(name, name !== solo));
+      const extra = ["piano", "horn"].map(name => row(name, name !== solo));
+      f.state.chart.stems = { ok: true, stems: base, extra_stems: extra };
+      if (fromMemoryOnly) {
+        f.state.stemPlayers = [];
+        f.state.soloStem = null;
+        f.state.stemMixMemory = { active: true, soloStem: solo, players: new Map() };
+      } else {
+        f.state.stemPlayers = [...base, ...extra].map(stem => ({ stem, volume: .8, muted: false }));
+        f.state.soloStem = solo;
+        f.state.useStemMixPlayback = true;
+      }
+      let status;
+      const { missingRestrictedPreviewStem } = loadScript("src/renderer/stems.js", ["missingRestrictedPreviewStem"], {
+        state: f.state, window: { chordPilot: {} }
+      });
+      Object.assign(f.api.context, { missingRestrictedPreviewStem, setStatus: value => status = value, appendLog: noop });
+      f.bridge.processAudio = async ({ audioPath }) => preview(audioPath);
+      await f.api.applyAudioPreview();
+      assert.equal(f.master.src, "song.wav", `fromMemoryOnly=${fromMemoryOnly} must not install preview`);
+      assert.equal(f.state.audioPreview, null);
+      assert.match(status, new RegExp(`no matching ${solo} stem`));
+    }
+  });
+}

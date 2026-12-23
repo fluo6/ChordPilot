@@ -57,3 +57,31 @@ test('cancelling or replacing the session while the relink dialog is open never 
  const pending=api.chooseAudio();const next={bars:[{chord:'F'}]};state.chart=next;state.audio={path:'other',url:'other'};select({path:'stale',url:'stale'});
  await pending;assert.equal(state.chart,next);assert.equal(state.audio.path,'other');
 });
+
+test("browser relink awaits registered saved stems and rechecks project identity before applying", async () => {
+ const {api,state,chart}=fixture({audio:{path:"old",exists:false}});
+ chart.stems={ok:true,stems:[{name:"bass",id:"fixture-bass"}]};
+ let finish;
+ const calls=[],bridge=api.context.window.chordPilot;
+ bridge.relinkSavedStems=(session,path)=>{calls.push([session,path]);return new Promise(resolve=>finish=resolve);};
+ const pending=api.chooseAudio();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls,[["saved","new-path"]]);
+ assert.equal(state.audio.path,"old");
+ const newer={title:"Other project",bars:[]};
+ state.chart=newer;state.audio={path:"other",url:"other"};
+ finish({linked:true});await pending;
+ assert.equal(state.chart,newer);assert.equal(state.audio.path,"other");
+});
+
+test("a rejected saved-stem association does not prevent a valid original recording relink", async () => {
+ const {api,state,chart}=fixture({audio:{path:"old",exists:false}});
+ chart.stems={ok:true,stems:[{name:"bass",id:"fixture-bass"}]};
+ const logs=[];
+ api.context.appendLog=line=>logs.push(line);
+ api.context.window.chordPilot.relinkSavedStems=async()=>{throw new Error("The chosen recording already has a prepared take.");};
+ await api.chooseAudio();
+ assert.equal(state.audio.path,"new-path");
+ assert.equal(state.chart,chart);
+ assert.ok(logs.some(x=>/prepare stems again/i.test(x)));
+});

@@ -256,7 +256,7 @@ test("failed playback of the remaining unmuted lane never leaks the full mix", a
   api.clearStems();
 });
 
-test("an unreadable solo restores the previously allowed mix without reviving muted primary lanes", async () => {
+test("an unreadable solo stays silent until explicitly deselected, then restores the allowed mix", async () => {
   const {api,state,elements}=renderer();
   api.createStemPlayers(fixture([stem("piano")]));
   get(state,"vocals").muted=true;get(state,"other").muted=true;
@@ -266,7 +266,11 @@ test("an unreadable solo restores the previously allowed mix without reviving mu
   state.soloStem="piano";
   elements.audioPlayer.paused=false;
   await api.applyStemMix();
-  assert.equal(state.soloStem,null);
+  assert.equal(state.soloStem,"piano");
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.ok(state.stemPlayers.filter(p=>p!==piano).every(p=>p.audio.muted&&p.audio.paused));
+  state.soloStem=null;
+  await api.applyStemMix();
   assert.equal(elements.audioPlayer.muted,true);
   assert.equal(get(state,"bass").audio.paused,false);
   assert.equal(get(state,"drums").audio.paused,false);
@@ -436,5 +440,22 @@ test("a refreshed component take cannot replace an active transformed component 
   state.audioPreview=null;api.createStemPlayers(replaced);await api.applyStemMix();
   assert.equal(get(state,"piano").audio.src,"file:///new-piano.wav");
   assert.equal(get(state,"piano").audio.paused,false);
+  api.clearStems();
+});
+
+test("a selected decoder-failed solo must not output the full recording or lose the selection", async () => {
+  const {api,state,elements}=renderer();
+  const bundle=fixture([stem("piano")]);
+  api.restoreStemMixer({version:1,active:true,solo:"piano",lanes:[]},bundle);
+  api.createStemPlayers(bundle);
+  const piano=get(state,"piano");
+  piano.audio.error={code:4};
+  piano.audio.play=()=>Promise.reject(new Error("invalid audio data"));
+  elements.audioPlayer.paused=false;
+  await api.applyStemMix();
+  assert.equal(elements.audioPlayer.muted,true,"full mix would defeat the requested solo");
+  assert.equal(state.soloStem,"piano","decoder failure cannot cancel the user's requested solo");
+  assert.ok(state.stemPlayers.filter(p=>p!==piano).every(p=>p.audio.muted&&p.audio.paused));
+  assert.equal(api.stemMixerSettings(bundle).solo,"piano");
   api.clearStems();
 });
