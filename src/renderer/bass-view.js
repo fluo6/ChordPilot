@@ -43,7 +43,8 @@ function bassFingerings(notes, strings) {
 function repairOverlappingBassPositions(notes,strings) {
   const overlaps=(a,b)=>a.start<b.end-1e-6&&b.start<a.end-1e-6;
   if(!notes.some((note,i)=>note.position && notes.slice(0,i).some(other=>
-    other.position?.string===note.position.string&&overlaps(note,other))))return;
+    other.position && overlaps(note,other) && (other.position.string===note.position.string ||
+      (other.position.fret && note.position.fret && Math.abs(other.position.fret-note.position.fret)>4)))))return;
   const choices=notes.map(note=>bassPositions(note.midi,strings));
   const allowed=(position,index,placed)=>!placed.some((prior,j)=>prior?.string===position.string&&overlaps(notes[index],notes[j]));
   const cost=(p,index,placed)=>{

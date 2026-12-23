@@ -113,6 +113,8 @@ function buildLane(lane, options) {
       soloBtn.type = "button";
       soloBtn.textContent = "S";
       soloBtn.title = `Solo ${displayName}`;
+      soloBtn.setAttribute("aria-label", soloBtn.title);
+      soloBtn.setAttribute("aria-pressed", String(state.soloStem === options.name));
       soloBtn.addEventListener("click", (event) => {
         // Mouse activation should return Space to the transport, while
         // keyboard activation keeps the native button focus.
@@ -136,6 +138,8 @@ function buildLane(lane, options) {
         muteBtn.type = "button";
         muteBtn.textContent = "M";
         muteBtn.title = `Mute ${displayName}`;
+        muteBtn.setAttribute("aria-label", muteBtn.title);
+        muteBtn.setAttribute("aria-pressed", String(Boolean(player.muted)));
         muteBtn.setAttribute("aria-description", "Mute in the mix; Solo auditions this lane regardless of its mix mute.");
         muteBtn.addEventListener("click", (event) => {
           if (event.detail > 0) muteBtn.blur();
@@ -337,17 +341,29 @@ function startChordBoundaryDrag(event, barIndex, eventIndex, body) {
   body.setPointerCapture?.(event.pointerId);
 }
 
-function chordBoundaryDragIsCurrent(drag) {
+function chordBoundaryDragOwnsEvents(drag) {
   return Boolean(drag && state.chart === drag.chart && state.audio === drag.audio
-    && state.currentView === drag.view && state.editorPanel === drag.editorPanel
     && state.chart?.bars?.[drag.barIndex] === drag.bar && drag.bar?.chord_events === drag.events);
+}
+
+function chordBoundaryDragIsCurrent(drag) {
+  return chordBoundaryDragOwnsEvents(drag) && state.currentView === drag.view && state.editorPanel === drag.editorPanel;
+}
+
+function rollbackChordBoundaryDrag(drag) {
+  const current = chordBoundaryDragOwnsEvents(drag);
+  state.chordBoundaryDrag = null;
+  if (!current || drag.events === drag.originalEvents) return false;
+  drag.bar.chord_events = drag.originalEvents;
+  syncBarChordSummary(drag.bar);
+  return true;
 }
 
 function updateChordBoundaryDrag(event, body) {
   const drag = state.chordBoundaryDrag;
   if (!drag || drag.body !== body || drag.pointerId !== event.pointerId) return;
   if (!chordBoundaryDragIsCurrent(drag)) {
-    state.chordBoundaryDrag = null;
+    rollbackChordBoundaryDrag(drag);
     return;
   }
   event.preventDefault();
@@ -378,13 +394,18 @@ function updateChordBoundaryDrag(event, body) {
 
 function finishChordBoundaryDrag(event, body) {
   const drag = state.chordBoundaryDrag;
-  if (!drag || drag.body !== body) return;
+  if (!drag || drag.body !== body || drag.pointerId !== event.pointerId) return;
   if (!chordBoundaryDragIsCurrent(drag)) {
-    state.chordBoundaryDrag = null;
+    rollbackChordBoundaryDrag(drag);
     return;
   }
   event.preventDefault(); event.stopPropagation();
   const { barIndex, eventIndex } = drag;
+  if (drag.events !== drag.originalEvents && typeof captureDetectedChords === "function") {
+    drag.bar.chord_events = drag.originalEvents;
+    captureDetectedChords(drag.bar, barEndTime(barIndex), Number(state.chart.key_offset) || 0);
+    drag.bar.chord_events = drag.events;
+  }
   state.chordBoundaryDrag = null;
   renderBars();
   focusChordBoundaryHandle(barIndex, eventIndex);
@@ -400,6 +421,7 @@ function handleChordBoundaryKeydown(event, barIndex, eventIndex) {
   const delta = event.key === "ArrowRight" ? .05 : -.05;
   const next = moveChordBoundary(events, eventIndex, Number(events[eventIndex].end) + delta);
   if (next === events) return true;
+  if (typeof captureDetectedChords === "function") captureDetectedChords(source, barEndTime(barIndex), Number(state.chart.key_offset) || 0);
   source.chord_events = next;
   syncBarChordSummary(source);
   renderBars();
@@ -415,11 +437,11 @@ function focusChordBoundaryHandle(barIndex, eventIndex) {
 function cancelChordBoundaryDrag(event, body) {
   const drag = state.chordBoundaryDrag;
   if (!drag || drag.body !== body || (event.pointerId !== undefined && drag.pointerId !== event.pointerId)) return;
-  state.chordBoundaryDrag = null;
+  if (rollbackChordBoundaryDrag(drag)) renderBars();
 }
 
 function cancelActiveChordBoundaryDrag() {
-  state.chordBoundaryDrag = null;
+  if (rollbackChordBoundaryDrag(state.chordBoundaryDrag)) renderBars();
 }
 
 function barRegionLabel(bar, index, widthPercent) {

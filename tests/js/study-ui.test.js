@@ -455,3 +455,24 @@ test("Passage Lab refuses to launch a second analysis while the song is processi
  env.setStudyRange(1,2);await env.analyzeStudySelection();assert.equal(calls,0);
  env.state.isAnalyzing=false;await env.analyzeStudySelection();assert.equal(calls,1);
 });
+
+test('study this moment uses the unlinked saved source clock, not the stale media element',()=>{
+ const env=environment({state:{audio:{path:'missing',exists:false},chart:{duration:100,bars:[]},unlinkedSourceTime:73.25},
+  globals:{elements:{audioPlayer:{duration:10,currentTime:1},studyPanel:null}}});
+ env.studyCurrentMoment();
+ assert.deepEqual(plain([env.state.study.draft.start,env.state.study.draft.end]),[72.75,73.75]);
+ assert.equal(env.panel(),'study');
+});
+
+test('pointer cancellation and leaving Passage Lab roll back an unfinished range drag',()=>{
+ for(const mode of ['pointercancel','lostpointercapture','leave']){
+  const env=environment(),wave=waveGesture();env.setStudyRange(2,4);env.state.study.dirty=false;
+  env.startStudyWaveDrag(wave.event(200,'move'),wave.body,wave.viewport,10);
+  env.moveStudyWaveDrag(wave.event(300));
+  assert.deepEqual(plain([env.state.study.draft.start,env.state.study.draft.end]),[3,5]);
+  if(mode==='leave'){env.state.editorPanel='arrange';env.moveStudyWaveDrag(wave.event(400));}
+  else env.finishStudyWaveDrag(wave.event(300,'move',{type:mode}));
+  assert.deepEqual(plain([env.state.study.draft.start,env.state.study.draft.end]),[2,4]);
+  assert.equal(env.state.study.dirty,false);
+ }
+});

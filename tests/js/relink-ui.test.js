@@ -101,3 +101,10 @@ test("legacy relink without a saved fingerprint is not presented as a verified r
  await api.chooseAudio();assert.equal(state.audio.path,'new');
  assert.match(notices.at(-1),/verify.*timing/i);
 });
+
+test('relink preserves explicit MusicBrainz cover selection over incoming embedded art',async()=>{
+ const coverUrl='https://coverartarchive.org/release/12345678-1234-1234-1234-123456789abc/front-250';
+ const f=fixture({audio:{path:'old',exists:false,metadataSource:'MusicBrainz',coverUrl},answer:{path:'new',url:'new-url',coverUrl:'file:///embedded.jpg'}});
+ await f.api.chooseAudio();
+ assert.equal(f.state.audio.coverUrl,coverUrl);
+});

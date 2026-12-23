@@ -29,3 +29,17 @@ test('desktop saved click calls only the new backend and preserves actionable er
  assert.equal(calls.length,2);
  assert.equal(fs.readFileSync(input,'utf8'),'{}');
 });
+
+test('saved click refuses a directory or empty session and existing destination before spawning',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'cp-click-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const input=path.join(root,'song.json'),output=path.join(root,'click.wav');
+ let spawns=0;
+ const services=createChordPilotServices({appRoot:root,backendScript:'backend.py',tempDir:root,pythonCandidates:[{command:'python'}],spawnImpl(){spawns++;throw Error('must not spawn');}});
+ const exportClick=()=>services.exportSavedClick({sessionPath:input,outputPath:output,grouping:'saved'});
+ fs.mkdirSync(input);await assert.rejects(exportClick(),/existing saved session/);fs.rmdirSync(input);
+ fs.writeFileSync(input,'');await assert.rejects(exportClick(),/existing saved session/);
+ fs.writeFileSync(input,'{}');fs.writeFileSync(output,'original recording');
+ await assert.rejects(exportClick(),/new WAV/);assert.equal(spawns,0);
+ assert.equal(fs.readFileSync(output,'utf8'),'original recording');
+});

@@ -2,9 +2,9 @@
 // the reference PDF supplies appearance only, never musical events.
 function numberedChartKey(chart) {
   const key = String(chart.key || chart.detected_key || chart.native_key || '').trim().replaceAll('♭', 'b').replaceAll('♯', '#');
-  const match = /^([A-Ga-g][#b]?)(?:\s*(m|minor|major))?$/.exec(key);
+  const match = /^([A-Ga-g][#b]?)(?:\s*(m|M|minor|major))?$/i.exec(key);
   if (!match) return null;
-  const minor = ['m', 'minor'].includes(match[2]);
+  const minor = match[2] === 'm' || match[2]?.toLowerCase() === 'minor';
   const pitch = (chordDisplayPitch(match[1][0].toUpperCase() + match[1].slice(1)) + (minor ? 3 : 0)) % 12;
   const flats = key.includes('b') || ['F', 'Dm', 'D minor', 'Gm', 'G minor', 'Cm', 'C minor', 'Fm', 'F minor'].includes(key);
   const name = (flats ? ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'] : ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'])[pitch];
@@ -143,7 +143,7 @@ function numberedChartSystem(group, measures, key, width) {
     if (chord.label.length * 8 + 14 > chord.size) { text.setAttribute('textLength', String(chord.size - 12));text.setAttribute('lengthAdjust', 'spacingAndGlyphs'); }
     label.append(text);
     const seek = () => { const events = chordEventsForBar(chord.index);selectBar(chord.index, true, Math.max(0, events.findIndex(event => chord.start >= event.start && chord.start < event.end))); };
-    label.addEventListener('click', seek);label.addEventListener('keydown', event => { if (event.key === 'Enter') {event.preventDefault();seek();} });
+    label.addEventListener('click', seek);label.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') {event.preventDefault();seek();} });
     svg.append(label);
   });
   return svg;

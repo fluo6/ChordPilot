@@ -63,6 +63,13 @@ function packChordLabelRow(entries, trackWidth) {
   });
 }
 
+function chordLabelFitScale(entries, trackWidth) {
+  const total = entries.reduce((sum, entry) => sum + entry.width, 0);
+  if (!total) return 1;
+  const available = trackWidth - Math.max(0, entries.length - 1) * CHORD_LABEL_GAP;
+  return Math.max(.78, Math.min(1, available / total));
+}
+
 function fitChordBeatTracks(preview) {
   const sheet = preview.querySelector('.ireal-chart, .measure-grid-chart');
   if (!sheet) return;
@@ -79,13 +86,23 @@ function fitChordBeatTracks(preview) {
       if (!label) return [];
       label.style.position = 'absolute';
       label.style.width = 'max-content';
+      label.style.fontSize = '';
       return [{event,label,width:label.getBoundingClientRect().width / zoom}];
     });
-    return {track,entries,width:track.getBoundingClientRect().width / zoom};
+    const width = track.getBoundingClientRect().width / zoom;
+    const scale = chordLabelFitScale(entries, width);
+    if (scale < 1) entries.forEach(entry => {
+      const normal = parseFloat(getComputedStyle(entry.label).fontSize);
+      if (Number.isFinite(normal)) {
+        entry.label.style.fontSize = `${Math.min(normal, Math.max(12, normal * scale))}px`;
+        entry.width = entry.label.getBoundingClientRect().width / zoom;
+      }
+    });
+    return {track,entries,width};
   });
   const deficit = Math.max(0, ...rows.map(row => chordLabelRowWidth(row.entries) - row.width));
-  // Widen the whole sheet (equal-width bars) rather than squeezing the glyphs
-  // or stacking chords. The chart viewport already scrolls horizontally.
+  // Widen only for genuinely exceptional density after the bounded font-size
+  // adjustment. Glyph proportions and equal bar widths remain intact.
   if (deficit > 0) sheet.style.minWidth = `${Math.ceil(baseWidth + deficit * chartBarsPerLine()) + 2}px`;
   rows.forEach(({track,entries}) => {
     const width = track.getBoundingClientRect().width / zoom;
@@ -151,7 +168,8 @@ function registerChartPlayback() {
     interactionHost.addEventListener('touchmove', suspendChartFollow, { passive: true });
     interactionHost.addEventListener('pointerdown', event => {
       // Dragging a scrollbar suspends follow; clicking a measure still seeks.
-      if (event.target === preview || event.target === interactionHost) suspendChartFollow();
+      const activePreview = state.chartRenderer === "table" ? elements.barsTable : elements.chartPreview;
+      if (event.target === activePreview || event.target === interactionHost) suspendChartFollow();
     });
     interactionHost.addEventListener('keydown', event => {
       if (['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(event.key)) suspendChartFollow();

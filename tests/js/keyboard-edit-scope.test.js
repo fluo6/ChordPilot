@@ -23,3 +23,37 @@ test('bare editing shortcuts remain active in timeline and chart editing views',
   const f=fixture('song',panel,'edit');for(const key of edits)assert.equal(f.press(key),true);assert.deepEqual(f.actions,['a','d','s','delete']);
  }
 });
+
+test('open dialogs own all keys, including transport and chart editing shortcuts',()=>{
+ const f=fixture('song','analysis');
+ const modalTarget={tagName:'BUTTON',closest:selector=>selector==='dialog[open]'?{}:null};
+ for(const key of edits)assert.equal(f.press(key,{target:modalTarget}),false);
+ assert.deepEqual(f.actions,[]);
+ let plays=0;
+ const {handleKeyboardShortcut}=loadScript('src/renderer/keyboard.js',['handleKeyboardShortcut'],{
+  state:{currentView:'song',editorPanel:'analysis'},elements:{audioPlayer:{src:'song.wav',paused:true,play(){plays++;return Promise.resolve();}}},setStatus(){}
+ });
+ let prevented=false;handleKeyboardShortcut({key:' ',code:'Space',target:modalTarget,preventDefault(){prevented=true;}});
+ assert.equal(plays,0);assert.equal(prevented,false);
+});
+
+test('tooltips never replace a visible button or labelled input accessible name',()=>{
+ const {tooltipTargetFrom}=loadScript('src/renderer/shell.js',['tooltipTargetFrom']);
+ const make=(tagName,text,initial={})=>{
+  const attributes={title:'Detailed help',...initial};
+  const target={tagName,textContent:text,dataset:{},getAttribute:k=>attributes[k],setAttribute(k,v){attributes[k]=v;},removeAttribute(k){delete attributes[k];}};
+  target.closest=()=>target;return {target,attributes};
+ };
+ const button=make('BUTTON','Relink Audio');tooltipTargetFrom(button.target);
+ assert.equal(button.attributes['aria-label'],undefined);assert.equal(button.target.dataset.tooltip,'Detailed help');
+ const input=make('INPUT','');tooltipTargetFrom(input.target);assert.equal(input.attributes['aria-label'],undefined);
+ const icon=make('BUTTON','');tooltipTargetFrom(icon.target);assert.equal(icon.attributes['aria-label'],'Detailed help');
+ const explicit=make('BUTTON','',{'aria-label':'Original label'});tooltipTargetFrom(explicit.target);assert.equal(explicit.attributes['aria-label'],'Original label');
+});
+
+test('editable table inputs accept an explicit accessible label independent of tooltips',()=>{
+ const node={value:'',addEventListener(){},setAttribute(k,v){this[k]=v;}};
+ const {createInput,createTextarea}=loadScript('src/renderer/shell.js',['createInput','createTextarea'],{document:{createElement:()=>({...node})}});
+ assert.equal(createInput('C',()=>{},'table-chord-input','Bar 2 chord')['aria-label'],'Bar 2 chord');
+ assert.equal(createTextarea('words',()=>{},'lyrics-table-input','Bar 2 lyrics')['aria-label'],'Bar 2 lyrics');
+});

@@ -518,3 +518,16 @@ for(const [label,muted,volume] of [['mute',true,.8],['custom gain',false,.3]]){
   assert.equal(restored.elements.audioPlayer.muted,false);
  });
 }
+
+test('mixer controls expose updated solo and mute state to assistive technology',async()=>{
+ const {api,state}=renderer();
+ api.createStemPlayers(fixture());
+ const player=get(state,'bass');
+ const button=()=>({classList:{toggle(){}},setAttribute(k,v){this[k]=v;}});
+ player.soloBtn=button();player.muteBtn=button();
+ state.soloStem='bass';player.muted=true;
+ await api.applyStemMix();
+ assert.equal(player.soloBtn['aria-pressed'],'true');assert.equal(player.muteBtn['aria-pressed'],'true');
+ state.soloStem=null;player.muted=false;await api.applyStemMix();
+ assert.equal(player.soloBtn['aria-pressed'],'false');assert.equal(player.muteBtn['aria-pressed'],'false');
+});

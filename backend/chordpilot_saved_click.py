@@ -28,8 +28,12 @@ def saved_click_events(chart, grouping):
         raise ValueError("Select saved pulses or explicit dotted-quarter grouping.")
     if not _valid(duration) or not 0 < duration <= 1800:
         raise ValueError("A saved chart duration up to 30 minutes is required.")
-    if not _ordered(beats) or len(beats) < 2 or beats[-1] >= duration:
+    if not _ordered(beats) or len(beats) < 2 or beats[-1] > duration:
         raise ValueError("Saved beat times must be valid and strictly increasing.")
+    # An exact terminal grid anchor is a boundary, not an attack within
+    # the half-open source recording. Do not synthesize an extra click.
+    if round(beats[-1] * RATE) == round(duration * RATE):
+        beats = beats[:-1]
     if not isinstance(bars, list) or any(not isinstance(bar, dict) for bar in bars):
         raise ValueError("Saved bar anchors are required.")
     starts = [bar.get("start") for bar in bars]

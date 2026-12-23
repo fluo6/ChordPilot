@@ -45,6 +45,9 @@ function spreadsheetChartModel(options = state.spreadsheetChart) {
     const leading = fullBeats - model.beats;
     const cells = Array.from({ length: Math.ceil(fullBeats / settings.beatsPerCell) }, (_, cell) => {
       const offset = cell * settings.beatsPerCell, end = Math.min(fullBeats, offset + settings.beatsPerCell);
+      // A pickup uses the last written beats, so earlier cells are alignment
+      // placeholders and must not audition the first real chord.
+      if (end <= leading + 1e-6) return { text: '', barStart: cell === 0 };
       const changes = model.events.filter(event => event.offset + leading >= offset - 1e-6 && event.offset + leading < end - 1e-6);
       const active = model.events.find(event => event.offset + leading <= offset + 1e-6 && event.offset + leading + event.duration > offset + 1e-6);
       const text = changes.map(({ event }) => clean(formatChordDisplay(event.chord, chart.key || chart.detected_key || chart.native_key,
@@ -105,10 +108,10 @@ function spreadsheetChartTable(model, interactive = false) {
         td.title = `Bar ${bar.number || cell.index + 1} · beat ${cell.beat} · ${cell.text || 'held chord / no new change'}`;
         if (interactive) {
           td.className = 'spreadsheet-measure';td.dataset.index = String(cell.index);td.tabIndex = 0;
-          td.setAttribute('aria-label', td.title);
+          td.setAttribute('role', 'button');td.setAttribute('aria-label', td.title);
           td.addEventListener('click', () => selectBar(cell.index, true, cell.eventIndex));
           td.addEventListener('keydown', event => {
-            if (event.key === 'Enter') { event.preventDefault();selectBar(cell.index, true, cell.eventIndex); }
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault();selectBar(cell.index, true, cell.eventIndex); }
           });
         }
       }
@@ -132,7 +135,7 @@ function renderSpreadsheetChart(container) {
   const meta = document.createElement('p'), settings = spreadsheetChartSettings(state.spreadsheetChart);
   const key = state.chart.key || state.chart.detected_key || state.chart.native_key || '';
   meta.textContent = `${key || 'Key unknown'} · ${state.chart.time_signature || '4/4'} · ${state.chart.tempo || '?'} BPM · ${settings.beatsPerCell} beat(s) per cell`;
-  if (settings.roots === 'tonic' && !/^([A-Ga-g][#b♯♭]?)(?:\s*(m|minor|major))?$/.test(String(key).trim()))
+  if (settings.roots === 'tonic' && !/^([A-Ga-g][#b♯♭]?)(?:\s*(m|M|minor|major))?$/i.test(String(key).trim()))
     meta.textContent += ' · Set a valid song key to display number roots; letter roots are preserved meanwhile.';
   sheet.append(title, meta, spreadsheetChartTable(spreadsheetChartModel(), true));
   container.append(sheet);

@@ -7,6 +7,7 @@ const { pipeline } = require("node:stream");
 const { HttpError, asyncRoute } = require("./http-errors");
 const { validateStudyInputs, normalizeYoutubeUrl } = require("../runtime/chordpilot-services");
 const { sanitizePublicLogText } = require("./work-queue");
+const { approvedOnlineCover } = require("../runtime/cover-art");
 const { redactLocationMetadata } = require("./storage");
 const { getBuildInfo } = require("../runtime/build-info");
 
@@ -352,7 +353,8 @@ function createWebApp({
     const audio = { ...req.body.audio, ...media };
     Object.defineProperty(audio, "path", { value: media.path, enumerable: false });
     const metadata = await services.lookupAudioMetadata(audio);
-    res.json({ metadata: withoutMediaPaths(metadata) });
+    const coverUrl = approvedOnlineCover(metadata);
+    res.json({ metadata: coverUrl ? {...withoutMediaPaths(metadata), coverUrl} : withoutMediaPaths(metadata) });
   }));
 
   app.post("/api/youtube", asyncRoute(async (req, res) => {
@@ -511,8 +513,8 @@ function createWebApp({
   app.get("/api/sessions", asyncRoute(async (_req, res) => {
     const sessions = storage.listSessions().map((stored) => ({
       id: stored.id,
-      title: stored.unavailable ? "Unreadable saved session" : stored.session?.chart?.title || stored.session?.audio?.name || "Untitled",
-      audioName: stored.session?.audio?.name || "",
+      title: stored.title,
+      audioName: stored.audioName,
       savedAt: stored.createdAt
     }));
     res.json({ sessions });

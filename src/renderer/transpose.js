@@ -3,18 +3,12 @@ function transposeModulo(value, base = 12) {
 }
 
 function wrapTransposeOffset(offset) {
-  let wrapped = Number(offset) || 0;
-  while (wrapped > 11) {
-    wrapped -= 12;
-  }
-  while (wrapped < -11) {
-    wrapped += 12;
-  }
-  return wrapped;
+  const value = Number(offset);
+  return Number.isInteger(value) ? value % 12 || 0 : 0;
 }
 
 function transposeNormalizePitchName(note) {
-  const clean = String(note || "").trim();
+  const clean = String(note || "").trim().replace(/♭/g, "b").replace(/♯/g, "#");
   if (!clean) {
     return "";
   }
@@ -39,11 +33,11 @@ function transposePitchName(note, semitones) {
   if (index < 0) {
     return String(note || "");
   }
-  return PITCH_NAMES[transposeModulo(index + semitones)];
+  return PITCH_NAMES[transposeModulo(index + wrapTransposeOffset(semitones))];
 }
 
 function keyOffsetBetween(sourceKey, targetKey) {
-  const keyRoot = (value) => String(value || "").trim().match(/^([A-Ga-g][#b]?)(?:\s*(?:m|minor|major))?$/)?.[1] || "";
+  const keyRoot = (value) => String(value || "").trim().match(/^([A-Ga-g][#b♯♭]?)(?:\s*(?:m|M|minor|major))?$/i)?.[1] || "";
   const sourceRoot = keyRoot(sourceKey);
   const targetRoot = keyRoot(targetKey);
   if (!sourceRoot || !targetRoot) {
@@ -60,7 +54,7 @@ function keyOffsetBetween(sourceKey, targetKey) {
 
 function transposeKeyName(keyName, semitones) {
   const clean = String(keyName || "C").trim();
-  const match = clean.match(/^([A-Ga-g])([#b]?)(.*)$/);
+  const match = clean.match(/^([A-Ga-g])([#b♯♭]?)(.*)$/);
   if (!match) {
     return clean || "C";
   }
@@ -103,7 +97,7 @@ function chartKeyText(chart = state.chart) {
 
 function detectedKeySuffix(chart = state.chart) {
   const detected = String(chart?.detected_key || chart?.key || "C").trim();
-  const match = detected.match(/^[A-Ga-g][#b]?(.*)$/);
+  const match = detected.match(/^[A-Ga-g][#b♯♭]?(.*)$/);
   return match ? match[1] || "" : "";
 }
 
@@ -246,7 +240,7 @@ function transposeChordText(symbol, semitones) {
   if (!text || semitones === 0 || /^\s*(N\.?C\.?|\/)\s*$/i.test(text)) {
     return text;
   }
-  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b]?)(?=$|[\s)\]}|,;/:+0-9#bo°øΔ−]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {
+  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b♯♭]?)(?=$|[\s)\]}|,;/:+0-9#bo°øΔ−–-]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {
     const transposed = transposePitchName(`${root.toUpperCase()}${accidental || ""}`, semitones);
     return `${prefix}${transposed}`;
   });

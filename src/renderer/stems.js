@@ -403,6 +403,14 @@ function isStemAudible(player) {
   return StemManifest.mixStemPlayers(state.stemPlayers, state.soloStem).includes(player);
 }
 
+function updateStemControlState(player, solo) {
+  const selected = player.stem.name === solo;
+  player.soloBtn?.classList.toggle("active-control", selected);
+  player.muteBtn?.classList.toggle("active-control", player.muted);
+  player.soloBtn?.setAttribute?.("aria-pressed", String(selected));
+  player.muteBtn?.setAttribute?.("aria-pressed", String(Boolean(player.muted)));
+}
+
 function applyStemMix() {
 
   const request = ++stemPlaybackRequest;
@@ -413,8 +421,7 @@ function applyStemMix() {
     elements.audioPlayer.muted = false;
     state.stemPlayers.forEach((player) => {
       player.audio.pause();
-      player.soloBtn?.classList.toggle("active-control", player.stem.name === solo);
-      player.muteBtn?.classList.toggle("active-control", player.muted);
+      updateStemControlState(player, solo);
     });
     return;
   }
@@ -433,8 +440,7 @@ function applyStemMix() {
   state.stemPlayers.forEach((player) => {
     const audible = playing.has(player);
     player.audio.muted = !audible;
-    player.soloBtn?.classList.toggle("active-control", player.stem.name === solo);
-    player.muteBtn?.classList.toggle("active-control", player.muted);
+    updateStemControlState(player, solo);
 
     if (!audible) player.audio.pause();
   });

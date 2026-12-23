@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
+const review=loadScript("src/renderer/transcription-review.js",["captureDetectedChords","resetTranscriptionCorrection"]);
 const eventHelpers = loadScript("src/renderer/chord-events.js", ["barChordEvents", "activeChordEvent", "summarizeChordEvents", "moveChordBoundary"]);
 
 test("timeline event regions align labels and widths to timed changes inside one bar", () => {
@@ -24,8 +25,9 @@ function dragEnvironment() {
   let rendered = 0;
   let focused = 0;
   let currentSlider = { focus() { focused += 1; } };
-  const timeline = loadScript("src/renderer/timeline.js", ["startChordBoundaryDrag", "updateChordBoundaryDrag", "finishChordBoundaryDrag", "cancelChordBoundaryDrag", "handleChordBoundaryKeydown"], {
-    state, moveChordBoundary: eventHelpers.moveChordBoundary,
+  const timeline = loadScript("src/renderer/timeline.js", ["startChordBoundaryDrag", "updateChordBoundaryDrag", "finishChordBoundaryDrag", "cancelChordBoundaryDrag", "cancelActiveChordBoundaryDrag", "handleChordBoundaryKeydown"], {
+    state, ...review, moveChordBoundary: eventHelpers.moveChordBoundary,
+    barEndTime: i=>state.chart.bars[i+1]?.start??state.chart.duration,
     getChartDuration: () => state.chart.duration, percentAt: (time) => time / state.chart.duration * 100,
     chordEventsForBar: (index) => state.chart.bars[index].chord_events,
     syncBarChordSummary() {}, renderBars() { rendered += 1; currentSlider = { focus() { focused += 1; } }; },
@@ -122,4 +124,26 @@ test("drag uses pointer displacement and restores a short boundary when moved ba
   assert.equal(bar.chord_events[0].end, .10);
   env.timeline.updateChordBoundaryDrag(pointerEvent(1, 2), env.body);
   assert.deepEqual(plain(bar.chord_events), original);
+});
+
+test('cancelled drag restores the original events without creating a correction',()=>{
+ const env=dragEnvironment(),bar=env.state.chart.bars[0],original=plain(bar.chord_events);
+ env.timeline.startChordBoundaryDrag(pointerEvent(8,25),0,0,env.body);
+ env.timeline.updateChordBoundaryDrag(pointerEvent(8,31.25),env.body);
+ env.timeline.cancelChordBoundaryDrag(pointerEvent(8,31.25),env.body);
+ assert.deepEqual(plain(bar.chord_events),original);
+ assert.equal(bar.transcription_review,undefined);
+});
+test('completed pointer or keyboard boundary edits can reset to original detector times',()=>{
+ for(const pointer of [true,false]){
+  const env=dragEnvironment(),bar=env.state.chart.bars[0],original=plain(bar.chord_events);
+  if(pointer){
+   env.timeline.startChordBoundaryDrag(pointerEvent(9,25),0,0,env.body);
+   env.timeline.updateChordBoundaryDrag(pointerEvent(9,31.25),env.body);
+   env.timeline.finishChordBoundaryDrag(pointerEvent(9,31.25),env.body);
+  }else env.timeline.handleChordBoundaryKeydown({key:'ArrowRight',preventDefault(){},stopPropagation(){}},0,0);
+  assert.deepEqual(plain(bar.transcription_review.chords.detected),original);
+  review.resetTranscriptionCorrection(env.state.chart,bar,2,'chords');
+  assert.deepEqual(plain(bar.chord_events),original);
+ }
 });

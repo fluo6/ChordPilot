@@ -3474,7 +3474,13 @@ table {
   #chartPreview > .chordpro-chart { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
   #chartPreview .chordpro-measure { display: inline-block; max-width: 100%; white-space: pre-wrap; vertical-align: top; }
   #chartPreview .measure-cell strong { color: #171717 !important; }
-  #chartPreview .measure-cell span, #chartPreview .measure-cell em { color: #555 !important; } #chartPreview .ireal-chart, #chartPreview .measure-grid-chart { display: block; } #chartPreview .ireal-row { margin-bottom: 1px; } #chartPreview .measure-grid-row { margin-bottom: 16px; } #chartPreview .chart-section-label { margin-bottom: 10px; } #chartPreview .chart-section-label { color: #444; border-color: #bbb; background: transparent; }
+  #chartPreview .measure-cell span, #chartPreview .measure-cell em { color: #555 !important; } #chartPreview .ireal-chart, #chartPreview .measure-grid-chart { display: block; } #chartPreview .ireal-row { margin-bottom: 1px; } #chartPreview .measure-grid-row { margin-bottom: 6px; } #chartPreview .chart-section-label { margin-bottom: 10px; } #chartPreview .chart-section-label { color: #444; border-color: #bbb; background: transparent; }
+  /* Preserve chord glyph size while using page space for complete systems. */
+  #chartPreview .measure-cell { padding: 4px; gap: 1px; }
+  #chartPreview .measure-cell .measure-lyrics:empty { display: none; }
+  #chartPreview > .chordpro-chart { line-height: 1.22; padding: 6px; }
+  #chartPreview .measure-grid-row:nth-last-of-type(2),
+  #chartPreview .chordpro-system:nth-last-child(2) { break-after: avoid; page-break-after: avoid; }
   #barsTable { min-width: 0; width: 100%; color: #171717; }
   #barsTable tr { break-inside: avoid; }
   #barsTable input, #barsTable button { color: #171717 !important; background: white !important; }

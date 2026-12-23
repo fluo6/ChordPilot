@@ -33,7 +33,7 @@
     const result = id ? { ...value, id, path: id } : { ...value };
     if (cover) {
       result.cover = cover;
-      result.coverUrl = cover.url || result.coverUrl || "";
+      result.coverUrl = result.coverUrl || cover.url || "";
     }
     if (value.stems && typeof value.stems === "object") {
       result.stems = {

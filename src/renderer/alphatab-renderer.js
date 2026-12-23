@@ -326,7 +326,8 @@
   }
   function destroyAlphaTabChart(){
     if(!runtime)return;
-    runtime.resizeObserver?.disconnect();runtime.api?.destroy();runtime.sheet?.querySelector('.alpha-chart-print')?.remove();runtime=null;
+    const old=runtime;runtime=null;
+    old.cancelReady?.();old.resizeObserver?.disconnect();old.api?.destroy();old.sheet?.querySelector('.alpha-chart-print')?.remove();
   }
   function showAlphaTabError(container,error){
     destroyAlphaTabChart();
@@ -357,6 +358,7 @@
   async function renderAlphaTabChartPreview(container=elements.chartPreview){
     const kind=state.chartRenderer;
     if(!container||!['bass','drums','melody'].includes(kind))return;
+    if(container.clientWidth===0){destroyAlphaTabChart();return false;}
     let fixture;
     try{fixture=AlphaTabScore.buildFixture(kind);}catch(error){return showAlphaTabError(container,error);}
     const measures=fixture.measures.map(source=>[
@@ -392,6 +394,7 @@
     api.renderer.partialRenderFinished.on(partial=>{if(runtime===current&&typeof partial.renderResult==='string')current.partials.set(partial.id,partial);});
     const ready=new Promise((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(Error('alphaTab render timed out.')),30000);
+      current.cancelReady=()=>{clearTimeout(timeout);resolve();};
       api.error.on(error=>{
         clearTimeout(timeout);
         reject(normalizeAlphaTabError(error));

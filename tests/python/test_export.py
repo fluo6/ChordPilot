@@ -247,6 +247,24 @@ class ExportTests(unittest.TestCase):
                     ("root/root-step", "root/root-alter", "kind", "bass/bass-step", "bass/bass-alter")), expected)
                 self.assertEqual(h.find("kind").get("text"), symbol)
 
+    def test_musicxml_and_midi_preserve_uncommon_written_enharmonics(self):
+        from chordpilot_export_symbols import export_candidate
+        from chordpilot_midi import _accompaniment
+        for written, canonical, spelling in [
+            ("E♯7/B♯", "F7/C", ("E","1","B","1")),
+            ("C♭M7/F♭", "Bmaj7/E", ("C","-1","F","-1")),
+            ("fbm7/cb", "Em7/B", ("F","-1","C","-1")),
+        ]:
+            with self.subTest(written=written):
+                self.assertEqual(export_candidate(written), export_candidate(canonical))
+                h=chord_to_harmony(written)
+                self.assertEqual(h.tag, "harmony")
+                self.assertEqual(tuple(h.findtext(k) for k in
+                    ("root/root-step","root/root-alter","bass/bass-step","bass/bass-alter")),spelling)
+                self.assertTrue(_accompaniment([{"start":0,"end":2,"chord":written}]))
+                self.assertEqual(_accompaniment([{"start":0,"end":2,"chord":written}]),
+                                 _accompaniment([{"start":0,"end":2,"chord":canonical}]))
+
     def test_harmony_contains_root_and_accidental(self):
         harmony = chord_to_harmony("C#7")
         self.assertEqual(harmony.findtext("root/root-step"), "C")
