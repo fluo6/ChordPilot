@@ -353,11 +353,19 @@ function createWebApp({
     const media = await resolveMedia(req.body?.mediaId);
     const preview = await queue.enqueue("preview", async () => {
       const current = await resolveMedia(media.id);
-      const generated = await services.processAudioPreview({
-        audioPath: current.path,
-        semitones: req.body?.semitones,
-        tempoRate: req.body?.tempoRate
-      });
+      let generated;
+      try {
+        generated = await services.processAudioPreview({
+          audioPath: current.path,
+          semitones: req.body?.semitones,
+          tempoRate: req.body?.tempoRate
+        });
+      } catch (_error) {
+        // Decoder output can contain local paths. Keep the existing missing
+        // media error from resolveMedia distinct so it alone triggers relink.
+        throw new HttpError(422, "AUDIO_PREVIEW_FAILED",
+          "Could not render the audio preview. Check the recording and audio decoder, then try again.");
+      }
       return normalizePreview(generated);
     });
     res.json({ preview });

@@ -630,6 +630,9 @@ function createChordPilotServices({
           "-hide_banner",
           "-loglevel",
           "error",
+          // Preview uses the same strict decoding rule as a full audio export.
+          "-xerror",
+          "-abort_on", "empty_output_stream",
           "-i",
           sourcePath,
           "-vn",
@@ -648,13 +651,18 @@ function createChordPilotServices({
       child.stderr.on("data", (chunk) => {
         stderr += chunk.toString();
       });
-      child.on("error", reject);
+      const fail = error => {
+        fs.rmSync(outputPath, { force: true });
+        reject(error);
+      };
+      child.on("error", fail);
       child.on("close", (code) => {
         if (code !== 0) {
-          fs.rmSync(outputPath, { force: true });
-          reject(
-            new Error((stderr || `ffmpeg exited with code ${code}`).trim()),
-          );
+          fail(new Error((stderr || `ffmpeg exited with code ${code}`).trim()));
+          return;
+        }
+        if (!readableAudioFile(outputPath)) {
+          fail(new Error("Encoder did not produce an audio file."));
           return;
         }
         previews.add(outputPath);

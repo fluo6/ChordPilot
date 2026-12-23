@@ -12,7 +12,7 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false } = {}) {
   const handlers = new Map();
   const exportCalls = [];
   const chartExportCalls = [];
@@ -22,7 +22,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
   let serviceOptions;
   const services = {
     cleanup() {},
-    buildAudioPayload(file) { return {path: file}; },
+    buildAudioPayload(file) { return buildAudioPayload ? buildAudioPayload(file) : {path: file}; },
     relinkStudySources(...args) { relinks.push(args); },
     generateVocalPair: generate,
     async downloadYoutubeAudio() {
@@ -63,7 +63,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
       },
       async showSaveDialog(_window, payload) {
         saveDialogs.push(payload);
-        return { canceled: false, filePath: path.join(root, "export.wav") };
+        return cancelSave ? { canceled: true } : { canceled: false, filePath: path.join(root, "export.wav") };
       },
       async showOpenDialog() {
         return selections.length ? { canceled: false, filePaths: [selections.shift()] } : { canceled: true, filePaths: [] };
@@ -238,4 +238,41 @@ test("Electron file URLs encode sharps/percents/queries, chart export sanitizes 
   const configured = serviceOptions.pythonCandidates.find((c) => c.command === "custom-python");
   assert.ok(configured);
   assert.equal(configured.env.CHORDPILOT_FFMPEG, serviceOptions.env.CHORDPILOT_FFMPEG);
+});
+
+test("a superseded audio chooser cannot authorize a stale relink or erase the newer selection", async () => {
+  let started, finish;
+  const building = new Promise(resolve => started = resolve);
+  const {handlers,relinks} = loadElectronExportHandler({selections:["slow.wav","new.wav"], buildAudioPayload(file) {
+    if(file==="slow.wav")return new Promise(resolve=>{finish=resolve;started();});
+    return {path:file};
+  }});
+  const event={sender:{}},choose=handlers.get("audio:choose"),relink=handlers.get("audio:relinkStudySources");
+  const slow=choose(event);await building;
+  assert.equal((await choose(event)).path,"new.wav");
+  finish({path:"slow.wav"});assert.equal(await slow,null);
+  relink(event,"missing.wav","slow.wav");
+  relink(event,"missing.wav","new.wav");
+  assert.deepEqual(relinks,[["missing.wav","new.wav"]]);
+});
+
+test("a later cancelled chooser invalidates a still-building audio selection", async () => {
+  let started, finish;
+  const building = new Promise(resolve => started = resolve);
+  const {handlers,relinks} = loadElectronExportHandler({selections:["slow.wav"], buildAudioPayload() {
+    return new Promise(resolve=>{finish=resolve;started();});
+  }});
+  const event={sender:{}},choose=handlers.get("audio:choose");
+  const slow=choose(event);await building;
+  assert.equal(await choose(event),null);
+  finish({path:"slow.wav"});assert.equal(await slow,null);
+  handlers.get("audio:relinkStudySources")(event,"missing.wav","slow.wav");
+  assert.deepEqual(relinks,[]);
+});
+
+test("cancelled native audio and chart exports never call the encoding services", async () => {
+  const {handler,handlers,exportCalls,chartExportCalls}=loadElectronExportHandler({cancelSave:true});
+  assert.equal(await handler({}, {path:"source.wav"}),null);
+  assert.equal(await handlers.get("chart:export")({}, {chart:{title:"Test"},format:"txt"}),null);
+  assert.deepEqual(exportCalls,[]);assert.deepEqual(chartExportCalls,[]);
 });

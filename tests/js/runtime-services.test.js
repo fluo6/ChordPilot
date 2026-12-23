@@ -864,3 +864,42 @@ test("successful audio replacement commits only complete output and leaves no st
   assert.equal(fs.readFileSync(sourcePath, "utf8"), "original");
   assert.deepEqual(fs.readdirSync(root).sort(), before);
 });
+
+test("audio preview does not accept a successful encoder exit without a playable output", async t => {
+  const { root, options, services } = makeServices(t, {
+    spawnImpl() { return fakeChild(); }
+  });
+  const sourcePath = path.join(root,"source.wav");
+  fs.writeFileSync(sourcePath,"original");
+  await assert.rejects(services.processAudioPreview({audioPath:sourcePath,tempoRate:1.25}),/did not produce an audio file/);
+  assert.deepEqual(fs.readdirSync(options.previewDir),[]);
+  assert.equal(fs.readFileSync(sourcePath,"utf8"),"original");
+});
+
+test("audio preview uses strict decoder options so partial success is not presented as full playback", async t => {
+  const { root, options, services } = makeServices(t, {
+    spawnImpl(_command,args) {
+      const strict=args.includes("-xerror") && args[args.indexOf("-abort_on")+1]==="empty_output_stream";
+      return fakeChild({code:strict?1:0,stderr:strict?"damaged input":"",onSpawn:()=>fs.writeFileSync(args.at(-1),"partial audio")});
+    }
+  });
+  const sourcePath=path.join(root,"damaged.wav");
+  fs.writeFileSync(sourcePath,"source bytes");
+  await assert.rejects(services.processAudioPreview({audioPath:sourcePath}),/damaged input/);
+  assert.deepEqual(fs.readdirSync(options.previewDir),[]);
+  assert.equal(fs.readFileSync(sourcePath,"utf8"),"source bytes");
+});
+
+test("audio preview removes any partially created file when the encoder cannot launch", async t => {
+  const { root, options, services } = makeServices(t, {
+    spawnImpl(_command,args) {
+      const child=new EventEmitter();child.stderr=new EventEmitter();
+      queueMicrotask(()=>{fs.writeFileSync(args.at(-1),"partial");child.emit("error",new Error("launch failed"));child.emit("close",-2);});
+      return child;
+    }
+  });
+  const sourcePath=path.join(root,"source.wav");
+  fs.writeFileSync(sourcePath,"original");
+  await assert.rejects(services.processAudioPreview({audioPath:sourcePath}),/launch failed/);
+  assert.deepEqual(fs.readdirSync(options.previewDir),[]);
+});
