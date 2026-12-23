@@ -58,5 +58,10 @@ class SavedClickTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "6/8"):
             saved_click_events(c, "dotted-quarter")
 
+    def test_terminal_anchor_strip_still_requires_two_audible_pulses(self):
+        with self.assertRaisesRegex(ValueError, "beat times"):
+            saved_click_events({"duration": 1.0, "time_signature": "4/4", "beat_times": [0.0, 1.0],
+                                "bars": [{"start": 0.0}]}, "saved")
+
 if __name__ == '__main__':
     unittest.main()

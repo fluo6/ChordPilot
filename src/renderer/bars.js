@@ -71,7 +71,7 @@ function syncBarChordSummary(bar) {
   const events = barChordEvents(bar, barEndTime(state.chart.bars.indexOf(bar)));
   const dominant = summarizeChordEvents(events);
   if (!dominant) return;
-  for (const field of ["chord", "confidence", "chord_confidence", "pitch_confidence", "alternatives", "evidence", "bass_reference", "debug", "evidence_stale", "evidence_history"]) {
+  for (const field of ["chord", "confidence", "chord_confidence", "pitch_confidence", "alternatives", "evidence", "bass_reference", "debug", "evidence_stale", "evidence_history", "manual"]) {
     if (dominant[field] !== undefined) bar[field] = dominant[field];
     else delete bar[field];
   }
@@ -384,7 +384,9 @@ function chartRows(measuresPerRow = typeof chartBarsPerLine === 'function' ? cha
 }
 
 function displayChordSymbol(symbol, simplify = elements.simplifyChordsInput?.checked ?? state.chart?.analysis_engine?.options?.simplify_chords ?? true, key) {
-  const canonical = String(symbol || "N.C.").replace(/^[a-g]/, letter => letter.toUpperCase()).replace(/^([A-G][#b♯♭]?)M(7|9|13)(?=[#b♯♭/]|$)/, "$1maj$2");
+  const canonical = String(symbol || "N.C.").trim().replace(/^[a-g]/, letter => letter.toUpperCase())
+    .replace(/^([A-G][#b♯♭]?)(?:minor|min|mi|[-−–])(?=$|\d|add|maj|M|\()/i, "$1m")
+    .replace(/^([A-G][#b♯♭]?)M(7(?:[#♯]11)?|9|13|add9)(?=\/|$)/, (_, root, ext) => `${root}${ext === "add9" ? "add9" : `maj${ext}`}`);
   const visible = !simplify ? canonical : canonical.replace(/^([A-G][#b♯♭]?)9sus4(?=\/|$)/, (_, root) => `${root}7sus4`).replace(/^([A-G][#b♯♭]?)(maj(?:9|13)|m(?:9|11)|9|11|13|m?add9)(?=\/|$)/, (_, root, quality) => {
     const simple = quality.startsWith("maj") ? "maj7" : quality.startsWith("madd") ? "m" : quality === "add9" ? "" : quality.startsWith("m") ? "m7" : "7";
     return root + simple;
@@ -629,13 +631,13 @@ function irealChordParts(symbol) {
   let rest = (rootMatch[2] || "").trim();
   let quality = "";
 
-  if (/^maj/.test(rest)) {
-    rest = rest.replace(/^maj/, "^");
-  } else if (/^M/.test(rest)) {
-    if (/^M(?:7|9|13)(?:[#♯b♭]|$)/.test(rest)) rest = rest.replace(/^M/, "^");
-  } else if (/^(?:minor|min|mi|m(?!aj)|[-−–])/i.test(rest)) {
+  if (/^maj/i.test(rest)) {
+    rest = rest.replace(/^maj/i, "^");
+  } else if (/^(?:[Mm][Ii][Nn](?:[Oo][Rr])?|[Mm][Ii]|m(?!aj)|[-−–])/.test(rest)) {
     quality = "-";
-    rest = rest.replace(/^(?:minor|min|mi|m(?!aj)|[-−–])/i, "");
+    rest = rest.replace(/^(?:[Mm][Ii][Nn](?:[Oo][Rr])?|[Mm][Ii]|m(?!aj)|[-−–])/, "");
+  } else if (/^M(?:7(?:[#♯]11)?|9|13)$/.test(rest)) {
+    rest = rest.replace(/^M/, "^");
   } else if (/^(?:dim|°)/i.test(rest)) {
     quality = "o";
     rest = rest.replace(/^(?:dim|°)/i, "");
@@ -961,7 +963,7 @@ function renderChartPreview() {
   elements.barsTable.classList.toggle("hidden", !showTable);
   elements.chartPreview.classList.toggle("hidden", showTable);
   if (['bass','drums','melody'].includes(renderer) && hasChart()) {
-    if (elements.chartPreview.clientWidth === 0) { destroyAlphaTabChart(); return; }
+    if (elements.chartPreview.clientWidth === 0) { destroyAlphaTabChart(); elements.chartPreview.replaceChildren?.(); return; }
     renderAlphaTabChartPreview();
     return;
   }

@@ -8,9 +8,11 @@ function melodyChordEvents(events,clean=true) {
   for(const event of events){
     let symbol=String(event.chord||'N.C.');
     if(clean){
-      symbol=symbol.replace(/^([A-G][#b]?)(m?)6\/9(?=\/|$)/,(_,root,minor)=>`${root}${minor}6`);
-      const parts=/^([A-G][#b]?)(.*?)\/([A-G][#b]?)$/.exec(symbol);
-      if(parts&&parts[1]===parts[3])symbol=parts[1]+parts[2];
+      const normNote=n=>String(n||'').replaceAll('♭','b').replaceAll('♯','#').replace(/^[a-g]/,c=>c.toUpperCase());
+      symbol=symbol.trim()
+        .replace(/^([A-Ga-g][#b♯♭]?)(m|[-−–]|M)?6\/9(?=\/|$)/,(_,root,q)=>`${root}${q==='M'?'':q||''}6`);
+      const parts=/^([A-Ga-g][#b♯♭]?)(.*?)\/([A-Ga-g][#b♯♭]?)$/.exec(symbol);
+      if(parts&&normNote(parts[1])===normNote(parts[3]))symbol=parts[1]+parts[2];
     }
     const label=displayChordSymbol(symbol,clean),previous=result.at(-1);
     if(clean&&previous?.label===label&&Math.abs(previous.end-event.start)<.001){

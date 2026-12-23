@@ -65,7 +65,7 @@ function canEditChartFromKeyboard() {
 
 function handleKeyboardShortcut(event) {
   // Modified keys belong to the OS/browser (Ctrl+A/S/D, etc.), not chart edits.
-  if (event.target?.closest?.("dialog[open]")) return;
+  if (event.target?.closest?.("dialog[open]") || (typeof document !== "undefined" && document.querySelector?.("dialog[open]"))) return;
   if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || (typeof state !== "undefined" && state.loadingCount > 0)) return;
   if (typeof state !== "undefined" && event.key.toLowerCase() === "escape" && state.study?.selectionAnchor !== null && state.study?.selectionAnchor !== undefined && !isTypingTarget(event.target)) {
     state.study.selectionAnchor = null; state.study.selectMode = false;

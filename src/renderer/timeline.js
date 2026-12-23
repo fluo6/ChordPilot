@@ -201,7 +201,7 @@ function buildLane(lane, options) {
   if (options.type === "chord") {
     body.addEventListener("pointermove", (event) => updateChordBoundaryDrag(event, body));
     body.addEventListener("pointerup", (event) => finishChordBoundaryDrag(event, body));
-    body.addEventListener("pointercancel", (event) => finishChordBoundaryDrag(event, body));
+    body.addEventListener("pointercancel", (event) => cancelChordBoundaryDrag(event, body));
     body.addEventListener("lostpointercapture", (event) => cancelChordBoundaryDrag(event, body));
   }
   if (options.type === "waveform") {
@@ -363,7 +363,7 @@ function updateChordBoundaryDrag(event, body) {
   const drag = state.chordBoundaryDrag;
   if (!drag || drag.body !== body || drag.pointerId !== event.pointerId) return;
   if (!chordBoundaryDragIsCurrent(drag)) {
-    rollbackChordBoundaryDrag(drag);
+    if (rollbackChordBoundaryDrag(drag)) renderBars();
     return;
   }
   event.preventDefault();
@@ -396,7 +396,7 @@ function finishChordBoundaryDrag(event, body) {
   const drag = state.chordBoundaryDrag;
   if (!drag || drag.body !== body || drag.pointerId !== event.pointerId) return;
   if (!chordBoundaryDragIsCurrent(drag)) {
-    rollbackChordBoundaryDrag(drag);
+    if (rollbackChordBoundaryDrag(drag)) renderBars();
     return;
   }
   event.preventDefault(); event.stopPropagation();

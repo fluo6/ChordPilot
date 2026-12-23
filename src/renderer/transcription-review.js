@@ -115,7 +115,8 @@ function resetTranscriptionCorrection(chart,bar,end,kind) {
     const dominant=bar.chord_events.reduce((a,b)=>b.end-b.start>a.end-a.start?b:a);
     bar.chord=dominant.chord;
     for(const field of ['confidence','chord_confidence','pitch_confidence','alternatives','evidence','bass_reference','debug','evidence_stale','evidence_history','manual']) {
-      if(dominant[field]===undefined)delete bar[field];else bar[field]=dominant[field];
+      if(dominant[field]===undefined)delete bar[field];
+      else bar[field]=typeof dominant[field]==='object' && dominant[field]!==null ? JSON.parse(JSON.stringify(dominant[field])) : dominant[field];
     }
   }
   if(bar.transcription_review)delete bar.transcription_review[kind];

@@ -172,6 +172,7 @@ function registerChartPlayback() {
       if (event.target === activePreview || event.target === interactionHost) suspendChartFollow();
     });
     interactionHost.addEventListener('keydown', event => {
+      if (event.defaultPrevented) return;
       if (['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(event.key)) suspendChartFollow();
     });
     window.addEventListener?.('resize',refreshChartFollow);
@@ -180,7 +181,8 @@ function registerChartPlayback() {
     let previousWidth = 0;
     elements.chartPreview._chartResizeObserver = new ResizeObserver(entries => {
       const width = Math.round(entries[0].contentRect.width);
-      if (width <= 0 || width === previousWidth) return;
+      if (width <= 0) { previousWidth = 0; return; }
+      if (width === previousWidth) return;
       previousWidth = width;
       requestAnimationFrame(refreshChartFollow);
     });

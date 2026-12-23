@@ -135,7 +135,7 @@ function renderSpreadsheetChart(container) {
   const meta = document.createElement('p'), settings = spreadsheetChartSettings(state.spreadsheetChart);
   const key = state.chart.key || state.chart.detected_key || state.chart.native_key || '';
   meta.textContent = `${key || 'Key unknown'} · ${state.chart.time_signature || '4/4'} · ${state.chart.tempo || '?'} BPM · ${settings.beatsPerCell} beat(s) per cell`;
-  if (settings.roots === 'tonic' && !/^([A-Ga-g][#b♯♭]?)(?:\s*(m|M|minor|major))?$/i.test(String(key).trim()))
+  if (settings.roots === 'tonic' && !/^([A-Ga-g][#b♯♭]?)(?:\s*(m|M|[Mm][Ii][Nn][Oo][Rr]|[Mm][Aa][Jj][Oo][Rr]))?$/.test(String(key).trim()))
     meta.textContent += ' · Set a valid song key to display number roots; letter roots are preserved meanwhile.';
   sheet.append(title, meta, spreadsheetChartTable(spreadsheetChartModel(), true));
   container.append(sheet);

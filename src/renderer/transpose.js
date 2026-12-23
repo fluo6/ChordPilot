@@ -37,7 +37,7 @@ function transposePitchName(note, semitones) {
 }
 
 function keyOffsetBetween(sourceKey, targetKey) {
-  const keyRoot = (value) => String(value || "").trim().match(/^([A-Ga-g][#b♯♭]?)(?:\s*(?:m|M|minor|major))?$/i)?.[1] || "";
+  const keyRoot = (value) => String(value || "").trim().match(/^([A-Ga-g][#b♯♭]?)(?:\s*(?:m|M|[Mm][Ii][Nn][Oo][Rr]|[Mm][Aa][Jj][Oo][Rr]))?$/)?.[1] || "";
   const sourceRoot = keyRoot(sourceKey);
   const targetRoot = keyRoot(targetKey);
   if (!sourceRoot || !targetRoot) {
@@ -237,7 +237,8 @@ function transposeChordText(symbol, semitones) {
     return "";
   }
   const text = String(symbol);
-  if (!text || semitones === 0 || /^\s*(N\.?C\.?|\/)\s*$/i.test(text)) {
+  const offset = wrapTransposeOffset(semitones);
+  if (!text || offset === 0 || /^\s*(N\.?C\.?|\/)\s*$/i.test(text)) {
     return text;
   }
   return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b♯♭]?)(?=$|[\s)\]}|,;/:+0-9#bo°øΔ−–-]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {

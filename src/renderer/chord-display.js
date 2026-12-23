@@ -30,7 +30,7 @@ function formatChordDisplayParts(symbol, key = state.chart?.key || state.chart?.
   if (Object.hasOwn(major, parts.quality)) parts.quality = major[parts.quality];
   parts.quality = parts.quality.replace(/^(m?)6(?:9|add9)$/, '$16/9');
   if (parts.root === 'N.C.') return parts;
-  const keyMatch = /^([A-Ga-g][#b]?)(?:\s*(m|M|minor|major))?$/i.exec(String(key).trim().replaceAll('♯','#').replaceAll('♭','b'));
+  const keyMatch = /^([A-Ga-g][#b]?)(?:\s*(m|M|[Mm][Ii][Nn][Oo][Rr]|[Mm][Aa][Jj][Oo][Rr]))?$/.exec(String(key).trim().replaceAll('♯','#').replaceAll('♭','b'));
   let tonic = keyMatch ? chordDisplayPitch(keyMatch[1][0].toUpperCase() + keyMatch[1].slice(1)) : null;
   if (tonic !== null && settings.roots === 'relative' && (keyMatch[2] === 'm' || keyMatch[2]?.toLowerCase() === 'minor')) tonic = (tonic + 3) % 12;
   const number = note => {

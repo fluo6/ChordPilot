@@ -401,7 +401,7 @@ function createChordPilotServices({
         let result = null;
         try {
           if (code === 0 && readableAudioFile(temporary)) {
-            if (!readableAudioFile(coverPath)) fs.renameSync(temporary, coverPath);
+            if (!readableAudioFile(coverPath)) { try { fs.renameSync(temporary, coverPath); } catch (_) {} }
             if (readableAudioFile(coverPath)) result = coverPath;
           }
         } catch (_) { /* Artwork is optional; the audio remains usable. */ }

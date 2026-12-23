@@ -320,6 +320,7 @@ function finishJob(job, message, status = "done") {
 function setView(view) {
   document.body.dataset.view = view;
   if (view !== state.currentView && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (view !== "song" && typeof cancelActiveStudyWaveDrag === "function") cancelActiveStudyWaveDrag();
   if (view !== "song" && typeof stopStudyPlayback === "function") stopStudyPlayback();
   updateProjectNavigation();
   if (view === "song" && !hasProject()) {
@@ -347,6 +348,7 @@ function setEditorPanel(name) {
   // Keep saved Song routes and existing callers compatible with the consolidated Timeline.
   name = !name || name === "arrange" ? "analysis" : name;
   if (name !== state.editorPanel && typeof cancelActiveChordBoundaryDrag === "function") cancelActiveChordBoundaryDrag();
+  if (name !== "study" && typeof cancelActiveStudyWaveDrag === "function") cancelActiveStudyWaveDrag();
   if (name !== "study" && typeof stopStudyPlayback === "function") stopStudyPlayback();
   state.editorPanel = name;
   if(state.editorPanel!=="analysis"&&typeof setAnalysisSetupOpen==='function')setAnalysisSetupOpen(false,false);
@@ -1163,7 +1165,7 @@ function createInput(value, onChange, className, ariaLabel) {
     else before = input.value;
   });
   input.addEventListener("keydown", event => {
-    if (event.key !== "Enter" && event.key !== "Escape") return;
+    if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
     event.preventDefault();
     if (event.key === "Escape") { cancelled = true; input.value = before; }
     input.blur();

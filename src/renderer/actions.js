@@ -95,33 +95,33 @@ async function startFromYoutubeLink(event) {
   const current = captureProjectOpenScope();
   const finishLoading = beginLoading("Preparing YouTube download...");
   let applying = false;
-  elements.youtubeStartBtn.disabled = true;
-  elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
-  setStatus("Downloading YouTube audio...");
-  clearLog();
 
   try {
+    elements.youtubeStartBtn.disabled = true;
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Checking YouTube tools...";
+    setStatus("Downloading YouTube audio...");
+    clearLog();
     const audio = await window.chordPilot.downloadYoutubeAudio(url);
     if (!current()) return;
     if (!audio) {
-      elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
+      if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Setup cancelled. Click Start From Link when you’re ready.";
       setStatus("YouTube setup cancelled");
       return;
     }
     applying = true;
     startProjectWithAudio(audio, "YouTube audio loaded");
     elements.youtubeUrlInput.value = "";
-    elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   } catch (error) {
     if (!applying && !current()) return;
-    elements.youtubeSourceHint.textContent = "Download failed.";
+    if (elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Download failed.";
     const message = String(error.message || "YouTube download failed.").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
     setStatus(message);
     showErrorDialog("YouTube Download Error", message);
   } finally {
-    if (!applying && !current()) elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
     elements.youtubeStartBtn.disabled = false;
     finishLoading();
+    if (!applying && !current() && elements.youtubeSourceHint) elements.youtubeSourceHint.textContent = "Downloads audio as MP3, then opens it as a new project.";
   }
 }
 

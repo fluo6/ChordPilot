@@ -136,9 +136,14 @@ function referenceFrom(value) {
 
 function safeSessionStem(stem) {
   const safe = redactPaths(stem);
-  if (safe && typeof safe === "object") {
+  if (safe && typeof safe === "object" && !Array.isArray(safe)) {
     if (!UUID_PATTERN.test(String(safe.id || ""))) delete safe.id;
-    if (typeof safe.name === "string") safe.name = sanitizeName(safe.name.split(/[\\/]/).pop(), "stem");
+    if (typeof safe.name === "string") {
+      if (safe.name.trim()) safe.name = sanitizeName(safe.name.split(/[\\/]/).pop(), "stem");
+      else delete safe.name;
+    }
+    if ("extension" in safe && !(typeof safe.extension === "string" && /^[a-z0-9]+$/i.test(safe.extension))) delete safe.extension;
+    if ("kind" in safe && !["source","stem","preview","cover","export","generated"].includes(safe.kind)) delete safe.kind;
   }
   return safe;
 }
@@ -684,7 +689,8 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
 
   async function normalizeSessionStems(stems, kind = "stem") {
     if (!Array.isArray(stems)) return stems;
-    return Promise.all(stems.map(async (stem) => {
+    const valid = stems.filter(stem => stem && typeof stem === "object" && !Array.isArray(stem));
+    return Promise.all(valid.map(async (stem) => {
       const media = await normalizeSessionMedia(stem, kind);
       const safeStem = safeSessionStem(stem);
       const ref = media ? referenceFrom(media) : referenceFrom(stem);
@@ -739,7 +745,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
 
   function hydrateStemList(stems, kind = "stem") {
     if (!Array.isArray(stems)) return stems;
-    return stems.map((stem) => {
+    return stems.filter(stem => stem && typeof stem === "object" && !Array.isArray(stem)).map((stem) => {
       const media = hydrateMedia(stem, kind);
       if (!media) return media;
       const safe = safeSessionStem(stem);
@@ -762,7 +768,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
     if (session?.audioPreview) {
       const preview = hydrateMedia(session.audioPreview, "preview");
-      hydrated.audioPreview = { ...redactPaths(session.audioPreview), ...preview };
+      hydrated.audioPreview = { ...safeSessionStem(session.audioPreview), ...preview };
       if (preview && Object.hasOwn(preview, "path")) {
         privatePath(hydrated.audioPreview, preview.path);
       }

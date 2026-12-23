@@ -34,6 +34,8 @@ def saved_click_events(chart, grouping):
     # the half-open source recording. Do not synthesize an extra click.
     if round(beats[-1] * RATE) == round(duration * RATE):
         beats = beats[:-1]
+    if len(beats) < 2:
+        raise ValueError("Saved beat times must be valid and strictly increasing.")
     if not isinstance(bars, list) or any(not isinstance(bar, dict) for bar in bars):
         raise ValueError("Saved bar anchors are required.")
     starts = [bar.get("start") for bar in bars]
