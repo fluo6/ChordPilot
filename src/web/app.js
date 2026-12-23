@@ -180,7 +180,8 @@ function createWebApp({
         }
       }
     }),
-    limits: { fileSize: sessionUploadLimitBytes, files: 1, fields: 0, parts: 2 }
+    // Busboy signals truncation upon reaching fileSize, including at EOF.
+    limits: { fileSize: sessionUploadLimitBytes + 1, files: 1, fields: 0, parts: 2 }
   });
 
   async function resolveMedia(id) {

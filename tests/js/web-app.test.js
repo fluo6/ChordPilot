@@ -1697,6 +1697,27 @@ test("large multipart chart export uses the same format and preserves musical ev
   assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
 });
 
+test("session and chart uploads accept the exact configured byte limit", async t => {
+  const runtime = await startTestServer(t, {
+    sessionUploadLimitBytes: 1024,
+    services: { async exportChart({ outputPath }) { fs.writeFileSync(outputPath, "chart"); } }
+  });
+  const chart = { title: "F#m", bars: [] };
+  for (const [route, field, data] of [
+    ["/api/sessions/import", "session", { app: "ChordPilot", version: 1, chart }],
+    ["/api/exports/chart", "chart", { chart, format: "txt" }]
+  ]) {
+    for (const [size, status] of [[1024, 200], [1025, 413]]) {
+      const form = new FormData();
+      form.append(field, new Blob([JSON.stringify(data).padEnd(size)]), field + ".json");
+      const response = await fetch(runtime.url + route, { method: "POST", body: form });
+      assert.equal(response.status, status, field + " " + size);
+      await response.text();
+      assert.deepEqual(fs.readdirSync(path.join(runtime.root, "data", "tmp")), []);
+    }
+  }
+});
+
 test("malformed or oversized multipart chart upload never starts export and cleans temporary files", async t => {
   let calls=0;const runtime=await startTestServer(t,{sessionUploadLimitBytes:1024,services:{async exportChart(){calls++;}}});
   for(const [content,expected] of [["{",400],["x".repeat(1025),413]]){

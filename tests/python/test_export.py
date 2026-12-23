@@ -241,6 +241,40 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(measure.findtext("attributes/time/beats"), "2")
         self.assertEqual(measure.findtext("note/duration"), "192")
 
+    def test_chart_export_does_not_overwrite_its_input_or_a_linked_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            source.write_text(json.dumps(CHART), encoding="utf8")
+            original = root / "recording.wav"
+            original.write_bytes(b"original audio")
+            destination = root / "output.txt"
+            destination.hardlink_to(original)
+            export_chart(str(source), "txt", str(destination))
+            self.assertEqual(original.read_bytes(), b"original audio")
+            self.assertIn(CHART["title"], destination.read_text(encoding="utf8"))
+            with self.assertRaisesRegex(ValueError, "separate"):
+                export_chart(str(source), "txt", str(source))
+            self.assertEqual(json.loads(source.read_bytes()), CHART)
+
+    def test_partial_csv_failure_preserves_previous_export_and_cleans_staging(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            source.write_text(json.dumps(CHART), encoding="utf8")
+            destination = root / "previous.csv"
+            destination.write_bytes(b"previous export")
+
+            def interrupted_write(chart, output):
+                output.write_bytes(b"partial")
+                raise OSError("disk full")
+
+            with patch("chordpilot_export.write_csv", interrupted_write), self.assertRaisesRegex(OSError, "disk full"):
+                export_chart(str(source), "csv", str(destination))
+            self.assertEqual(destination.read_bytes(), b"previous export")
+            self.assertEqual(set(root.iterdir()), {source, destination})
+
     def test_export_chart_supports_all_formats_and_rejects_unknown(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

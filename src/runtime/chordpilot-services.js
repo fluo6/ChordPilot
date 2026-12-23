@@ -12,6 +12,23 @@ function pathToFileUrl(filePath) {
   return pathToFileURL(path.resolve(String(filePath || ""))).href;
 }
 
+// Keep desktop saves in invocation order even when an earlier session is much larger.
+function writeFileAtomicallySync(destination, data) {
+  const temporaryPath = path.join(path.dirname(destination), `.chordpilot-${crypto.randomUUID()}.part`);
+  const handle = fs.openSync(temporaryPath, "wx");
+  try {
+    try {
+      fs.writeFileSync(handle, data);
+    } finally {
+      fs.closeSync(handle);
+    }
+    fs.renameSync(temporaryPath, destination);
+  } catch (error) {
+    fs.rmSync(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
 function sameFilePath(left, right) {
   const normalize = (value) => {
     try { return fs.realpathSync.native(value); } catch { return path.resolve(value); }
@@ -687,7 +704,9 @@ function createChordPilotServices({
       await new Promise((resolve, reject) => {
         const child = spawn(
           ffmpegPath,
-          ["-y", "-hide_banner", "-loglevel", "error", "-i", inputPath, "-vn",
+          // A damaged input can otherwise exit successfully with only a prefix of the track.
+          ["-y", "-hide_banner", "-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
+            "-i", inputPath, "-vn",
             ...audioExportArgsForExtension(extension), stagedPath],
           { windowsHide: true },
         );
@@ -1049,16 +1068,10 @@ function createChordPilotServices({
   }
 
   async function writeSessionFile(sessionPath, session) {
-    const temporaryPath = `${sessionPath}.${crypto.randomUUID()}.part`;
-    try {
-      const payload = session?.chart?.stems ? {
-        ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
-      } : session;
-      fs.writeFileSync(temporaryPath, JSON.stringify(payload, null, 2), { encoding: "utf8", flag: "wx" });
-      fs.renameSync(temporaryPath, sessionPath);
-    } finally {
-      if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
-    }
+    const payload = session?.chart?.stems ? {
+      ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
+    } : session;
+    writeFileAtomicallySync(sessionPath, JSON.stringify(payload, null, 2));
     return { path: sessionPath };
   }
 
@@ -1118,6 +1131,7 @@ function createChordPilotServices({
 }
 
 module.exports = {
+  writeFileAtomicallySync,
   validateStudyInputs,
   createChordPilotServices,
   buildAudioPreviewFilter,

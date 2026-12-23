@@ -234,6 +234,15 @@ test("session file operations round-trip JSON without Electron", async (t) => {
   assert.equal((await services.readSessionFile(filename)).session.version, 1);
 });
 
+test("consecutive desktop session saves keep the most recent edit", async t => {
+  const { root, services } = makeServices(t);
+  const file = path.join(root, "session.json");
+  const first = services.writeSessionFile(file, { title: "old", notes: "x".repeat(4 * 1024 * 1024) });
+  const last = services.writeSessionFile(file, { title: "new" });
+  await Promise.all([first, last]);
+  assert.equal(JSON.parse(fs.readFileSync(file)).title, "new");
+});
+
 test("failed session replacement preserves the previous JSON and removes its temporary file", async (t) => {
   const { root, services } = makeServices(t);
   const filename = path.join(root, "session.json");
@@ -273,7 +282,8 @@ test("audio export converts to the selected path without choosing a destination"
   });
   assert.equal(calls[0].command, "ffmpeg");
   assert.deepEqual(calls[0].args, [
-    "-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-vn",
+    "-y", "-hide_banner", "-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
+    "-i", sourcePath, "-vn",
     "-codec:a", "libmp3lame", "-b:a", "192k", calls[0].args.at(-1)
   ]);
   assert.equal(path.extname(calls[0].args.at(-1)), ".mp3");
@@ -813,6 +823,28 @@ test("failed encoder preserves an existing destination, the source, and removes 
   assert.equal(fs.readFileSync(sourcePath, "utf8"), "original");
   assert.equal(fs.readFileSync(outputPath, "utf8"), "previous good export");
   assert.deepEqual(fs.readdirSync(root).sort(), before);
+});
+
+test("a late source alias or missing encoder output never replaces the destination", async t => {
+  let changeDestination = false;
+  const { root, services } = makeServices(t, {
+    spawnImpl(_command, args) {
+      return fakeChild({ onSpawn() {
+        if (!changeDestination) return;
+        fs.writeFileSync(args.at(-1), "encoded");
+        fs.linkSync(sourcePath, outputPath);
+      } });
+    }
+  });
+  const sourcePath = path.join(root, "source.wav");
+  const outputPath = path.join(root, "result.wav");
+  fs.writeFileSync(sourcePath, "original");
+  await assert.rejects(services.exportAudioTrack({ sourcePath, outputPath }), /did not produce/);
+  assert.equal(fs.existsSync(outputPath), false);
+  changeDestination = true;
+  await assert.rejects(services.exportAudioTrack({ sourcePath, outputPath }), /different destination/);
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "original");
+  assert.equal(fs.readdirSync(root).some(name => name.startsWith(".chordpilot-export-")), false);
 });
 
 test("successful audio replacement commits only complete output and leaves no staging", async t => {
