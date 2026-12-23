@@ -39,7 +39,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
   };
   class FakeBrowserWindow {
     constructor() {
-      this.webContents = { openDevTools() {}, send() {} };
+      this.webContents = { openDevTools() {}, send() {}, async printToPDF() { return Buffer.from("%PDF-test"); } };
     }
 
     loadFile() {}
@@ -101,6 +101,20 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
   }, { filename });
   return { handler: handlers.get("audio:exportTrack"), exportCalls, chartExportCalls, saveDialogs, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks, serviceOptions };
 }
+
+test("PDF export replaces only the chosen link and leaves the original recording alone", async t => {
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "chordpilot-pdf-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { handlers } = loadElectronExportHandler({ root });
+  const recording = path.join(root, "original.wav");
+  const selected = path.join(root, "export.wav");
+  fs.writeFileSync(recording, "audio");
+  fs.linkSync(recording, selected);
+  await handlers.get("chart:export")({}, { chart: { title: "Test" }, format: "pdf" });
+  assert.equal(fs.readFileSync(recording, "utf8"), "audio");
+  assert.equal(fs.readFileSync(selected, "utf8"), "%PDF-test");
+  assert.equal(fs.readdirSync(root).length, 2);
+});
 
 test("only the choosing window can apply its latest audio selection once", async () => {
   const {handlers, relinks} = loadElectronExportHandler({selections: ["first.wav", "second.wav"]});

@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard } = re
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { createChordPilotServices, pathToFileUrl, safeFileName, shouldShowBackendLog } = require("../runtime/chordpilot-services");
+const { createChordPilotServices, pathToFileUrl, safeFileName, shouldShowBackendLog, writeFileAtomicallySync } = require("../runtime/chordpilot-services");
 const { createYoutubeSetup } = require("./youtube-setup");
 const { createSessionFiles } = require("./session-files");
 
@@ -251,7 +251,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
   if (result.canceled || !result.filePath) return null;
   if (format === 'pdf') {
     const pdf = await mainWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
-    await fs.promises.writeFile(result.filePath, pdf);
+    writeFileAtomicallySync(result.filePath, pdf);
     return { ok: true, path: result.filePath, format };
   }
   return services.exportChart({ chart, format, outputPath: result.filePath });

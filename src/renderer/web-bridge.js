@@ -95,11 +95,11 @@
   }
 
   async function importSessionFile(file) {
-    // Desktop saves are pretty-printed and may exceed the disk-upload limit
-    // even though the complete compact JSON fits. Keep the server cap intact.
-    const limit = 32 * 1024 * 1024;
-    if (file?.size >= limit) {
-      if (file.size > 96 * 1024 * 1024) throw new Error("Session file is too large to import in the browser.");
+    // Compact large pretty-printed desktop saves, but let the server
+    // enforce its configured upload limit rather than the old 32 MiB cap.
+    const limit = 128 * 1024 * 1024;
+    if (file?.size >= 32 * 1024 * 1024) {
+      if (file.size > limit) throw new Error("Session file is too large to import in the browser.");
       let session;
       try { session = JSON.parse(await file.text()); }
       catch (_error) { throw new Error("Session data is invalid."); }
@@ -109,7 +109,7 @@
       }
       file = new Blob([JSON.stringify(session)], { type: "application/json" });
       session = null;
-      if (file.size >= limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
+      if (file.size > limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
     }
     return browserSession(await uploadFile("/api/sessions/import", "session", file));
   }
@@ -252,7 +252,11 @@
     },
 
     async exportChart(chart, format) {
-      const result = await postJson("/api/exports/chart", { chart, format });
+      const json = JSON.stringify({ chart, format });
+      const file = new Blob([json], {type: "application/json"});
+      const result = file.size > 10 * 1024 * 1024
+        ? await uploadFile("/api/exports/chart", "chart", file)
+        : await requestJson("/api/exports/chart", {method:"POST",headers:{"Content-Type":"application/json"},body:json});
       await downloadFrom(result.downloadUrl, result.filename);
       return { path: mediaIdFromUrl(result.downloadUrl), format: result.format };
     },
@@ -266,7 +270,7 @@
         : await requestJson("/api/sessions", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: json
         });
-      await downloadFrom(result.downloadUrl, "chordpilot-session.chordpilot-session.json");
+      await downloadFrom(result.downloadUrl, result.filename || "chordpilot-session.chordpilot-session.json");
       return { path: result.id };
     },
 

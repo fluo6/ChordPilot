@@ -532,3 +532,22 @@ test("zero byte staging files are not committed or registered as media", async t
   assert.deepEqual(fs.readdirSync(path.join(root,"media")),[]);
   assert.deepEqual(fs.readdirSync(path.join(root,"generated")),[]);
 });
+
+test("HQ accompaniment provenance survives storage while path-like source values remain redacted", async t => {
+  const { storage } = await makeStorage(t);
+  const label = "other/accompaniment stem";
+  const saved = await storage.saveSession({
+    app:"ChordPilot",version:1,chart:{bars:[{chord_events:[
+      {chord:"Dm7",evidence:{source:label},debug:{cells:[{evidence:{source:label}}]}},
+      {chord:"G7",evidence:{source:"private/accompaniment.wav"}},
+      {chord:"Cmaj7",evidence:{source:"other/accompaniment stem/private.wav"}}
+    ]}]}
+  });
+  for (const payload of [saved.session,(await storage.openSession(saved.id)).session,storage.portableSession(saved.id)]) {
+    const events=payload.chart.bars[0].chord_events;
+    assert.equal(events[0].evidence.source,label);
+    assert.equal(events[0].debug.cells[0].evidence.source,label);
+    assert.equal(events[1].evidence.source,undefined);
+    assert.equal(events[2].evidence.source,undefined);
+  }
+});

@@ -638,11 +638,10 @@ test("large pretty native session imports by compacting whitespace without chang
 });
 
 test("oversized native import still enforces compact size and rejects malformed data", async () => {
-  const oversized = new Blob([JSON.stringify({app:"ChordPilot",version:1,chart:{notes:"x".repeat(32*1024*1024)}})]);
   const malformed = new Blob(["{"," ".repeat(32*1024*1024)]);
   const nonSession = new Blob([JSON.stringify({not:"ChordPilot"})," ".repeat(33*1024*1024)]);
   let uploaded=0;
-  for (const [file,pattern] of [[oversized,/too large even without formatting/],[malformed,/invalid/],[nonSession,/invalid/],[{size:97*1024*1024,text:()=>{throw Error("must not read")}},/too large to import/]]) {
+  for (const [file,pattern] of [[malformed,/invalid/],[nonSession,/invalid/],[{size:129*1024*1024,text:()=>{throw Error("must not read")}},/too large to import/]]) {
     const runtime=bridgeEnvironment({
       window:{chordPilotSessionDialog:{choose:opts=>opts.onImport(file)}},
       fetch:async url=>{if(url==="/api/sessions/import")uploaded++;return response({sessions:[]});}
@@ -650,4 +649,30 @@ test("oversized native import still enforces compact size and rejects malformed 
     await assert.rejects(runtime.bridge.openSession(),pattern);
   }
   assert.equal(uploaded,0);
+});
+
+test("large compact desktop sessions reach the new bounded server instead of the old 32 MiB client cap", async () => {
+  const session={app:"ChordPilot",version:1,chart:{title:"Large full analysis",notes:"x".repeat(34*1024*1024)}};
+  const file=new Blob([JSON.stringify(session)],{type:"application/json"});
+  let uploaded;
+  const runtime=bridgeEnvironment({window:{chordPilotSessionDialog:{choose:opts=>opts.onImport(file)}},
+    fetch:async(url,init)=>{if(url==="/api/sessions/import"){uploaded=init.body.entries[0][1];return response({id:"big",session:JSON.parse(await uploaded.text())});}return response({sessions:[]});}});
+  const opened=await runtime.bridge.openSession();
+  assert.equal(opened.session.chart.notes.length,session.chart.notes.length);
+  assert.ok(uploaded.size>32*1024*1024);
+});
+
+test("large charts use a bounded disk upload without dropping evidence or changing export format", async () => {
+  const chart={title:"Big chart",bars:[{chord:"F#m7",evidence:{source:"other/accompaniment stem"}}],debug:"x".repeat(11*1024*1024)};
+  const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return url==="/api/exports/chart"?response({downloadUrl:"/api/media/chart",filename:"big.json",format:"json"}):response({bytes:"chart"});}});
+  await runtime.bridge.exportChart(chart,"json");
+  assert.ok(runtime.calls[0][1].body.entries,"Expected a multipart upload, not a huge JSON request");
+  const file=runtime.calls[0][1].body.entries[0][1],payload=JSON.parse(await file.text());
+  assert.equal(payload.format,"json");assert.equal(payload.chart.debug.length,chart.debug.length);assert.equal(payload.chart.bars[0].evidence.source,"other/accompaniment stem");
+});
+
+test("web session downloads use the stored server-provided title-based filename", async () => {
+  const runtime=bridgeEnvironment({fetch:async url=>url==="/api/sessions"?response({id:"id",filename:"我是愤怒 2.0.chordpilot-session.json",downloadUrl:"/api/sessions/id/download"}):response({bytes:"session"})});
+  await runtime.bridge.saveSession({app:"ChordPilot",version:1,chart:{title:"我是愤怒 2.0"}});
+  assert.equal(runtime.anchors[0].download,"我是愤怒 2.0.chordpilot-session.json");
 });

@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       CHORDPILOT_UPLOAD_LIMIT_BYTES: "${CHORDPILOT_UPLOAD_LIMIT_BYTES:-536870912}"
+      CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES: "${CHORDPILOT_SESSION_UPLOAD_LIMIT_BYTES:-100663296}"
     volumes:
       - chordpilot-data:/data
       - ./src:/app/src:ro

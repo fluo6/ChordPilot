@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import tempfile
+
 from chordpilot_common import *
 from chordpilot_structure import project_sections
 from chordpilot_chords import parse_candidate_symbol
@@ -204,7 +206,29 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         for input_path in map(Path, inputs):
             if destination.resolve() == input_path.resolve() or (destination.exists() and destination.samefile(input_path)):
                 raise ValueError('Write MIDI to a separate output file.')
+    elif destination.resolve() == Path(chart_path).resolve() or (
+            destination.exists() and destination.samefile(chart_path)):
+        raise ValueError("Write the chart to a separate output file.")
 
+    if velocities is not None:
+        # Reviewed drum exports must never replace an existing file.
+        if generated_accompaniment and edited_midi_projection is None:
+            chart["accompaniment_events"] = _saved_piano_events(chart)
+        midi = render_midi(chart, reviewed_melody_contour=contour, reviewed_drum_velocities=velocities)
+        with destination.open("xb") as handle:
+            handle.write(midi)
+    else:
+        # Write beside the target so replacement never truncates a linked source
+        # or exposes a partial chart if rendering or writing fails.
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chordpilot-export-") as directory:
+            staged = Path(directory) / "chart"
+            _write_chart(chart, format_key, staged, contour)
+            staged.replace(destination)
+
+    return {"ok": True, "path": str(destination), "format": format_key, **result}
+
+
+def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, contour) -> None:
     if format_key == "txt":
         destination.write_text(render_txt(chart), encoding="utf8")
     elif format_key == "csv":
@@ -214,20 +238,10 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
     elif format_key == "musicxml":
         destination.write_text(render_musicxml(chart), encoding="utf8")
     elif format_key == "midi":
-        if generated_accompaniment and edited_midi_projection is None:
-            # A nonempty saved list is authoritative, even when it leaves silent gaps.
-            # Use the legacy bar summary only when there is no stored list.
-            chart["accompaniment_events"] = _saved_piano_events(chart)
-        midi = render_midi(chart, reviewed_melody_contour=contour, reviewed_drum_velocities=velocities)
-        if velocities is not None:
-            with destination.open('xb') as handle:
-                handle.write(midi)
-        else:
-            destination.write_bytes(midi)
+        destination.write_bytes(render_midi(chart, reviewed_melody_contour=contour))
     else:
-        raise ValueError(f"Unsupported export format: {format_name}")
+        raise ValueError(f"Unsupported export format: {format_key}")
 
-    return {"ok": True, "path": str(destination), "format": format_key, **result}
 
 def render_txt(chart: dict[str, Any]) -> str:
     project_sections(chart)
