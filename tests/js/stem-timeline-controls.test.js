@@ -83,4 +83,10 @@ test("a solo retained only in the manifest still gets a timeline row for Clear s
   renderTimeline();
   assert.equal(rows.find(row => row.name === "horn")?.displayName, "horn (unavailable)");
   assert.deepEqual(stems.stems, [], "never manufacture a saved media row");
+  stems.manifest.lanes = [];
+  rows.length = 0;
+  renderTimeline();
+  assert.equal(rows.find(row => row.name === "horn")?.displayName, "horn (unavailable)",
+    "a removed lane still exposes Clear solo in the refreshed song");
+  assert.deepEqual(stems.stems, []);
 });

@@ -171,7 +171,7 @@ def _accompaniment(events):
     def voicing(symbol):
         if not isinstance(symbol, str):
             return ()
-        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj")
+        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj").replace("−", "-")
         parts = re.fullmatch(r"([A-Ga-g][#b]?)(.*?)(?:/([A-Ga-g][#b]?))?", clean)
         if not parts:
             return ()
@@ -181,7 +181,16 @@ def _accompaniment(events):
         suffix = re.sub(r"\(([#b]\d+)\)$", r"\1", suffix)
         suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13",
                   "maj": "", "min": "m", "sus": "sus4",
-                  "69": "6/9", "m69": "m6/9"}.get(suffix, suffix)
+                  "69": "6/9", "m69": "m6/9", "6add9": "6/9", "m6add9": "m6/9",
+                  "major": "", "minor": "m", "mi": "m", "-": "m",
+                  "-6": "m6", "-7": "m7", "-9": "m9", "-11": "m11",
+                  "min6": "m6", "min7": "m7", "min9": "m9", "min11": "m11",
+                  "minor6": "m6", "minor7": "m7", "minor9": "m9", "minor11": "m11",
+                  "dom7": "7", "dominant7": "7", "ma7": "maj7",
+                  "o": "dim", "o7": "dim7", "°": "dim", "°7": "dim7", "ø": "m7b5", "ø7": "m7b5",
+                  "+": "aug", "7+5": "7#5", "7(sus4)": "7sus4", "9(sus4)": "9sus4",
+                  "mM7": "mmaj7", "mM9": "mmaj9", "m(maj7)": "mmaj7",
+                  "m(maj9)": "mmaj9"}.get(suffix, suffix)
         if suffix not in CHORD_QUALITIES:
             return ()
         base, _, slash = parts.groups()

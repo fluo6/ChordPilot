@@ -4,6 +4,7 @@ const { loadScript, plain } = require("./helpers/load-script");
 
 function setup({ deferred = false } = {}) {
   const players = []; const messages = []; let frame; let finish;
+  let sources = { other: { url: "original-other" }, full_mix: { url: "original-mix" } };
   class FakeAudio {
     constructor(url) { this.src = url; this.paused = true; this.currentTime = 0; this.duration = 10; this.events = {}; players.push(this); }
     addEventListener(name, callback) { this.events[name] = callback; }
@@ -14,11 +15,11 @@ function setup({ deferred = false } = {}) {
   const before = plain({ solo: state.soloStem, stems: state.stemPlayers });
   const loaded = loadScript("src/renderer/study-playback.js", ["playStudySelection", "stopStudyPlayback", "applyStudyPlaybackSettings", "isStudyPlaying"], {
     state, Audio: FakeAudio, elements: { audioPlayer: { pause() {} } },
-    studyOriginalSources: () => ({ other: { url: "original-other" }, full_mix: { url: "original-mix" } }),
+    studyOriginalSources: () => sources,
     studyDuration: () => 10, studyRangeError: () => "", pauseStems() {}, stopMetronome() {},
     setStatus() {}, setStudyMessage(message) { messages.push(message); }, requestAnimationFrame(callback) { frame = callback; return 1; }, cancelAnimationFrame() {}
   });
-  return { ...loaded, players, messages, state, before, tick: () => frame(), finish: () => finish() };
+  return { ...loaded, players, messages, state, before, tick: () => frame(), finish: () => finish(), setSources: value => { sources = value; } };
 }
 
 test("study playback uses original selected audio and stops precisely at end without mixer changes", async () => {
@@ -65,4 +66,25 @@ test("media events enforce boundaries when animation frames are suspended", asyn
   env.players[1].events.ended?.();
   assert.equal(env.players[1].currentTime, 2.25);
   env.stopStudyPlayback();
+});
+
+test("playing a former stem take stops when the selected source is replaced, including background media events", async () => {
+  const env = setup(); await env.playStudySelection({ loop: true });
+  env.setSources({ other: { url: "replacement-other" } });
+  env.players[0].events.timeupdate();
+  assert.equal(env.players[0].paused, true);
+  assert.equal(env.isStudyPlaying(), false);
+  assert.match(env.messages.at(-1), /source|take/i);
+});
+
+test("late playback startup cannot begin an obsolete source, but unchanged source refresh is safe", async () => {
+  const env = setup({ deferred: true });
+  const pending = env.playStudySelection();
+  env.setSources({ other: { url: "replacement-other" } }); env.finish();
+  assert.equal(await pending, false);
+  assert.equal(env.players[0].paused, true);
+  const second = setup(); await second.playStudySelection();
+  second.setSources({ other: { url: "original-other", duration: 10 } });
+  second.tick();
+  assert.equal(second.isStudyPlaying(), true);
 });

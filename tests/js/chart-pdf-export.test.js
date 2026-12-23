@@ -25,3 +25,28 @@ test('PDF layout failure is reported and clears the loading state',async()=>{
   const env=exporter(false,true);await env.exportChart('pdf');
   assert.deepEqual(env.calls,['sync','layout','layout failed','finished']);
 });
+
+test('a delayed PDF preparation cannot print the replacement song',async()=>{
+  const calls=[],state={chart:{title:'Old'}};let finish;
+  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{
+    state,hasChart:()=>true,syncMetaToState(){},prepareChartPrint:()=>new Promise(resolve=>finish=resolve),
+    beginLoading:()=>()=>calls.push('done'),setStatus:v=>calls.push(v),showErrorDialog:()=>calls.push('error'),
+    window:{print:()=>calls.push('print'),chordPilot:{isWebRuntime:true}}
+  });
+  const running=exportChart('pdf');state.chart={title:'New'};finish();await running;
+  assert.equal(calls.includes('print'),false);
+  assert.ok(!calls.includes('Print dialog closed'));
+  assert.equal(calls.at(-1),'done');
+});
+
+test('late export error belongs to the old song and must not show an error dialog over the replacement',async()=>{
+  const calls=[],state={chart:{title:'Old'}};let fail;
+  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{
+    state,hasChart:()=>true,syncMetaToState(){},beginLoading:()=>()=>calls.push('done'),
+    setStatus:v=>calls.push(v),showErrorDialog:()=>calls.push('error'),
+    window:{chordPilot:{exportChart:(chart)=>{assert.equal(chart.title,'Old');return new Promise((_,reject)=>fail=reject)}}}
+  });
+  const running=exportChart('csv');state.chart={title:'New'};fail(Error('old export failed'));await running;
+  assert.equal(calls.includes('error'),false);assert.ok(!calls.includes('old export failed'));
+  assert.equal(calls.at(-1),'done');
+});

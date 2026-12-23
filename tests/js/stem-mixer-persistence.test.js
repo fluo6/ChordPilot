@@ -13,9 +13,9 @@ function renderer(overrides = {}) {
   const state = { stemPlayers: [], audioPreview: null };
   const elements = { audioPlayer: { muted: false, paused: true, currentTime: 8 } };
   const api = loadScript("src/renderer/stems.js",
-    ["createStemPlayers", "ensureStemPlayersForTimeline", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems", "playStems"], {
+    ["createStemPlayers", "renderStems", "ensureStemPlayersForTimeline", "clearStems", "restoreStemMixer", "stemMixerSettings", "syncStemTimes", "applyStemMix", "setStemVolume", "settleStemSeek", "pauseStems", "playStems"], {
       ...overrides,
-      state, elements, window: {}, appendLog() {}, applyMasterVolume() {},
+      state, elements, window: {}, appendLog() {}, applyMasterVolume() {}, renderTimeline() {}, applyPlaybackRate() {},
       Audio: class FakeAudio {
         constructor(url) { this.src = url; this.paused = true; this.currentTime = 0; }
         pause() { this.paused = true; }
@@ -458,4 +458,45 @@ test("a selected decoder-failed solo must not output the full recording or lose 
   assert.ok(state.stemPlayers.filter(p=>p!==piano).every(p=>p.audio.muted&&p.audio.paused));
   assert.equal(api.stemMixerSettings(bundle).solo,"piano");
   api.clearStems();
+});
+
+test("refresh removing an entire selected lane stays silent, survives save/reopen, and can be cleared", async () => {
+  const {api,state,elements}=renderer();
+  const before=fixture([stem("horn")]), refreshed=fixture();
+  api.createStemPlayers(before);state.soloStem="horn";state.useStemMixPlayback=true;
+  elements.audioPlayer.paused=false;await api.applyStemMix();
+  assert.equal(get(state,"horn").audio.paused,false);
+  api.createStemPlayers(refreshed);await api.applyStemMix();
+  assert.equal(state.soloStem,"horn");
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.ok(state.stemPlayers.every(p=>p.audio.muted&&p.audio.paused));
+  const settings=plain(api.stemMixerSettings(refreshed));
+  assert.equal(settings.solo,"horn");
+  const restored=renderer();
+  restored.api.restoreStemMixer(settings,refreshed);
+  restored.api.createStemPlayers(refreshed);
+  restored.elements.audioPlayer.paused=false;await restored.api.applyStemMix();
+  assert.equal(restored.state.soloStem,"horn");
+  assert.ok(restored.state.stemPlayers.every(p=>p.audio.muted&&p.audio.paused));
+  restored.state.soloStem=null;await restored.api.applyStemMix();
+  assert.ok(restored.state.stemPlayers.some(p=>!p.audio.paused));
+  api.clearStems();restored.api.clearStems();
+});
+
+test("same-song refresh without a stem bundle preserves explicit solo silence", async () => {
+  const {api,state,elements}=renderer();
+  api.createStemPlayers(fixture());state.soloStem="bass";state.useStemMixPlayback=true;
+  elements.audioPlayer.paused=false;await api.applyStemMix();
+  api.renderStems(undefined);
+  assert.equal(state.soloStem,"bass");
+  assert.equal(elements.audioPlayer.muted,true);
+  assert.equal(state.stemPlayers.length,0);
+  const saved=plain(api.stemMixerSettings(undefined));
+  assert.equal(saved.solo,"bass");
+  const restored=renderer();
+  restored.api.restoreStemMixer(saved,undefined);
+  restored.api.renderStems(undefined);
+  assert.equal(restored.state.soloStem,"bass");
+  assert.equal(restored.elements.audioPlayer.muted,true);
+  restored.api.clearStems();api.clearStems();
 });

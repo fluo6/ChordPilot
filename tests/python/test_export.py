@@ -36,6 +36,20 @@ class ExportTests(unittest.TestCase):
         xml = ET.fromstring(render_musicxml(chart))
         self.assertEqual([x.text for x in xml.findall('.//rehearsal')], ['Verse','Verse'])
 
+    def test_musicxml_preserves_nominal_chart_tempo_on_first_measure_only(self):
+        # ChordPilot MIDI treats the saved nominal tempo as quarter BPM when
+        # the beat grid is ambiguous. Do not derive a new pulse from 6/8.
+        chart = {**CHART, "tempo": 93.5, "time_signature": "6/8"}
+        measures = ET.fromstring(render_musicxml(chart)).findall("./part/measure")
+        self.assertEqual(measures[0].findtext("direction/direction-type/metronome/beat-unit"), "quarter")
+        self.assertEqual(measures[0].findtext("direction/direction-type/metronome/per-minute"), "93.5")
+        self.assertEqual(measures[0].find("direction/sound").get("tempo"), "93.5")
+        self.assertTrue(all(m.find("direction/sound") is None for m in measures[1:]))
+        for invalid in [None, True, -1, float("nan")]:
+            root = ET.fromstring(render_musicxml({**chart, "tempo": invalid}))
+            self.assertIsNone(root.find(".//metronome"))
+            self.assertIsNone(root.find(".//sound"))
+
     def test_pickup_keeps_short_duration_before_full_measure(self):
         chart={'time_signature':'4/4','duration':3,'beat_times':[0,.5,1,1.5,2,2.5],
                'bars':[{'start':0,'pickup_beats':2,'chord':'C'},{'start':1,'chord':'G'}]}
@@ -189,6 +203,46 @@ class ExportTests(unittest.TestCase):
         for value, expected in cases.items():
             with self.subTest(value=value):
                 self.assertEqual(parse_chord_symbol(value), expected)
+
+    def test_musicxml_respects_accepted_chord_aliases_and_explicit_spelling(self):
+        cases = {
+            "CM7": ("C", None, "major-seventh", None, None),
+            "C-": ("C", None, "minor", None, None),
+            "C-7": ("C", None, "minor-seventh", None, None),
+            "Cmin9": ("C", None, "minor-ninth", None, None),
+            "Co": ("C", None, "diminished", None, None),
+            "C°7": ("C", None, "diminished-seventh", None, None),
+            "Db6/Ab": ("D", "-1", "major-sixth", "A", "-1"),
+            "Gb7/Db": ("G", "-1", "dominant", "D", "-1"),
+            "D#maj7/G#": ("D", "1", "major-seventh", "G", "1"),
+            "Db6/9/Gb": ("D", "-1", "major-sixth", "G", "-1"),
+        }
+        for symbol, expected in cases.items():
+            with self.subTest(symbol=symbol):
+                h = chord_to_harmony(symbol)
+                value = tuple(h.findtext(tag) for tag in
+                    ("root/root-step", "root/root-alter", "kind", "bass/bass-step", "bass/bass-alter"))
+                self.assertEqual(value, expected)
+                self.assertEqual(h.find("kind").get("text"), symbol)
+
+        h = chord_to_harmony("C add9")
+        self.assertEqual(h.findtext("degree/degree-value"), "9")
+        self.assertEqual(h.findtext("degree/degree-type"), "add")
+
+    def test_musicxml_unicode_chart_symbols_preserve_pitch_and_display_text(self):
+        cases = {
+            "D♭m7/G♭": ("D", "-1", "minor-seventh", "G", "-1"),
+            "C−7": ("C", None, "minor-seventh", None, None),
+            "Cø7": ("C", None, "half-diminished", None, None),
+            "B♭Δ7": ("B", "-1", "major-seventh", None, None),
+            "F♯7/A♯": ("F", "1", "dominant", "A", "1"),
+        }
+        for symbol, expected in cases.items():
+            with self.subTest(symbol=symbol):
+                h = chord_to_harmony(symbol)
+                self.assertEqual(tuple(h.findtext(tag) for tag in
+                    ("root/root-step", "root/root-alter", "kind", "bass/bass-step", "bass/bass-alter")), expected)
+                self.assertEqual(h.find("kind").get("text"), symbol)
 
     def test_harmony_contains_root_and_accidental(self):
         harmony = chord_to_harmony("C#7")

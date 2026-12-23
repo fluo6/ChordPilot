@@ -210,6 +210,16 @@ async function analyzeStudySelection() {
   if (!owner.draft.sources.length || missing) { setStatus(missing ? `Selected source ${missing} is unavailable. Run high-quality analysis or choose Full Mix.` : "Choose at least one source."); return; }
   const identity = studyAudioIdentity(); const generation = ++owner.requestGeneration;
   const inputs = studyCopy(owner.draft);
+  // A same-song stem refresh can replace the take without changing the study
+  // or original recording ID. Capture the actual requested source references.
+  const sourceRef = row => row?.url && row.exists !== false
+    ? (window.chordPilot.isWebRuntime ? row.id : row.path) || row.url : null;
+  const takeRefs = inputs.sources.map(name => sourceRef(available[name]));
+  const current = () => state.study === owner && studyAudioIdentity() === identity && generation === owner.requestGeneration;
+  const sameTakes = () => {
+    const latest = studyOriginalSources();
+    return inputs.sources.every((name, i) => takeRefs[i] === sourceRef(latest[name]));
+  };
   if (!inputs.settings.song_key) inputs.settings.song_key = studySeedSettings().song_key;
   owner.busy = true; owner.message = "Analyzing selected interval…"; renderStudy();
   try {
@@ -219,13 +229,21 @@ async function analyzeStudySelection() {
     request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = Object.fromEntries(inputs.sources
       .filter(name => name !== "full_mix").map(name => [name, available[name][key] ?? null]));
     const result = await window.chordPilot.analyzeRange(request);
-    if (state.study !== owner || studyAudioIdentity() !== identity || generation !== owner.requestGeneration) return;
+    if (!current()) return;
+    if (!sameTakes()) {
+      owner.message = "The selected source take changed during analysis. Analyze the selection again.";
+      setStatus(owner.message);
+      return;
+    }
     const run = { ...studyCopy(result), id: crypto.randomUUID(), created_at: new Date().toISOString() };
     owner.pendingRuns.push(run); owner.selectedRunId = run.id; owner.dirty = true;
     owner.message = "Selection analyzed. Save Study to name this passage.";
     appendLog(`study: ${inputs.start.toFixed(3)}–${inputs.end.toFixed(3)}s → ${result.chord}`);
   } catch (error) {
-    if (state.study === owner && studyAudioIdentity() === identity) { owner.message = error.message; setStatus(error.message); }
+    if (current()) {
+      owner.message = sameTakes() ? error.message : "The selected source take changed during analysis. Analyze the selection again.";
+      setStatus(owner.message);
+    }
   } finally {
     if (state.study === owner && generation === owner.requestGeneration) { owner.busy = false; renderStudy(); }
   }

@@ -1060,11 +1060,13 @@ async function exportChart(format) {
     return;
   }
   syncMetaToState();
+  const current = captureProjectScope();
   const finishLoading = beginLoading(`Exporting ${format.toUpperCase()}...`);
   setStatus(`Exporting ${format.toUpperCase()}...`);
   try {
     if (format === 'pdf') {
       await prepareChartPrint();
+      if (!current()) return;
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
     const track = format === 'midi' ? document.getElementById('midiExportTrack')?.value : undefined;
@@ -1093,6 +1095,7 @@ async function exportChart(format) {
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
       : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format);
+    if (!current()) return;
     setStatus(result ? (combinedMode
       ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined
         ? ` Drum attacks skipped: ${result.skipped_reviewed_attacks}. Contours matched: ${result.matched_contours}, skipped: ${result.unmatched_contours}.`
@@ -1101,6 +1104,7 @@ async function exportChart(format) {
       ? `Exported MIDI. Contours matched: ${result.matched_contours}; skipped on changed notes: ${result.unmatched_contours}.`
       : `Exported ${format.toUpperCase()}`) : "Export cancelled");
   } catch (error) {
+    if (!current()) return;
     setStatus(error.message);
     showErrorDialog("Export Error", error.message);
   } finally {
