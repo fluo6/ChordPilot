@@ -90,3 +90,21 @@ test("a second recent-session selection supersedes an earlier unresolved selecti
  f.pending[1].resolve({path:"second.json",session:{audio:{path:"second"},chart:{title:"Second"}}}); await second;
  assert.equal(f.state.sessionPath,"second.json"); assert.equal(f.state.chart.title,"Second");
 });
+
+test("web audio format prompt cannot reopen before the previous close event is delivered",async()=>{
+ const listeners=new Set(),dialog={open:false,returnValue:'',showModal(){this.open=true;},
+  addEventListener(_type,fn){listeners.add(fn);},removeEventListener(_type,fn){listeners.delete(fn);}};
+ const format={value:'wav'},name={textContent:''};
+ const {chooseWebAudioExportFormat}=loadScript('src/renderer/actions.js',['chooseWebAudioExportFormat'],{
+  document:{getElementById:id=>({webAudioExportDialog:dialog,webAudioExportFormat:format,webAudioExportName:name}[id])}
+ });
+ const first=chooseWebAudioExportFormat('first');
+ dialog.open=false;dialog.returnValue='export';format.value='mp3';
+ const second=chooseWebAudioExportFormat('second');
+ for(const fn of [...listeners]){listeners.delete(fn);fn();}
+ assert.equal(await first,'mp3');assert.equal(await second,null);
+ assert.equal(name.textContent,'first');
+ const third=chooseWebAudioExportFormat('third');dialog.open=false;dialog.returnValue='export';format.value='flac';
+ for(const fn of [...listeners]){listeners.delete(fn);fn();}
+ assert.equal(await third,'flac');
+});

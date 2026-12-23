@@ -74,3 +74,15 @@ test('audio track export ignores late web format selection or completion after s
   assert.equal(desktopCalls.includes('error'),false);assert.ok(!desktopCalls.includes('old audio failed'));
   assert.equal(desktopCalls.at(-1),'done');
 });
+
+test('a second PDF request supersedes the first and owns printing cleanup',async()=>{
+ const state={chart:{title:'Same project'},chartRenderer:'ireal'},wait=[],calls=[];
+ const window={chordPilot:{isWebRuntime:false,exportChart:async(_,format,token)=>{calls.push(['native',token,window.chordPilotPrintScope?.(token)]);return {ok:true}}}};
+ const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{state,hasChart:()=>true,syncMetaToState(){},
+   prepareChartPrint:()=>new Promise(resolve=>wait.push(resolve)),beginLoading:()=>()=>{},setStatus(){},showErrorDialog(){},
+   setCompactChartPrinting:v=>calls.push(['printing',v]),window});
+ const first=exportChart('pdf'),second=exportChart('pdf');
+ wait[0]();await first;assert.deepEqual(calls,[]);
+ wait[1]();await second;assert.equal(calls.length,2);assert.equal(calls[0][0],'native');assert.equal(typeof calls[0][1],'string');assert.equal(calls[0][2],true);assert.deepEqual(calls[1],['printing',false]);
+ assert.equal(window.chordPilotPrintScope?.(calls[0][1])??false,false);
+});

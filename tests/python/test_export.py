@@ -302,6 +302,60 @@ class ExportTests(unittest.TestCase):
                            d.findtext("degree-type")) for d in h.findall("degree")]
                 self.assertEqual(actual, degrees)
 
+    def test_musicxml_extended_suspension_uses_quality_only_and_hidden_formula_degrees(self):
+        for symbol, suffix, expected in (("C7sus4", "7sus4", [7]), ("E9sus4", "9sus4", [7, 9])):
+            with self.subTest(symbol=symbol):
+                h = chord_to_harmony(symbol)
+                self.assertEqual(h.find("kind").get("text"), suffix)
+                self.assertEqual(h.findtext("kind"), "suspended-fourth")
+                self.assertEqual([int(d.findtext("degree-value")) for d in h.findall("degree")], expected)
+                self.assertTrue(all(d.get("print-object") == "no" for d in h.findall("degree")))
+
+    def test_musicxml_suspended_slash_quality_does_not_include_root_or_bass(self):
+        for symbol, suffix, step, alter, bass_step, bass_alter in (
+            ("Eb9sus4/Ab", "9sus4", "E", "-1", "A", "-1"),
+            ("C7sus4/F", "7sus4", "C", None, "F", None),
+        ):
+            with self.subTest(symbol=symbol):
+                h = chord_to_harmony(symbol)
+                self.assertEqual(h.find("kind").get("text"), suffix)
+                self.assertEqual(h.findtext("kind"), "suspended-fourth")
+                self.assertEqual(h.findtext("root/root-step"), step)
+                self.assertEqual(h.findtext("root/root-alter"), alter)
+                self.assertEqual(h.findtext("bass/bass-step"), bass_step)
+                self.assertEqual(h.findtext("bass/bass-alter"), bass_alter)
+                self.assertEqual(h.findtext("degree/degree-value"), "7")
+                self.assertEqual(h.findtext("degree/degree-alter"), "-1")
+
+    def test_invalid_repeat_counts_are_not_exported_as_play_directions(self):
+        for value in (-1, 2.5, "NaN", "0x10", True, [2], float("inf"), 0, ""):
+            with self.subTest(value=value):
+                chart = {"bars": [{"number": 1, "start": 0, "chord": "C", "repeat_end": value}], "duration": 2}
+                self.assertIsNone(ET.fromstring(render_musicxml(chart)).find(".//repeat"))
+                self.assertNotIn(" x", render_txt(chart))
+                self.assertEqual(chart["bars"][0]["repeat_end"], value)
+        for value in (2, "2", " 4 ", 2.0):
+            chart = {"bars": [{"number": 1, "start": 0, "chord": "C", "repeat_end": value}], "duration": 2}
+            self.assertEqual(ET.fromstring(render_musicxml(chart)).find(".//repeat").get("times"), str(int(value)))
+            self.assertIn(f" x{int(value)}", render_txt(chart))
+
+    def test_csv_repeat_count_matches_text_and_musicxml_without_mutating_chart(self):
+        chart = {"duration": 4, "bars": [
+            {"number": 1, "start": 0, "chord": "C", "repeat_end": 2.5},
+            {"number": 2, "start": 2, "chord": "G", "repeat_end": " 4 "},
+        ]}
+        for timed in (False, True):
+            if timed:
+                chart["bars"][0]["chord_events"] = [{"start": 0, "end": 1, "chord": "C"}, {"start": 1, "end": 2, "chord": "F"}]
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "chart.csv"
+                write_csv(chart, path)
+                with path.open(newline="", encoding="utf8") as handle:
+                    rows = list(csv.DictReader(handle))
+                self.assertEqual([r["repeat_end"] for r in rows if r["number"] == "1"], [""] * (2 if timed else 1))
+                self.assertEqual(rows[-1]["repeat_end"], "4")
+            self.assertEqual(chart["bars"][0]["repeat_end"], 2.5)
+
     def test_musicxml_repeat_start_precedes_notes_on_left_boundary(self):
         measure = ET.fromstring(render_musicxml(CHART)).find("./part/measure")
         barline = measure.find("barline")
@@ -371,6 +425,43 @@ class ExportTests(unittest.TestCase):
                 export_chart(str(source), "txt", str(source))
             self.assertEqual(json.loads(source.read_bytes()), CHART)
 
+    def test_export_refuses_known_recording_and_stem_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            original = root / "recording.wav"
+            stem = root / "bass.wav"
+            original.write_bytes(b"original audio")
+            stem.write_bytes(b"original bass")
+            source.write_text(json.dumps({**CHART, "source_path": str(original),
+                "stems": {"extra_stems": [{"name": "bass", "path": str(stem)}]}}), encoding="utf8")
+            alias = root / "alias.csv"
+            alias.hardlink_to(stem)
+            for destination in (original, stem, alias):
+                with self.assertRaisesRegex(ValueError, "separate"):
+                    export_chart(str(source), "csv", str(destination))
+            self.assertEqual(original.read_bytes(), b"original audio")
+            self.assertEqual(stem.read_bytes(), b"original bass")
+            self.assertEqual(alias.read_bytes(), b"original bass")
+
+    def test_export_rechecks_late_alias_before_atomic_replace(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            original = root / "recording.wav"
+            destination = root / "output.txt"
+            original.write_bytes(b"original audio")
+            source.write_text(json.dumps({**CHART,"source_path":str(original)}), encoding="utf8")
+            def render(chart, format_key, staged, contour):
+                staged.write_text("export", encoding="utf8")
+                destination.hardlink_to(original)
+            with patch("chordpilot_export._write_chart", side_effect=render):
+                with self.assertRaisesRegex(ValueError, "separate"):
+                    export_chart(str(source), "txt", str(destination))
+            self.assertEqual(destination.read_bytes(), b"original audio")
+            self.assertEqual(original.read_bytes(), b"original audio")
+
     def test_partial_csv_failure_preserves_previous_export_and_cleans_staging(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
@@ -403,6 +494,91 @@ class ExportTests(unittest.TestCase):
                 self.assertGreater(destination.stat().st_size, 0)
             with self.assertRaisesRegex(ValueError, "Unsupported export format"):
                 export_chart(str(source), "pdf", str(root / "out.pdf"))
+
+
+class Post76ExportKeyTests(unittest.TestCase):
+    def test_written_key_normalizes_unicode_whitespace_and_full_mode_names(self):
+        for label, fifths, mode in [
+            (' G♭ major ', -6, 'major'), ('f♯ minor', 3, 'minor'),
+            (' E♭m ', -6, 'minor'), ('D♭', -5, 'major'), ('C# major', 7, 'major'),
+            ('D# minor', 6, 'minor'), ('D# major', -3, 'major'),
+        ]:
+            chart = {'key': label, 'tempo': 120, 'duration': 2, 'bars': [{'start':0,'chord':'F#6/9/C#'}]}
+            root = ET.fromstring(render_musicxml(chart))
+            self.assertEqual(root.findtext('.//key/fifths'),str(fifths),label)
+            self.assertEqual(root.findtext('.//key/mode'),mode,label)
+            if fifths == -6 and mode == 'major':
+                self.assertEqual(root.findtext('.//root/root-step'),'G')
+                self.assertEqual(root.findtext('.//bass/bass-step'),'D')
+            self.assertEqual(chart['key'],label)
+
+    def test_invalid_nominal_tempo_uses_same_safe_fallback_as_midi(self):
+        for tempo in [1,1001,'60',True,float('nan')]:
+            chart={'tempo':tempo,'time_signature':'4/4','duration':2,'bars':[{'start':0,'chord':'C',
+                'chord_events':[{'start':0,'end':.5,'chord':'C'},{'start':.5,'end':2,'chord':'G'}]}]}
+            root=ET.fromstring(render_musicxml(chart))
+            self.assertEqual(root.findall('.//harmony')[1].findtext('offset'),'96',tempo)
+            self.assertIsNone(root.find('.//metronome'))
+
+    def test_unsupported_meter_uses_valid_fallback_and_does_not_create_zero_duration(self):
+        for invalid in ['4/0','4/3','2/1000','300/4']:
+            chart={'tempo':120,'time_signature':'4/4','bars':[{'start':0,'time_signature':invalid,'chord':'C'}]}
+            root=ET.fromstring(render_musicxml(chart))
+            self.assertEqual(root.findtext('.//time/beats'),'4',invalid)
+            self.assertEqual(root.findtext('.//time/beat-type'),'4',invalid)
+            self.assertEqual(root.findtext('.//note/duration'),'384',invalid)
+
+    def test_nominal_quarter_bpm_maps_mixed_meter_and_pickup_without_beat_grid(self):
+        chart={'tempo':120,'time_signature':'4/4','duration':2.5,'bars':[
+            {'start':0,'number':1,'pickup_beats':2,'chord':'C','chord_events':[{'start':0,'end':.5,'chord':'C'},{'start':.5,'end':1,'chord':'G'}]},
+            {'start':1,'number':2,'time_signature':'6/8','chord':'Am','chord_events':[{'start':1,'end':1.5,'chord':'Am'},{'start':1.5,'end':2.5,'chord':'D7'}]}]}
+        measures=ET.fromstring(render_musicxml(chart)).findall('./part/measure')
+        self.assertEqual(measures[1].findall('harmony')[1].findtext('offset'),'96')
+        self.assertIn('2: D7',render_txt(chart)) # two written eighth beats
+        self.assertEqual(bar_chord_events({'tempo':120,'time_signature':'6/8','bars':[{'start':0,'chord':'C'}]},0)[0]['end'],1.5)
+        self.assertEqual(bar_chord_events({'tempo':120,'time_signature':'4/4','bars':[{'start':0,'pickup_beats':2,'chord':'C'}]},0)[0]['end'],1)
+
+    def test_actual_millisecond_final_endpoint_matches_renderer_without_losing_chords(self):
+        chart={"tempo":120,"time_signature":"4/4","duration":2.0004,"bars":[
+            {"start":0,"chord":"C","chord_events":[{"start":0,"end":1,"chord":"C"},{"start":1,"end":2.0,"chord":"G"}]}]}
+        saved=json.dumps(chart)
+        self.assertEqual([x["chord"] for x in bar_chord_events(chart,0)],["C","G"])
+        root=ET.fromstring(render_musicxml(chart))
+        self.assertEqual(len(root.findall(".//harmony")),2)
+        self.assertIn("2: G",render_txt(chart))
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"out.csv";write_csv(chart,path)
+            with path.open() as f:self.assertEqual([r["chord"] for r in csv.DictReader(f)],["C","G"])
+        self.assertEqual(json.dumps(chart),saved)
+
+    def test_compound_two_pulse_bar_maps_second_pulse_to_three_written_eighths(self):
+        chart={"tempo":120,"time_signature":"6/8","duration":1.5,"beat_times":[0,.75,1.5],"bars":[
+            {"start":0,"chord":"C","chord_events":[{"start":0,"end":.75,"chord":"C"},{"start":.75,"end":1.5,"chord":"G"}]}]}
+        root=ET.fromstring(render_musicxml(chart))
+        self.assertEqual(root.findall(".//harmony")[1].findtext("offset"),"144")
+        self.assertIn("3: G",render_txt(chart))
+
+    def test_uppercase_M_keys_and_chords_stay_major_never_minor(self):
+        from chordpilot_export import _export_key
+        from chordpilot_export_symbols import export_candidate
+        for raw, expected in [("CM", "C"), ("C M", "C"), ("EbM", "Eb"), ("GM", "G"), ("Cm", "Cm"), ("C minor", "Cm")]:
+            with self.subTest(key=raw):
+                self.assertEqual(_export_key(raw), expected)
+        for sym, quality in [("CM", ""), ("C M", ""), ("CM6", "6"), ("CM6/9", "6/9"), ("CMadd9", "add9"), ("CM7", "maj7"), ("CM7#11", "maj7#11")]:
+            with self.subTest(chord=sym):
+                self.assertEqual(export_candidate(sym)["quality"], quality)
+        for unsupported in ["CM11", "CM7b5", "CM7(b5)", "CM(maj7)"]:
+            with self.subTest(unsupported=unsupported):
+                self.assertIsNone(export_candidate(unsupported))
+
+    def test_export_ignores_unresolvable_stale_foreign_source_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            dest = root / "out.txt"
+            source.write_text(json.dumps({**CHART, "source_path": "stale?bad*path|song.wav"}), encoding="utf8")
+            export_chart(str(source), "txt", str(dest))
+            self.assertIn(CHART["title"], dest.read_text(encoding="utf8"))
 
 
 if __name__ == "__main__":

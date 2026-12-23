@@ -147,10 +147,10 @@ function reviewedBassTrack(chart) {
 
 function reviewedMelodyTrack(chart) {
   const raw = chart.melody?.events || [];
-  const edits = chart.bars.flatMap((bar, i) => {
-    const entry = bar.transcription_review?.melody;
-    return Array.isArray(entry?.events)
-      ? [{start: bar.start, end: chart.bars[i + 1]?.start ?? chart.duration, events: entry.events}] : [];
+  const edits = (chart.bars || []).flatMap((bar, i) => {
+    const entry = bar.transcription_review?.melody, end = chart.bars[i + 1]?.start ?? chart.duration;
+    return Array.isArray(entry?.events) && entry.basis === transcriptionBasis(chart, bar, end, 'melody')
+      ? [{start: bar.start, end, events: entry.events}] : [];
   });
   if (!edits.length) return raw;
   // Replace only the reviewed interval. In particular, retain any raw attack
@@ -221,6 +221,22 @@ function transcriptionVerificationEvents(chart,bar,end,kind) {
     }):[effectiveTranscriptionEvents(chart,bar,end,kind)];
     return JSON.stringify({resolution,evidence});
   }
+  if (kind === 'bass') {
+    const index = chart.bars?.indexOf(bar) ?? -1;
+    if (index >= 0) {
+      // Adjacent reviewed releases and onsets can remove a tie even when the
+      // current bar's own original events have not changed.
+      const own=effectiveTranscriptionEvents(chart,bar,end,kind,index);
+      const context={};
+      for(const [i,boundary,side] of [[index-1,bar.start,'previous'],[index+1,end,'next']]){
+        if(i<0||i>=chart.bars.length||!own.some(note=>Math.abs((side==='previous'?note.start:note.end)-boundary)<=.005))continue;
+        const owner=chart.bars[i],stop=chart.bars[i+1]?.start??chart.duration;
+        context[side]=effectiveTranscriptionEvents(chart,owner,stop,kind,i)
+          .filter(note=>Math.abs((side==='previous'?note.end:note.start)-boundary)<=.005);
+      }
+      if(Object.keys(context).length)return JSON.stringify({own,context});
+    }
+  }
   // A near-barline hit may be engraved on the next downbeat. Include adjacent
   // original-time hits so editing their owning bar also invalidates this review.
   return JSON.stringify(kind==='drums' ? reviewedDrumTrack(chart,bar.start-.035,end+.035)
@@ -254,31 +270,66 @@ function stopTranscriptionListen() {
   }
 }
 
+function transcriptionAudioRow(chart, source) {
+  if (source === 'full_mix') return state.audio;
+  if (!chart?.stems?.ok) return null;
+  const lane = source === 'melody' ? (chart.melody?.source === 'vocals_lead' ? 'vocals_lead' : 'vocals') : source;
+  return lane === 'vocals_lead' ? StemManifest.isolatedLeadLane(chart.stems)
+    : StemManifest.preferredRows(chart.stems?.stems).find(stem => stem.name === lane && StemManifest.usable(stem));
+}
+
+function applyTranscriptionListenSettings() {
+  if (!reviewPlayer) return;
+  reviewPlayer.volume = Math.max(0, Math.min(1, Number(state.masterVolume) || 0));
+  const rate = Math.max(.25, Math.min(2, Number(state.playbackRate) || 1));
+  if (typeof setMediaPlaybackRate === 'function') setMediaPlaybackRate(reviewPlayer, rate);
+  else reviewPlayer.playbackRate = rate;
+}
+
 async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   stopTranscriptionListen();
-  const url=source==='full_mix' ? state.audio?.url : chart.stems?.stems?.find(stem=>stem.name===source)?.url;
-  if(!url) {setStatus('This audio source is unavailable.');return;}
+  if (state.chart !== chart) return;
+  const row = transcriptionAudioRow(chart, source);
+  const ref = value => value?.url && value.exists !== false && value.status !== 'missing'
+    ? JSON.stringify([value.id, value.path, value.url]) : null;
+  const take = ref(row);
+  if (!take) {setStatus('This audio source is unavailable.');return;}
+  if (!Number.isFinite(bar.start) || !Number.isFinite(end) || bar.start < 0 || end <= bar.start) {
+    setStatus('This bar has an invalid playback interval.');return;
+  }
   elements.audioPlayer.pause();pauseStems();stopStudyPlayback();
-  const player=new Audio(url);reviewPlayer=player;
-  player.volume=state.masterVolume;player.playbackRate=state.playbackRate;
-  const seek=()=>{if(reviewPlayer===player) player.currentTime=bar.start;};
+  if (typeof stopMetronome === 'function') stopMetronome();
+  const player=new Audio(row.url);reviewPlayer=player;
+  applyTranscriptionListenSettings();
+  const current = () => {
+    if (reviewPlayer !== player) return false;
+    if (state.chart === chart && ref(transcriptionAudioRow(chart, source)) === take) return true;
+    stopTranscriptionListen();setStatus('The reviewed source take changed. Listen again.');return false;
+  };
+  const seek=()=>{
+    if (!current()) return;
+    if (Number.isFinite(player.duration) && (player.duration <= bar.start || player.duration + 0.05 < end)) {
+      stopTranscriptionListen();setStatus('This source does not cover the reviewed bar.');return;
+    }
+    player.currentTime=bar.start;
+  };
   player.addEventListener('loadedmetadata',seek,{once:true});seek();
-  player.addEventListener('timeupdate',()=>{if(player.currentTime>=end && reviewPlayer===player)stopTranscriptionListen();});
+  if (!current()) return;
+  const checkBoundary=()=>{if(current() && player.currentTime>=end)stopTranscriptionListen();};
+  player.addEventListener('timeupdate',checkBoundary);
   player.addEventListener('ended',()=>{if(reviewPlayer===player)stopTranscriptionListen();});
-  player.addEventListener('error',()=>{if(reviewPlayer===player){stopTranscriptionListen();setStatus('Review audio could not be played.');}});
+  player.addEventListener('error',()=>{if(current()){stopTranscriptionListen();setStatus('Review audio could not be played.');}});
   try {
     await player.play();
-    if(reviewPlayer!==player){player.pause();return;}
+    if(!current()){player.pause();return;}
     const tick=()=>{
-      if(reviewPlayer!==player)return;
-      if(player.currentTime>=end){stopTranscriptionListen();return;}
-      player.reviewFrame=requestAnimationFrame(tick);
+      checkBoundary();
+      if(reviewPlayer===player)player.reviewFrame=requestAnimationFrame(tick);
     };
     tick();
   }
-  catch(error){if(reviewPlayer===player){stopTranscriptionListen();setStatus(error.message);}}
+  catch(error){if(current()){stopTranscriptionListen();setStatus(error.message);}}
 }
-
 function renderTranscriptionReview() {
   const panel=document.getElementById('transcriptionReview');
   if(!panel) return;
@@ -303,7 +354,7 @@ function renderTranscriptionReview() {
   select.value=kind;select.onchange=()=>{state.reviewKind=select.value;renderTranscriptionReview();renderChartReasonPane();};controls.append(select);
   const button=(label,run)=>{const n=text('button',label);n.type='button';n.onclick=run;return n;};
   controls.append(button('Listen to bar',()=>listenTranscriptionBar(chart,bar,end)));
-  if(kind!=='chords') controls.append(button('Listen to stem',()=>listenTranscriptionBar(chart,bar,end,kind==='melody'?'vocals':kind)));
+  if(kind!=='chords') controls.append(button('Listen to stem',()=>listenTranscriptionBar(chart,bar,end,kind)));
   controls.append(button('Stop',stopTranscriptionListen));
   const verify=button(status==='Verified'?'Mark unverified':'Mark verified',()=>{
     if(!verifyTranscription(chart,bar,end,kind,status!=='Verified')) {setStatus('Reset stale edits or refresh analysis before verifying.');return;}
@@ -367,4 +418,21 @@ function renderTranscriptionReview() {
     catch(failure){error.textContent=failure.message;}
   }));
   editor.append(form);body.append(editor);
+}
+
+// A separately analyzed track survives chord reanalysis. Only transfer its
+// review to exactly matching measure bounds; retain other reviews for recovery.
+function preserveTrackReviews(chart, previousChart, kind) {
+  const archived=[...(previousChart[kind].previous_reviews || [])];
+  (previousChart.bars || []).forEach((bar,index)=>{
+    const entry=bar.transcription_review?.[kind];
+    if(!entry)return;
+    const end=previousChart.bars[index+1]?.start ?? previousChart.duration;
+    const target=(chart.bars || []).find((next,i)=>next.start===bar.start &&
+      (chart.bars[i+1]?.start ?? chart.duration)===end);
+    const copy=JSON.parse(JSON.stringify(entry));
+    if(target)(target.transcription_review ||= {})[kind]=copy;
+    else archived.push({start:bar.start,end,review:copy});
+  });
+  if(archived.length)chart[kind].previous_reviews=archived;
 }

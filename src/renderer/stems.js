@@ -66,8 +66,10 @@ function stemMixSnapshot() {
   const memory = state.stemMixMemory;
   const live = state.stemPlayers.length > 0;
   const players = new Map(memory?.players || []);
+  const laneModes = new Map(memory?.laneModes || []);
   for (const player of state.stemPlayers) {
     players.set(player.stem.name, { muted: player.muted, volume: player.volume });
+    laneModes.set(player.stem.name, player.lane?.mode || (player.isExtra ? "solo" : "base"));
   }
   // A transformed set can omit an optional audition lane. Remember the choice
   // for the original while playing only the media available in this preview.
@@ -76,7 +78,7 @@ function stemMixSnapshot() {
   return {
     soloStem: (live ? state.soloStem || unavailableSolo : memory?.soloStem) || null,
     active: Boolean(live ? state.useStemMixPlayback : memory?.active),
-    players
+    players, laneModes
   };
 }
 
@@ -96,8 +98,12 @@ function stemMixerSettings(stemsResult) {
   const lanes = [];
   const allowed = stemLaneModes(stemsResult);
   for (const [id, pref] of current.players) {
-    if (!allowed.has(id) || !Number.isFinite(pref.volume)) continue;
-    lanes.push({ id, ...(allowed.get(id) === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
+    if (!Number.isFinite(pref.volume)) continue;
+    const known = allowed.has(id), mode = allowed.get(id) || current.laneModes.get(id);
+    // Only an explicit missing-lane restriction needs to survive an omitted
+    // bundle. Keep its previous mode without inventing a playback lane.
+    if (!known && (!current.active || !validSoloId(id) || !restrictedStemSetting(mode, pref))) continue;
+    lanes.push({ id, ...(!known ? { mode } : {}), ...(mode === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
   }
   return { version: 1, active: current.active, solo: allowed.has(current.soloStem) || (current.active && validSoloId(current.soloStem)) ? current.soloStem : null, lanes };
 }
@@ -108,11 +114,14 @@ function restoreStemMixer(value, stemsResult) {
   const allowed = stemLaneModes(stemsResult);
   const players = new Map();
   for (const row of Array.isArray(value.lanes) ? value.lanes : []) {
-    if (!allowed.has(row?.id) || !Number.isFinite(row.volume)) continue;
-    if (allowed.get(row.id) !== "solo" && typeof row.muted !== "boolean") continue;
-    players.set(row.id, { muted: allowed.get(row.id) !== "solo" && row.muted, volume: Math.max(0, Math.min(1, row.volume)) });
+    if (!validSoloId(row?.id) || !Number.isFinite(row.volume)) continue;
+    const mode = allowed.get(row.id) || (["base","component"].includes(row.mode) ? row.mode : null);
+    if (!mode || (mode !== "solo" && typeof row.muted !== "boolean")) continue;
+    if (!allowed.has(row.id) && (value.active !== true || !restrictedStemSetting(mode, row))) continue;
+    allowed.set(row.id, mode);
+    players.set(row.id, { muted: mode !== "solo" && row.muted, volume: Math.max(0, Math.min(1, row.volume)) });
   }
-  state.stemMixMemory = { soloStem: allowed.has(value.solo) || (value.active === true && validSoloId(value.solo)) ? value.solo : null, active: value.active === true, players };
+  state.stemMixMemory = { soloStem: allowed.has(value.solo) || (value.active === true && validSoloId(value.solo)) ? value.solo : null, active: value.active === true, players, laneModes: allowed };
 }
 
 function isSourcePlaybackMode() {
@@ -147,15 +156,33 @@ function restrictedStemSetting(mode, setting) {
 // Preflight before replacing the playable master or clearing its working lanes.
 // An unselected audition-only lane can use the existing fallback, but any
 // selected solo, mixed component, base mute or custom gain cannot use a full mix.
+function missingRestrictedMixLanes() {
+  const mix=stemMixSnapshot();
+  if (!mix.active) return [];
+  return [...mix.players].filter(([name,pref]) =>
+    !state.stemPlayers.some(player=>player.stem.name===name) &&
+    restrictedStemSetting(mix.laneModes.get(name),pref)).map(([name])=>name);
+}
+
+function clearMissingMixRestriction(name) {
+  if (!missingRestrictedMixLanes().includes(name)) return false;
+  state.stemMixMemory?.players.delete(name);
+  state.stemMixMemory?.laneModes?.delete(name);
+  applyStemMix();
+  return true;
+}
+
 function missingRestrictedPreviewStem(bundle, preview) {
   const mix = stemMixSnapshot();
   if (!bundle?.ok) {
     const activeSolo = state.soloStem || (mix.active ? mix.soloStem : null);
-    return validSoloId(activeSolo) ? activeSolo : null;
+    if (validSoloId(activeSolo)) return activeSolo;
+    return mix.active ? [...mix.players].find(([name,pref]) =>
+      restrictedStemSetting(mix.laneModes.get(name),pref))?.[0] || null : null;
   }
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const baseRows = StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable);
-  const modes = stemLaneModes(bundle);
+  const modes = new Map([...mix.laneModes, ...stemLaneModes(bundle)]);
   const activeSolo = state.soloStem || mix.soloStem;
   const soloMode = modes.get(activeSolo);
   // Any selected or restored solo must stay intact: require a usable bundle
@@ -171,7 +198,17 @@ function missingRestrictedPreviewStem(bundle, preview) {
     const missingBase = baseRows.find(row => !hasCompletePreviewStems([row], matches, preview));
     if (missingBase) return missingBase.name;
   }
-  if (!requireSolo && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
+  const restrictedNames = [...mix.players]
+    .filter(([name, setting]) => restrictedStemSetting(modes.get(name), setting))
+    .map(([name]) => name);
+  if (!requireSolo && !restrictedNames.length) return null;
+  if (!requireSolo && mix.active) {
+    const usableRows = new Map(StemManifest.preferredRows([...(bundle.stems || []), ...(bundle.extra_stems || [])])
+      .filter(StemManifest.usable).map(row => [row.name, row]));
+    const missingRestricted = restrictedNames.find(name =>
+      !usableRows.has(name) || !hasCompletePreviewStems([usableRows.get(name)], matches, preview));
+    if (missingRestricted) return missingRestricted;
+  }
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
     StemManifest.usable(row) && modes.get(row.name) === "component" && restrictedStemSetting("component", mix.players.get(row.name)));
   const required = [...baseRows, ...components];
@@ -193,7 +230,8 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
 
   const lanes = new Map((StemManifest.withStemManifest(stemsResult).manifest?.lanes || [])
     .map(lane => [lane.id, lane]));
-  state.stemMixMemory = { ...previousMix, previewOmittedSolo: false, laneModes: new Map([...lanes].map(([name, lane]) => [name, lane.mode])) };
+  state.stemMixMemory = { ...previousMix, previewOmittedSolo: false,
+    laneModes: new Map([...(previousMix.laneModes || []), ...[...lanes].map(([name,lane])=>[name,lane.mode])]) };
   state.useStemMixPlayback = Boolean(previousMix.active);
   const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
@@ -311,7 +349,8 @@ function ensureStemPlayersForTimeline(stemsResult) {
 
 function renderStems(stemsResult) {
   const previousMix = stemMixSnapshot();
-  if (!stemsResult?.ok && previousMix.active && validSoloId(previousMix.soloStem)) {
+  if (!stemsResult?.ok && previousMix.active && (validSoloId(previousMix.soloStem) ||
+      [...previousMix.players].some(([name,pref])=>restrictedStemSetting(previousMix.laneModes.get(name),pref)))) {
     // Fast reanalysis or a failed replacement can omit the whole bundle.
     // Keep the explicit audition silent until the user clears it.
     createStemPlayers({ ok: true, stems: [] }, previousMix);

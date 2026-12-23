@@ -4,18 +4,17 @@ import tempfile
 
 from chordpilot_common import *
 from chordpilot_structure import project_sections
-from chordpilot_chords import parse_candidate_symbol
+from chordpilot_export_symbols import export_candidate
 from chordpilot_midi import render_midi
 
 def _timing_tempo(chart: dict[str, Any]) -> float:
-    try:
-        value = chart.get("tempo")
-        tempo = float(value)
-        if isinstance(value, bool) or not math.isfinite(tempo) or tempo <= 0:
-            return 120.0
-        return max(1.0, tempo)
-    except (ValueError, TypeError, OverflowError):
-        return 120.0
+    value = chart.get("tempo")
+    # The saved nominal tempo is a quarter-note BPM, as in MIDI export.
+    return float(value) if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                            and 4 <= value <= 1000) else 120.0
+
+def _matches_bar_end(value, end):
+    return abs(value - end) <= 1e-6 or abs(value - math.floor(end * 1000 + .5) / 1000) <= 1e-6
 
 
 def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
@@ -31,8 +30,8 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
         else:
             end = float(chart.get("duration") or 0)
             if end <= start:
-                _, _, beats = export_bar_meter(chart, bar)
-                end = start + (60.0 / _timing_tempo(chart)) * beats
+                _, denominator, beats = export_bar_meter(chart, bar)
+                end = start + (60.0 / _timing_tempo(chart)) * beats * 4 / denominator
     except (TypeError, ValueError, OverflowError):
         return []
     if not math.isfinite(start) or not math.isfinite(end):
@@ -41,7 +40,7 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
     if isinstance(source, list) and source and end > start:
         events = []
         cursor = start
-        for event in source:
+        for i, event in enumerate(source):
             if not isinstance(event, dict):
                 events = []
                 break
@@ -53,14 +52,15 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
                 break
             chord = event.get("chord")
             if (not math.isfinite(event_start) or not math.isfinite(event_end)
-                    or abs(event_start - cursor) > 1e-6 or event_end <= event_start or event_end > end + 1e-6
+                    or abs(event_start - cursor) > 1e-6 or event_end <= event_start
+                    or (event_end > end + 1e-6 and not (i == len(source) - 1 and _matches_bar_end(event_end, end)))
                     or not isinstance(chord, str) or not chord.strip()
                     or ("alternatives" in event and not isinstance(event["alternatives"], list))):
                 events = []
                 break
             events.append(dict(event))
             cursor = event_end
-        if events and abs(cursor - end) <= 1e-6:
+        if events and _matches_bar_end(cursor, end):
             return events
     if end <= start:
         return []
@@ -81,24 +81,25 @@ def has_valid_stored_events(chart: dict[str, Any], index: int) -> bool:
     try:
         start = float(bar.get("start", 0) or 0)
         end = float(bars[index + 1].get("start", start) or start) if index + 1 < len(bars) else float(chart.get("duration") or 0)
-        if end <= start:
-            _, _, beats = export_bar_meter(chart, bar)
-            end = start + (60.0 / _timing_tempo(chart)) * beats
+        if end <= start and index == len(bars) - 1:
+            _, denominator, beats = export_bar_meter(chart, bar)
+            end = start + (60.0 / _timing_tempo(chart)) * beats * 4 / denominator
         if not math.isfinite(start) or not math.isfinite(end) or end <= start:
             return False
         cursor = start
-        for event in source:
+        for i, event in enumerate(source):
             if not isinstance(event, dict):
                 return False
             event_start = float(event["start"])
             event_end = float(event["end"])
             if (not math.isfinite(event_start) or not math.isfinite(event_end) or abs(event_start - cursor) > 1e-6
-                    or event_end <= event_start or event_end > end + 1e-6
+                    or event_end <= event_start
+                    or (event_end > end + 1e-6 and not (i == len(source)-1 and _matches_bar_end(event_end, end)))
                     or not isinstance(event.get("chord"), str) or not event["chord"].strip()
                     or ("alternatives" in event and not isinstance(event["alternatives"], list))):
                 return False
             cursor = event_end
-        return abs(cursor - end) <= 1e-6
+        return _matches_bar_end(cursor, end)
     except (KeyError, TypeError, ValueError, OverflowError):
         return False
 
@@ -107,12 +108,23 @@ def chart_bar_end(chart: dict[str, Any], index: int) -> float:
     return float(events[-1]["end"]) if events else float(chart.get("duration", 0) or 0)
 
 def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: float,
-                          beat_type: int | None = None) -> float:
+                          beat_type: int | None = None, *, bar_end: float | None = None,
+                          measure_beats: int | None = None) -> float:
     """Map original seconds to quarter-note offsets, following beat_times when available."""
     denominator = beat_type or parse_time_signature(chart.get("time_signature", "4/4"))[1]
     beat_scale = 4.0 / denominator
     beats = sorted({float(value) for value in chart.get("beat_times", [])
                     if isinstance(value, (int, float)) and math.isfinite(float(value))})
+    if (bar_end is not None and measure_beats in (6, 9, 12) and denominator == 8
+            and beats and any(abs(t - bar_start) <= .04 for t in beats)
+            and any(abs(t - bar_end) <= .04 for t in beats)):
+        internal = [t for t in beats if bar_start + .04 < t < bar_end - .04]
+        if len(internal) == measure_beats // 3 - 1:
+            anchors = [bar_start, *internal, bar_end]
+            for i, (left,right) in enumerate(zip(anchors, anchors[1:])):
+                if event_start <= right:
+                    return max(0.0, i + (event_start-left)/(right-left)) * 1.5
+            return measure_beats * .5
     if len(beats) >= 2:
         def beat_position(time: float) -> float:
             if time <= beats[0]:
@@ -126,16 +138,51 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
             return len(beats) - 1 + (time - beats[-1]) / span if span > 0 else len(beats) - 1
         return max(0.0, beat_position(event_start) - beat_position(bar_start)) * beat_scale
     tempo = _timing_tempo(chart)
-    return max(0.0, (event_start - bar_start) * tempo / 60.0 * beat_scale)
+    return max(0.0, (event_start - bar_start) * tempo / 60.0)
 
-def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: float) -> str:
-    _, denominator = parse_time_signature(chart.get("time_signature", "4/4"))
-    units = event_offset_quarters(chart, bar_start, event_start) / (4.0 / max(1, denominator))
+def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: float,
+                        beat_type: int | None = None, *, bar_end: float | None = None,
+                        measure_beats: int | None = None) -> str:
+    denominator = beat_type or parse_time_signature(chart.get("time_signature", "4/4"))[1]
+    units = event_offset_quarters(chart, bar_start, event_start, denominator,
+                                  bar_end=bar_end, measure_beats=measure_beats) / (4.0 / denominator)
     return f"{units:.3g}"
 
 def _saved_piano_events(chart):
     return [event for index, bar in enumerate(chart.get("bars", []))
             for event in (bar.get("chord_events") or bar_chord_events(chart, index))]
+
+
+def _known_export_inputs(payload):
+    chart = payload.get("chart", payload)
+    audio = payload.get("audio")
+    bundle = chart.get("stems") if isinstance(chart, dict) else None
+    values = [audio.get("path")] if isinstance(audio, dict) else []
+    if isinstance(chart, dict):
+        values.append(chart.get("source_path"))
+    if isinstance(bundle, dict):
+        for key in ("stems", "extra_stems"):
+            rows = bundle.get(key)
+            if isinstance(rows, list):
+                values.extend(row.get("path") for row in rows if isinstance(row, dict))
+    return [Path(value) for value in values if isinstance(value, str) and value]
+
+
+def _require_separate_export(destination, inputs):
+    dest_resolved = destination.resolve()
+    for source in inputs:
+        try:
+            source_resolved = source.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if dest_resolved == source_resolved:
+            raise ValueError("Write the chart to a separate output file.")
+        try:
+            linked = destination.samefile(source)
+        except OSError:
+            linked = False
+        if linked:
+            raise ValueError("Write the chart to a separate output file.")
 
 
 def export_chart(chart_path: str, format_name: str, output_path: str, *,
@@ -145,7 +192,11 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                  generated_accompaniment: bool = False) -> dict[str, Any]:
     input_bytes = Path(chart_path).read_bytes()
     chart = json.loads(input_bytes.decode("utf8"))
+    if not isinstance(chart, dict):
+        raise ValueError("Chart data must be an object.")
     destination = Path(output_path)
+    inputs = [Path(chart_path), *_known_export_inputs(chart)]
+    _require_separate_export(destination, inputs)
     format_key = format_name.lower()
 
     contour, velocities = None, None
@@ -173,11 +224,11 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
             raise ValueError('Reviewed contour requires the original saved session.')
         chart = {**chart['chart'], 'midi_track': midi_track}
         contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
-        inputs = [chart_path, reviewed_melody_contour]
+        inputs.append(Path(reviewed_melody_contour))
         if reviewed_drum_velocities is not None:
-            inputs.append(reviewed_drum_velocities)
+            inputs.append(Path(reviewed_drum_velocities))
         if edited_midi_projection is not None:
-            inputs.append(edited_midi_projection)
+            inputs.append(Path(edited_midi_projection))
             projection = json.loads(Path(edited_midi_projection).read_bytes())
             def grid(value):
                 return (value.get('tempo'), value.get('time_signature'), value.get('beat_times', []),
@@ -214,12 +265,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                     projection['accompaniment_events'] = _saved_piano_events(chart)
             contour = sorted(matching,key=lambda note: note['index'])
             chart = {**projection, 'midi_track': midi_track}
-        for input_path in map(Path, inputs):
-            if destination.resolve() == input_path.resolve() or (destination.exists() and destination.samefile(input_path)):
-                raise ValueError('Write MIDI to a separate output file.')
-    elif destination.resolve() == Path(chart_path).resolve() or (
-            destination.exists() and destination.samefile(chart_path)):
-        raise ValueError("Write the chart to a separate output file.")
+    _require_separate_export(destination, inputs)
 
     if velocities is not None:
         # Reviewed drum exports must never replace an existing file.
@@ -234,6 +280,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chordpilot-export-") as directory:
             staged = Path(directory) / "chart"
             _write_chart(chart, format_key, staged, contour)
+            _require_separate_export(destination, inputs)
             staged.replace(destination)
 
     return {"ok": True, "path": str(destination), "format": format_key, **result}
@@ -254,6 +301,19 @@ def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, cont
         raise ValueError(f"Unsupported export format: {format_key}")
 
 
+def export_repeat_count(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        value = value.strip()
+        if not re.fullmatch(r"[0-9]{1,16}", value):
+            return 0
+        value = int(value)
+    if isinstance(value, (int, float)) and 0 < value <= 9007199254740991 and int(value) == value:
+        return int(value)
+    return 0
+
+
 def render_txt(chart: dict[str, Any]) -> str:
     project_sections(chart)
     lines = [
@@ -269,10 +329,15 @@ def render_txt(chart: dict[str, Any]) -> str:
             current_section = section_id
             lines.extend(["", f"[{section}]"])
         repeat_start = "|:" if bar.get("repeat_start") else "|"
-        repeat_end = f" x{bar.get('repeat_end')}" if bar.get("repeat_end") else ""
+        repeat_count = export_repeat_count(bar.get("repeat_end"))
+        repeat_end = f" x{repeat_count}" if repeat_count else ""
         lyric = f"  {bar.get('lyrics', '')}" if bar.get("lyrics") else ""
         if has_valid_stored_events(chart, bar_index):
-            symbols = " / ".join(f"{display_beat_offset(chart, float(bar.get('start', 0) or 0), float(event['start']))}: {event['chord']}" for event in bar_chord_events(chart, bar_index))
+            events = bar_chord_events(chart, bar_index)
+            _, denominator, beats = export_bar_meter(chart, bar)
+            symbols = " / ".join(
+                f"{display_beat_offset(chart, float(bar.get('start', 0) or 0), float(event['start']), denominator, bar_end=chart_bar_end(chart, bar_index), measure_beats=beats)}: {event['chord']}"
+                for event in events)
         else:
             symbols = str(bar.get("chord", ""))
         lines.append(f"{repeat_start} {bar.get('number', ''):>3}  {symbols:<24} {repeat_end}{lyric}")
@@ -293,13 +358,15 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
         )
         writer.writeheader()
         for index, bar in enumerate(chart.get("bars", [])):
+            base_row = {key: bar.get(key, "") for key in writer.fieldnames}
+            base_row["repeat_end"] = export_repeat_count(bar.get("repeat_end")) or ""
             if not has_timed_events:
-                writer.writerow({key: bar.get(key, "") for key in writer.fieldnames})
+                writer.writerow(base_row)
                 continue
             events = bar_chord_events(chart, index)
             timed = has_valid_stored_events(chart, index)
             for event in (events if timed else [{"chord": bar.get("chord", ""), "start": bar.get("start", ""), "end": "", "confidence": bar.get("confidence", "")} ]):
-                row = {key: bar.get(key, "") for key in writer.fieldnames}
+                row = dict(base_row)
                 row.update({"chord": event["chord"], "start": event["start"], "end": event["end"], "confidence": event.get("confidence", "")})
                 writer.writerow(row)
 
@@ -329,7 +396,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
             if index == 1:
                 ET.SubElement(attributes, "divisions").text = "96"
                 key = ET.SubElement(attributes, "key")
-                chart_key = str(chart.get("key", "C"))
+                chart_key = _export_key(chart.get("key", "C"))
                 ET.SubElement(key, "fifths").text = str(key_to_fifths(chart_key))
                 ET.SubElement(key, "mode").text = "minor" if chart_key.endswith("m") else "major"
             time = ET.SubElement(attributes, "time")
@@ -369,7 +436,8 @@ def render_musicxml(chart: dict[str, Any]) -> str:
         for event in events:
             harmony = chord_to_harmony(event["chord"], chart.get("key", ""))
             offset = round(event_offset_quarters(
-                chart, float(bar.get("start", 0) or 0), float(event["start"]), beat_type) * 96)
+                chart, float(bar.get("start", 0) or 0), float(event["start"]), beat_type,
+                bar_end=chart_bar_end(chart, index-1), measure_beats=measure_beats) * 96)
             # Recorded-clock events belong to this saved bar. An extrapolated
             # beat grid or a rounded final offset may sit past the written
             # meter; keep the harmony within the measure without retiming
@@ -397,10 +465,11 @@ def render_musicxml(chart: dict[str, Any]) -> str:
                 ET.SubElement(note, "type").text = types[quarter_notes / 1.5]
                 ET.SubElement(note, "dot")
 
-        if bar.get("repeat_end"):
+        repeat_count = export_repeat_count(bar.get("repeat_end"))
+        if repeat_count:
             barline = ET.SubElement(measure, "barline", location="right")
             ET.SubElement(barline, "bar-style").text = "light-heavy"
-            ET.SubElement(barline, "repeat", direction="backward", times=str(bar["repeat_end"]))
+            ET.SubElement(barline, "repeat", direction="backward", times=str(repeat_count))
 
     ET.indent(score, space="  ")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")
@@ -424,24 +493,30 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         return harmony
     display_symbol = symbol or "C"
     symbol = _musicxml_symbol(symbol)
-    flats = {"F#": "Gb", "C#": "Db"} if key == "Gb" else {}
+    flats = {"F#": "Gb", "C#": "Db"} if _export_key(key) == "Gb" else {}
     if flats:
         respelled = re.sub(r"^(F#|C#)|(?<=/)(F#|C#)$", lambda match: flats[match[0]], symbol)
         if respelled != symbol:
             display_symbol = respelled
         symbol = respelled
+    candidate = export_candidate(symbol)
+    if candidate is None:
+        # An unresolved user label is text, not a known harmony. Some notation
+        # importers interpret kind=other as a root-only chord or fail on it.
+        direction = ET.Element("direction", placement="above")
+        ET.SubElement(ET.SubElement(direction, "direction-type"), "words").text = display_symbol
+        return direction
     root_name, kind_text = parse_chord_symbol(symbol)
     root_name = flats.get(root_name, root_name)
     harmony = ET.Element("harmony")
     root = ET.SubElement(harmony, "root")
-    ET.SubElement(root, "root-step").text = root_name[0] if root_name else "C"
+    ET.SubElement(root, "root-step").text = root_name[0]
     if len(root_name) > 1 and root_name[1] in {"#", "b"}:
         ET.SubElement(root, "root-alter").text = "1" if root_name[1] == "#" else "-1"
     kind = ET.SubElement(harmony, "kind")
     kind.text = kind_text
     kind.set("text", display_symbol)
-    candidate = parse_candidate_symbol(symbol)
-    if candidate and candidate["bass"] is not None:
+    if candidate["bass"] is not None:
         # Use the written inversion, not the recognition engine's chromatic
         # canonical spelling (e.g. Db must not become C# in a Gb chart).
         bass_match = re.search(r"/([A-Ga-g][#b]?)$", symbol.strip().replace(" ", ""))
@@ -485,8 +560,12 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
         ET.SubElement(degree, "degree-type").text = action
     if candidate and candidate["quality"] in {"7sus4", "9sus4"}:
         kind.text = "suspended-fourth"
+        # Readers such as MuseScore interpret kind text as a quality. Using
+        # a complete symbol doubles the root on plain extended suspensions and
+        # can lose the added seventh on slash chords during round-trip.
+        kind.set("text", candidate["quality"])
         for value, alteration in [(7, -1)] + ([(9, 0)] if candidate["quality"] == "9sus4" else []):
-            degree = ET.SubElement(harmony, "degree")
+            degree = ET.SubElement(harmony, "degree", {"print-object": "no"})
             ET.SubElement(degree, "degree-value").text = str(value)
             ET.SubElement(degree, "degree-alter").text = str(alteration)
             ET.SubElement(degree, "degree-type").text = "add"
@@ -494,7 +573,7 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
 
 def parse_chord_symbol(symbol: str) -> tuple[str, str]:
     symbol = _musicxml_symbol(symbol)
-    candidate = parse_candidate_symbol(symbol)
+    candidate = export_candidate(symbol)
     if candidate:
         # The normalizer already recognizes aliases such as M7, -7, min9
         # and °7. Derive all supported kinds from its normalized quality,
@@ -518,40 +597,16 @@ def parse_chord_symbol(symbol: str) -> tuple[str, str]:
         root = re.match(r"^([A-Ga-g][#b]?)", symbol.strip())
         return (root[1].capitalize() if root else PITCH_NAMES[candidate["root"]],
                 kinds[candidate["quality"]])
-    clean = (symbol or "C").strip().split()[0].split("/")[0]
-    if len(clean) >= 2 and clean[1] in {"#", "b"}:
-        root = clean[:2]
-        suffix = clean[2:]
-    else:
-        root = clean[:1] or "C"
-        suffix = clean[1:]
+    if not symbol:
+        return "C", "major"  # legacy empty-symbol helper
+    written = re.match(r"^([A-Ga-g][#b]?)", symbol)
+    return (written[1].capitalize() if written else "", "other")
 
-    suffix_lower = suffix.lower()
-    if suffix in {"M9", "M13"}:
-        suffix_lower = "maj" + suffix[1:]
-    extended_kinds = {"maj9": "major-ninth", "m9": "minor-ninth", "9": "dominant-ninth", "11": "dominant-11th", "m11": "minor-11th", "13": "dominant-13th", "maj13": "major-13th"}
-    if suffix_lower in extended_kinds:
-        return root, extended_kinds[suffix_lower]
-    if suffix_lower.startswith("dim"):
-        return root, "diminished"
-    if suffix_lower.startswith("aug") or suffix_lower.startswith("+"):
-        return root, "augmented"
-    if suffix_lower.startswith("m") and not suffix_lower.startswith("maj"):
-        if "7" in suffix_lower:
-            return root, "minor-seventh"
-        return root, "minor"
-    if suffix_lower.startswith("maj7"):
-        return root, "major-seventh"
-    if "7" in suffix_lower:
-        return root, "dominant"
-    if suffix_lower.startswith("sus"):
-        return root, "suspended-fourth"
-    return root, "major"
 
 def parse_time_signature(value: str, fallback: tuple[int, int] = (4, 4)) -> tuple[int, int]:
     try:
         beats, beat_type = map(int, str(value).split("/", 1))
-        return (beats, beat_type) if beats > 0 and beat_type > 0 else fallback
+        return (beats, beat_type) if 1 <= beats <= 255 and beat_type in (1, 2, 4, 8, 16, 32, 64) else fallback
     except (TypeError, ValueError):
         return fallback
 
@@ -565,7 +620,20 @@ def export_bar_meter(chart: dict[str, Any], bar: dict[str, Any]) -> tuple[int, i
 def duration_type(beats: int) -> str:
     return "whole" if beats >= 4 else "half" if beats == 2 else "quarter"
 
+def _export_key(value: Any) -> str:
+    """Normalize written key names, without changing recognition or chart data."""
+    match = re.fullmatch(r"([A-Ga-g])([#b]?)(?:\s*(m|minor|major))?",
+                         str(value or "").strip().replace("♭", "b").replace("♯", "#"), re.IGNORECASE)
+    if not match:
+        return "C"
+    letter, accidental, mode = match.groups()
+    key = letter.upper() + accidental.lower() + ("m" if mode == "m" or (mode or "").lower() == "minor" else "")
+    aliases = {"D#": "Eb", "G#": "Ab", "A#": "Bb", "E#": "F", "B#": "C", "Fb": "E",
+               "Dbm": "C#m", "Gbm": "F#m", "Cbm": "Bm", "Fbm": "Em", "E#m": "Fm", "B#m": "Cm"}
+    return aliases.get(key, key)
+
 def key_to_fifths(key: str) -> int:
+    key = _export_key(key)
     lookup = {
         "Cb": -7,
         "Gb": -6,

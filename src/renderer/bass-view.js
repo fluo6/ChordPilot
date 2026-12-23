@@ -27,7 +27,63 @@ function bassFingerings(notes, strings) {
     notes[i].position=choice.position;
     selected=choice.previous;
   }
+  // The ordinary phrase planner is monophonic. A held double-stop must
+  // never place two simultaneously sounding pitches on the same string.
+  for(let start=0,end=0;start<notes.length;start=end) {
+    let stop=notes[start].end;
+    end=start+1;
+    while(end<notes.length && notes[end].start<stop-1e-6) {
+      stop=Math.max(stop,notes[end].end);end++;
+    }
+    if(end-start>1) repairOverlappingBassPositions(notes.slice(start,end),strings);
+  }
   return notes;
+}
+
+function repairOverlappingBassPositions(notes,strings) {
+  const overlaps=(a,b)=>a.start<b.end-1e-6&&b.start<a.end-1e-6;
+  if(!notes.some((note,i)=>note.position && notes.slice(0,i).some(other=>
+    other.position?.string===note.position.string&&overlaps(note,other))))return;
+  const choices=notes.map(note=>bassPositions(note.midi,strings));
+  const allowed=(position,index,placed)=>!placed.some((prior,j)=>prior?.string===position.string&&overlaps(notes[index],notes[j]));
+  const cost=(p,index,placed)=>{
+    const preferred=notes[index].position,before=placed.at(-1);
+    let own=p.fret*.03+(p.fret===0 ? .6 : Math.abs(p.fret-4)*.08);
+    if(preferred)own+=.05*(Math.abs(p.fret-preferred.fret)+Math.abs(p.string-preferred.string));
+    if(before)own+=.1*Math.abs(p.fret-before.fret)+.35*Math.abs(p.string-before.string);
+    for(let j=0;j<placed.length;j++) {
+      const prior=placed[j];
+      // Open strings need no fretting finger; penalize wide held fretted
+      // spans without inventing a physical finger or maximum hand size.
+      if(prior?.fret && p.fret && overlaps(notes[j],notes[index])) {
+        const span=Math.abs(p.fret-prior.fret);
+        own+=.2*span+3*Math.max(0,span-4);
+      }
+    }
+    return own;
+  };
+  const options=(index,placed)=>choices[index].filter(p=>allowed(p,index,placed))
+    .map(p=>({p,cost:cost(p,index,placed)})).sort((a,b)=>a.cost-b.cost);
+  // A safe greedy assignment also bounds the search on pathological detector
+  // overlaps. Try alternate strings in small connected phrases to keep more
+  // notes and prefer a comfortable fretted span over the original suggestion.
+  let best=[],bestCost=0;
+  choices.forEach((_,i)=>{
+    const choice=options(i,best)[0];best.push(choice?.p || null);bestCost+=choice?.cost || 0;
+  });
+  let bestCount=best.filter(Boolean).length,visits=0;
+  const placed=[];
+  function search(index,count,total) {
+    const ceiling=count+notes.length-index;
+    if(++visits>10000||ceiling<bestCount||(ceiling===bestCount&&total>=bestCost))return;
+    if(index===notes.length){best=[...placed];bestCount=count;bestCost=total;return;}
+    for(const choice of options(index,placed)){
+      placed.push(choice.p);search(index+1,count+1,total+choice.cost);placed.pop();
+    }
+    placed.push(null);search(index+1,count,total);placed.pop();
+  }
+  if(notes.length<=32)search(0,0,0);
+  notes.forEach((note,i)=>{note.position=best[i];});
 }
 
 function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
@@ -169,8 +225,9 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
   let unitDenominator=16, pulse=16/beatValue, totalUnits=beats*pulse;
   const measured = [...new Set((chart.beat_times || []).filter(Number.isFinite))]
     .filter(time => time > bar.start + .04 && time < barEnd - .04).sort((a,b)=>a-b);
-  const anchors = measured.length === beats - 1 ? [bar.start, ...measured, barEnd]
-    : Array.from({length:beats+1},(_,i)=>bar.start+(barEnd-bar.start)*i/beats);
+  const coarse = compoundPulseAnchors(bar.start, barEnd, beats, beatValue, chart.beat_times);
+  const anchors = coarse || (measured.length === beats - 1 ? [bar.start, ...measured, barEnd]
+    : Array.from({length:beats+1},(_,i)=>bar.start+(barEnd-bar.start)*i/beats));
   const quantize = (time, settle = false) => {
     if (time <= bar.start) return 0;
     if (time >= barEnd) return totalUnits;
@@ -208,10 +265,13 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     if(sourceIndex !== null && notes[sourceIndex].continuesFromPrevious && events[first]?.offset===0) events[first].tieFromPrevious=true;
     if(sourceIndex !== null && notes[sourceIndex].continuesToNext && end===totalUnits) events.at(-1).tieToFollowingBar=true;
   };
-  let cursor = 0;
+  let cursor = 0, previousEnd = -Infinity;
   notes.forEach((note,index)=>{
     const remaining=unitDenominator>16 ? Math.min(notes.slice(index+1).filter(confirmedShort).length,Math.max(0,totalUnits-cursor-1)) : 0;
-    const start=Math.max(cursor,Math.min(quantize(note.start,held(note)),totalUnits-remaining-(confirmedShort(note)?1:0)));
+    const measuredStart=quantize(note.start,held(note));
+    const start=Math.max(cursor,Math.min(measuredStart,totalUnits-remaining-(confirmedShort(note)?1:0)));
+    const displacedOverlap=note.start<previousEnd-1e-6&&start>measuredStart;
+    previousEnd=Math.max(previousEnd,note.end);
     let release=quantize(note.end,held(note));
     const next=notes[index+1],gap=next ? next.start-note.end : Infinity;
     // A detector-sized articulation gap inside a held phrase is not a written
@@ -224,6 +284,8 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     const end=Math.max(0,Math.min(totalUnits-remaining,Math.max(release,confirmedShort(note)?start+1:0)));
     if(end<=start){diagnostics.push({sourceIndex:index,midi:note.midi,start:note.start,end:note.end,
       reason:'This bass note portion is shorter than the display grid or overlaps a quantized note. Original evidence is retained.'});return;}
+    if(displacedOverlap)diagnostics.push({sourceIndex:index,midi:note.midi,start:note.start,end:note.end,
+      reason:'Overlapping pitches cannot be represented exactly in the single bass voice. The written onset is displaced; original audio timing is retained.'});
     if(start>cursor) append(cursor,start,null);
     append(start,end,index); cursor=end;
   });
@@ -373,7 +435,7 @@ function layoutBassSystem(sources, strings, chart, key, minimumWidth = 400) {
     }
     previousSignature = signature;
     if(bar.repeat_start) {stave.setBegBarType(Barline.type.REPEAT_BEGIN);tab.setBegBarType(Barline.type.REPEAT_BEGIN);}
-    if(bar.repeat_end) {stave.setEndBarType(Barline.type.REPEAT_END);tab.setEndBarType(Barline.type.REPEAT_END);}
+    if(repeatEndCount(bar.repeat_end)>0) {stave.setEndBarType(Barline.type.REPEAT_END);tab.setEndBarType(Barline.type.REPEAT_END);}
     const symbols=notes.map(note=>chords?.find(event=>note.start>=event.start && note.start<event.end)?.chord);
     const voices=bassNotationVoices(model,key,strings,symbols);
     const {scoreNotes,tabNotes}=voices;
@@ -490,19 +552,49 @@ function bassNotationDiagnostics(items, extraClass = '') {
   if (!items?.length) return null;
   const details = document.createElement('details');
   details.className = `bass-notation-diagnostic ${extraClass}`.trim();
+  const hasDisplaced = items.some(item => /displaced/i.test(item.reason || ''));
+  const allDisplaced = hasDisplaced && items.every(item => /displaced/i.test(item.reason || ''));
   const summary = document.createElement('summary');
-  summary.textContent = `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
+  summary.textContent = allDisplaced
+    ? `${items.length} overlapping bass note${items.length === 1 ? '' : 's'} displaced in single-voice notation`
+    : hasDisplaced
+    ? `${items.length} bass notation adjustment${items.length === 1 ? '' : 's'} or omitted portion${items.length === 1 ? '' : 's'}`
+    : `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
   const description = document.createElement('p');
-  description.textContent = 'These portions are shorter than the display grid or overlap after quantizing. Original note timing and pitch are unchanged.';
+  description.textContent = allDisplaced
+    ? 'Overlapping notes were shifted to fit the single-voice bass staff. Original note timing and pitch are unchanged.'
+    : 'These portions are shorter than the display grid, overlap after quantizing, or were displaced in single-voice notation. Original note timing and pitch are unchanged.';
   const list = document.createElement('ul');
   items.forEach(item => {
     const row = document.createElement('li');
     const bar = item.bar == null ? '' : `Bar ${item.bar} · `;
-    row.textContent = `${bar}${BassTuning.pitchName(item.midi)} · ${item.start.toFixed(3)}–${item.end.toFixed(3)} s (${Math.round((item.end - item.start) * 1000)} ms)`;
+    const reason = item.reason ? ` — ${item.reason}` : '';
+    row.textContent = `${bar}${BassTuning.pitchName(item.midi)} · ${item.start.toFixed(3)}–${item.end.toFixed(3)} s (${Math.round((item.end - item.start) * 1000)} ms)${reason}`;
     list.append(row);
   });
   details.append(summary, description, list);
   return details;
+}
+
+let detailBassPlan = null;
+function detailBassNotes(chart, bar, end, strings) {
+  const measured = typeof hasReviewedBassEvents === "function" ? hasReviewedBassEvents(chart,bar,end) : Array.isArray(bar?.bass_events);
+  if (!measured || !chart?.bars) {
+    detailBassPlan=null;
+    return bassBarNotes(bar,end,strings);
+  }
+  // The cursor can tick several times within one bar. Planning the entire
+  // phrase at every tick repeats the same dynamic programming and copies all
+  // the review events. Include every input to review-basis validation, so an
+  // edit in another bar (including a tie or fingering) invalidates the plan.
+  const signature=JSON.stringify([chart.source_path,chart.duration,chart.beat_times,chart.analysis_engine?.options,
+    chart.bars.map(owner=>[owner.start,owner.bass_events,owner.transcription_review?.bass?.basis,owner.transcription_review?.bass?.events])]);
+  if (detailBassPlan?.chart===chart && detailBassPlan.bar===bar && detailBassPlan.end===end &&
+      detailBassPlan.strings===strings && detailBassPlan.signature===signature) return detailBassPlan.notes;
+  const track=typeof reviewedBassTrack === "function" ? reviewedBassTrack(chart) : chart.bars.flatMap(owner=>owner.bass_events||[]);
+  const notes=bassBarNotes(bar,end,strings,track);
+  detailBassPlan={chart,bar,end,strings,signature,notes};
+  return notes;
 }
 
 function renderDetailBass(bar, barEnd, time) {
@@ -511,9 +603,7 @@ function renderDetailBass(bar, barEnd, time) {
   const strings = BassTuning.normalizeStringCount(state.bassStrings);
   // Reclip the complete saved track so editing bar starts cannot strand notes
   // in their original bar. Chord edits never alter the measured note times.
-  const barHasBass=typeof hasReviewedBassEvents==='function' ? hasReviewedBassEvents(state.chart,bar,barEnd) : Array.isArray(bar?.bass_events);
-  const bassEvents = barHasBass ? (typeof reviewedBassTrack==='function' ? reviewedBassTrack(state.chart) : state.chart.bars.flatMap(item => item.bass_events || [])) : undefined;
-  const notes = bassBarNotes(bar, barEnd, strings, bassEvents);
+  const notes = detailBassNotes(state.chart,bar,barEnd,strings);
   const current = activeBassNote(notes, time);
   const signature = JSON.stringify([bar?.number, bar?.start, bar?.chord, bar?.time_signature, bar?.pickup_beats,
     barEnd, notes, strings, state.chart?.time_signature,
@@ -550,9 +640,12 @@ function renderDetailBass(bar, barEnd, time) {
         if (diagnostic) container.append(diagnostic);
       }
       catch (error) { score.textContent = notes.map(note => bassPitchLabel(note.midi)).join(' · '); console.warn('Bass score unavailable:', error.message); }
-      const outside = [...new Set(notes.filter(note => !note.position).map(note => bassPitchLabel(note.midi)))];
+      const unplaced = notes.filter(note => !note.position);
+      const outside = [...new Set(unplaced.filter(note => !BassTuning.positions(note.midi, strings).length).map(note => bassPitchLabel(note.midi)))];
+      const overlapUnassigned = [...new Set(unplaced.filter(note => BassTuning.positions(note.midi, strings).length).map(note => bassPitchLabel(note.midi)))];
       container.append(text('p', `${BassTuning.configFor(strings).label} · phrase-based fingering · amber: this bar · teal: current. Scroll for higher frets.`, 'study-muted'));
       if (outside.length) container.append(text('p', `${outside.join(', ')} outside this tuning / 24 frets.`, 'bass-range-warning'));
+      if (overlapUnassigned.length) container.append(text('p', `${overlapUnassigned.join(', ')} unassigned in TAB because overlapping pitches exceed available strings.`, 'bass-range-warning'));
       container.append(text('p', `Score sounds one octave below written pitch. ${Array.isArray(bar.bass_events) ? 'Fundamentals tracked independently of chord timing; uncertain attacks are left blank.' : 'Pitch preview from analysis cells.'} Estimated rhythm uses finer values for confirmed short notes; rests mark unvoiced gaps. Fingering is suggested.`, 'study-muted'));
     } else container.append(text('p', bar ? 'No confident bass fundamental for this bar. Reanalyse Chords with an existing bass stem to refresh.' : 'Select a bar to see its bass notes.', 'study-muted'));
   }

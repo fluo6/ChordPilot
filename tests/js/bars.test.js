@@ -186,3 +186,11 @@ test("chord inspector labels the ranking score and omits it when no analysis sco
   b.renderDetailChordSymbol("Gdim7", null);
   assert.equal(badge.hidden, true);
 });
+
+test("repeat labels display only valid whole repeat counts", () => {
+  const b=load();
+  for(const value of [-1, 2.5, "NaN", "0x10", true, [2], Infinity, 0, ""]) {
+    assert.equal(b.barRepeatText({repeat_end:value}), "");
+  }
+  for(const value of [2, "2", " 4 "]) assert.equal(b.barRepeatText({repeat_end:value}), `${Number(value)}x`);
+});

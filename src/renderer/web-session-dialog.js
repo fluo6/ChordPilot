@@ -33,13 +33,17 @@
     return `${label} ${Number(usage.count) || 0} · ${formatBytes(usage.bytes)}`;
   }
 
+  let cancelActiveChoice;
   function choose({ sessions = [], storage = {}, queue = {}, onImport, onDelete, onClearCache } = {}) {
+    cancelActiveChoice?.();
     const focusedBeforeOpen = document.activeElement;
     let current = { sessions, storage, queue };
-    let mutating = false;
+    let mutating = false, importing = false, importController = null;
 
     const setControlsDisabled = () => {
-      const busy = mutating || Number(current.queue?.active) > 0 || Number(current.queue?.queued) > 0 || current.queue?.closing === true;
+      const busy = mutating || importing || Number(current.queue?.active) > 0 || Number(current.queue?.queued) > 0 || current.queue?.closing === true;
+      importButton.disabled = importInput.disabled = mutating || importing;
+      list.querySelectorAll?.("button").forEach(button=>{button.disabled=mutating||importing;});
       Object.values(clearButtons).filter(Boolean).forEach((button) => { button.disabled = busy; });
     };
 
@@ -64,8 +68,9 @@
         deleteButton.className = "web-session-delete";
         deleteButton.textContent = "Delete";
         deleteButton.setAttribute("aria-label", `Delete ${session.title || "Untitled"}`);
-        openButton.addEventListener("click", () => finish(session.id));
+        openButton.addEventListener("click", () => {if(!importing&&!mutating)finish(session.id);});
         deleteButton.addEventListener("click", async () => {
+          if (importing || mutating) return;
           if (!browserWindow.confirm(`Delete the saved session “${session.title || "Untitled"}”? The audio file will be kept.`)) return;
           await mutate(() => onDelete?.(session.id));
         });
@@ -86,7 +91,7 @@
     };
 
     const mutate = async (operation) => {
-      if (mutating) return;
+      if (mutating || importing) return;
       mutating = true;
       if (storageError) {
         storageError.hidden = true;
@@ -95,20 +100,22 @@
       setControlsDisabled();
       try {
         const next = await operation();
+        if (settled) return;
         if (next && typeof next === "object") current = next;
         render();
       } catch (_error) {
+        if (settled) return;
         if (storageError) {
           storageError.textContent = "Could not update server storage. Please try again.";
           storageError.hidden = false;
         }
       } finally {
         mutating = false;
-        setControlsDisabled();
+        if (!settled) setControlsDisabled();
       }
     };
 
-    let settled = false;
+    let settled = false, completed = false;
     let result = null;
     let failure = null;
     let resolveChoice;
@@ -127,12 +134,18 @@
       result = nextResult;
       failure = error;
       if (dialog.open) dialog.close();
-      else complete();
+      // HTML queues its close event; settle and remove old listeners before
+      // a superseding chooser reopens the same dialog.
+      complete();
     };
     const complete = () => {
+      if (completed || dialog.open) return;
+      completed = true;
       if (!settled) {
         settled = true;
+        importController?.abort();
       }
+      if (cancelActiveChoice === cancel) cancelActiveChoice = null;
       cleanup();
       focusedBeforeOpen?.focus?.();
       if (failure) rejectChoice(failure);
@@ -140,9 +153,11 @@
     };
     const cancel = (event) => {
       event?.preventDefault?.();
+      importController?.abort();
       finish(null);
     };
-    const importClick = () => importInput.click();
+    cancelActiveChoice = cancel;
+    const importClick = () => {if(!importing&&!mutating)importInput.click();};
     const clearHandlers = Object.fromEntries(Object.entries(clearButtons).map(([scope]) => [scope, () => {
       const label = scope === "analysis" ? "analysis cache" : scope === "models" ? "downloaded models" : "analysis cache and downloaded models";
       if (!browserWindow.confirm(`Clear ${label}? Uploaded audio and saved sessions will be kept.`)) return;
@@ -150,11 +165,17 @@
     }]));
     const importChange = async () => {
       const file = importInput.files?.[0];
-      if (!file) return;
+      if (!file || importing || mutating || settled) return;
+      importing = true;
+      importController = typeof AbortController === "function" ? new AbortController() : null;
+      setControlsDisabled();
       try {
-        finish(await onImport?.(file));
+        finish(await onImport?.(file,{signal:importController?.signal}));
       } catch (error) {
-        finish(null, error);
+        if (!settled) finish(null, error);
+      } finally {
+        importing = false;
+        if (!settled) setControlsDisabled();
       }
     };
 

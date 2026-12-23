@@ -37,7 +37,7 @@ function melodyQualityDiagnostics(model,notes,voiceReview) {
   return issues;
 }
 
-function melodyBarNotes(chart,bar,end) {
+function melodyBarNotes(chart,bar,end,projected) {
   let previousEnd=0;
   for(const note of chart.melody?.events||[]){
     if(!note||!Number.isInteger(note.midi)||note.midi<0||note.midi>127||!Number.isFinite(note.start)||note.start<0||!Number.isFinite(note.end)||note.end<=note.start||
@@ -45,8 +45,9 @@ function melodyBarNotes(chart,bar,end) {
       throw Error(`Invalid vocal note at ${note?.start}s (MIDI ${note?.midi}). Review the melody evidence.`);
     previousEnd=note.end;
   }
-  const raw=typeof effectiveTranscriptionEvents==='function'
-    ? effectiveTranscriptionEvents(chart,bar,end,'melody') : chart.melody?.events || [];
+  const stream = projected ?? (typeof reviewedMelodyTrack === 'function' ? reviewedMelodyTrack(chart) : null);
+  const raw=stream ?? (typeof effectiveTranscriptionEvents==='function'
+    ? effectiveTranscriptionEvents(chart,bar,end,'melody') : chart.melody?.events || []);
   return raw.filter(note=>note.end>bar.start && note.start<end).map(note=>{
     if(!Number.isInteger(note.midi)||note.midi<0||note.midi>127||!Number.isFinite(note.start)||!Number.isFinite(note.end)||note.end<=note.start)
       throw Error(`Invalid vocal note at ${note.start}s (MIDI ${note.midi}). Review the melody evidence.`);
@@ -54,8 +55,8 @@ function melodyBarNotes(chart,bar,end) {
     if(!Number.isInteger(midi)||midi<0||midi>127)throw Error(`Transposed vocal MIDI ${midi} is outside the notation range; the original pitch is preserved.`);
     return {...note,midi,attack_start:note.attack_start ?? note.start,
       start:Math.max(bar.start,note.start),end:Math.min(end,note.end),
-      continuesFromPrevious:note.continuesFromPrevious ?? note.start<bar.start,
-      continuesToNext:note.continuesToNext ?? note.end>end};
+      continuesFromPrevious:stream ? note.start<bar.start : (note.continuesFromPrevious ?? note.start<bar.start),
+      continuesToNext:stream ? note.end>end : (note.continuesToNext ?? note.end>end)};
   }).sort((a,b)=>a.start-b.start);
 }
 
@@ -64,14 +65,15 @@ function melodyCoverageDiagnostics(chart,start,end) {
     `Vocal MIDI ${note.midi} at ${note.start.toFixed(3)}–${note.end.toFixed(3)}s extends outside the chart's measure coverage (${start.toFixed(3)}–${end.toFixed(3)}s). Its original pitch and timing are retained in the evidence.`);
 }
 
-function melodyRhythm(notes,bar,end,chart={},options={}) {
+function melodyRhythm(notes,bar,end,chart={},options={},projected) {
   const signature=/^(\d+)\/(2|4|8|16)$/.exec(bar.time_signature || chart.time_signature || '4/4');
   const full=signature ? Number(signature[1]) : 4,beatValue=signature ? Number(signature[2]) : 4;
   const beats=bar.pickup_beats>0 && bar.pickup_beats<full ? bar.pickup_beats : full;
   if(!(end>bar.start)||beats<1||beats>32)throw Error('Invalid melody measure timing.');
   const measured=[...new Set((chart.beat_times || []).filter(t=>Number.isFinite(t)&&t>bar.start+.001&&t<end-.001))].sort((a,b)=>a-b);
-  const anchors=measured.length===beats-1 ? [bar.start,...measured,end]
-    : Array.from({length:beats+1},(_,i)=>bar.start+(end-bar.start)*i/beats);
+  const coarse=compoundPulseAnchors(bar.start,end,beats,beatValue,chart.beat_times);
+  const anchors=coarse || (measured.length===beats-1 ? [bar.start,...measured,end]
+    : Array.from({length:beats+1},(_,i)=>bar.start+(end-bar.start)*i/beats));
   const unitDenominator=96,pulse=unitDenominator/beatValue,totalUnits=beats*pulse,events=[],diagnostics=[];
   const grid=unitDenominator/melodyNotationSettings(options).resolution;
   const before=[...new Set((chart.beat_times||[]).filter(t=>Number.isFinite(t)&&t<bar.start-.001))].sort((a,b)=>a-b).slice(-8);
@@ -89,7 +91,7 @@ function melodyRhythm(notes,bar,end,chart={},options={}) {
   const barIndex=chart.bars?.findIndex(owner=>owner.start===bar.start) ?? -1;
   if(barIndex>=0&&typeof effectiveTranscriptionEvents==='function')
     neighbours=[barIndex-1,barIndex+1].filter(i=>i>=0&&i<chart.bars.length).flatMap(i=>
-      effectiveTranscriptionEvents(chart,chart.bars[i],chart.bars[i+1]?.start??chart.duration,'melody'));
+      melodyBarNotes(chart,chart.bars[i],chart.bars[i+1]?.start??chart.duration,projected));
   const context=neighbours.filter(note=>!note.continuesFromPrevious&&(note.start<bar.start||note.start>=end)&&note.start>=bar.start-(end-bar.start)&&note.start<end+(end-bar.start));
   const attacks=[...new Set([...context,...notes.filter(note=>!note.continuesFromPrevious)].map(note=>quarterAt(note.start)))].sort((a,b)=>a-b),tuplets=[];
   for(let i=0;i+2<attacks.length;i++){
@@ -142,11 +144,15 @@ function melodyRhythm(notes,bar,end,chart={},options={}) {
       if(notes[sourceIndex].continuesToNext&&stop===totalUnits)events.at(-1).tieToFollowingBar=true;
     }
   }
-  let cursor=0;
+  let cursor=0,previousEnd=-Infinity;
   notes.forEach((note,sourceIndex)=>{
-    const start=Math.max(cursor,quantize(note.start)),stop=Math.min(totalUnits,quantize(note.end));
+    const measuredStart=quantize(note.start),start=Math.max(cursor,measuredStart),stop=Math.min(totalUnits,quantize(note.end));
+    const displacedOverlap=note.start<previousEnd-1e-6&&start>measuredStart;
+    previousEnd=Math.max(previousEnd,note.end);
     if(stop<=start){diagnostics.push({sourceIndex,start:note.start,end:note.end,midi:note.midi,
       reason:'This note is shorter than the display grid or overlaps a quantized note. Original evidence is retained.'});return;}
+    if(displacedOverlap)diagnostics.push({sourceIndex,start:note.start,end:note.end,midi:note.midi,
+      reason:'Overlapping vocal pitches cannot be represented exactly in the single lead voice. The written onset is displaced; original audio timing is retained.'});
     if(start>cursor)append(cursor,start,null);append(start,stop,sourceIndex);cursor=stop;
   });
   if(cursor<totalUnits)append(cursor,totalUnits,null);

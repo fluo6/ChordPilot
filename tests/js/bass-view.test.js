@@ -179,3 +179,37 @@ test('playback refreshes bass independently when an edited chord hides a source-
   updateActiveBarFromPlayback();
   assert.equal(midi,33);
 });
+test('detail bass planning is reused during the playback clock but invalidates on any related source edit',()=>{
+ const review=loadScript('src/renderer/transcription-review.js',['reviewedBassTrack','hasReviewedBassEvents','effectiveTranscriptionEvents','transcriptionBasis','setTranscriptionCorrection']);
+ const {detailBassNotes,bassBarNotes}=loadScript('src/renderer/bass-view.js',['detailBassNotes','bassBarNotes'],{...review,BassTuning});
+ const chart={duration:4,beat_times:[0,.5,1,1.5,2,2.5,3,3.5],bars:[{start:0,bass_events:[{start:.1,end:1,midi:40}]},
+  {start:2,bass_events:[{start:2.1,end:3,midi:45}]}]};
+ const bar=chart.bars[1];
+ const first=detailBassNotes(chart,bar,4,4);
+ assert.deepEqual(plain(first),plain(bassBarNotes(bar,4,4,review.reviewedBassTrack(chart))));
+ assert.equal(detailBassNotes(chart,bar,4,4),first);
+ chart.bars[0].bass_events[0].midi=42;
+ const changed=detailBassNotes(chart,bar,4,4);assert.notEqual(changed,first);
+ assert.deepEqual(plain(changed),plain(bassBarNotes(bar,4,4,review.reviewedBassTrack(chart))));
+ review.setTranscriptionCorrection(chart,bar,4,'bass',[{start:2.1,end:3,midi:41}]);
+ assert.equal(detailBassNotes(chart,bar,4,4)[0].midi,41);
+ assert.notEqual(detailBassNotes(chart,bar,4,5),changed);
+});
+
+test('overlapping performed bass dyads cannot assign two held pitches to one string',()=>{
+ const {bassFingerings}=loadScript('src/renderer/bass-view.js',['bassFingerings'],{BassTuning});
+ // Rainer Wind, Bonedo Vultures variation, bar 4 (published score + matched WAV).
+ const phrase=[{midi:42,start:7.2,end:7.5},{midi:47,start:7.5,end:7.65},{midi:49,start:7.65,end:8.4},{midi:52,start:7.8,end:8.4},{midi:33,start:8.4,end:8.7}];
+ const original=JSON.stringify(phrase);
+ bassFingerings(phrase,4);
+ assert.ok(phrase.every(n=>n.position));
+ assert.notEqual(phrase[2].position.string,phrase[3].position.string);
+ assert.ok(Math.abs(phrase[2].position.fret-phrase[3].position.fret)<=4);
+ assert.equal(JSON.stringify(phrase.map(({position,...note})=>note)),original);
+ // All five simultaneous pitches cannot have distinct strings on a 4-string bass.
+ const crowded=[32,37,42,47,52].map(midi=>({midi,start:0,end:1}));
+ bassFingerings(crowded,4);
+ const placed=crowded.filter(n=>n.position);
+ assert.equal(placed.length,4);
+ assert.equal(new Set(placed.map(n=>n.position.string)).size,placed.length);
+});

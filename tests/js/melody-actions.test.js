@@ -1,11 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadScript}=require('./helpers/load-script');
+const {preserveTrackReviews}=loadScript('src/renderer/transcription-review.js',['preserveTrackReviews']);
 const StemManifest=require('../../src/renderer/stem-manifest');
 function setup(analyzeMelody){
   const state={chart:{melody:{ok:true,events:[{midi:60}]}},audio:{path:'song'}};
   const nop=()=>{};
   const api=loadScript('src/renderer/melody-actions.js',['analyzeMelody','prepareMelodyStems','preserveMelodyAnalysis'],{
-    state,StemManifest,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,finishJob:nop,
+    state,StemManifest,preserveTrackReviews,window:{chordPilot:{analyzeMelody}},hasChart:()=>true,setAnalysisActive:nop,updateButtons:nop,renderBars:nop,addJob:nop,finishJob:nop,
     appendLog:nop,setStatus:message=>{state.status=message;},showErrorDialog:nop,renderHome:nop,renderStems:nop});
   return {state,...api};
 }
@@ -105,4 +106,20 @@ test("desktop melody transcription pins the displayed combined and lead takes",a
  await app.analyzeMelody();await app.analyzeMelody(false,"vocals_lead");
  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].expectedStemPaths??null)),{vocals:"v"});
  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].expectedStemPaths??null)),{vocals:"v",vocals_lead:"l"});
+});
+test('melody result cannot overwrite a score after the displayed lead take changes in the same chart',async()=>{
+ let finish;const app=setup(()=>new Promise(resolve=>finish=resolve));
+ app.state.chart.stems={ok:true,stems:[{name:'vocals',path:'combined'}],extra_stems:[{name:'vocals_lead',path:'lead'}]};
+ const old=app.state.chart.melody,job=app.analyzeMelody(false,'vocals_lead');
+ app.state.chart.stems.extra_stems[0]={name:'vocals_lead',path:'replacement'};
+ finish({ok:true,source:'vocals_lead',events:[{midi:72}]});await job;
+ assert.equal(app.state.chart.melody,old);
+});
+
+test("full reanalysis cannot treat a changed local vocal path with the same imported id as current",()=>{
+ const {preserveMelodyAnalysis}=setup(()=>{});
+ const bundle=path=>({ok:true,stems:[{name:'vocals',id:'legacy',path}]});
+ const next={stems:bundle('new.wav')};
+ preserveMelodyAnalysis(next,{melody:{ok:true,events:[]},stems:bundle('old.wav')});
+ assert.equal(next.melody.stale,true);
 });

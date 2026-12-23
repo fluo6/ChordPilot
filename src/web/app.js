@@ -2,6 +2,7 @@ const express = require("express");
 const multer = require("multer");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
 
 const { HttpError, asyncRoute } = require("./http-errors");
 const { validateStudyInputs, normalizeYoutubeUrl } = require("../runtime/chordpilot-services");
@@ -53,6 +54,9 @@ function apiError(error) {
   if (error.code === "INVALID_SESSION_ID") {
     return new HttpError(400, "INVALID_SESSION_ID", "Invalid session ID.");
   }
+  if (error.code === "SESSION_IMPORT_CANCELLED") {
+    return new HttpError(400, "SESSION_IMPORT_CANCELLED", "Session import cancelled.");
+  }
   if (error.code === "INVALID_SESSION") {
     return new HttpError(400, "INVALID_SESSION", "Session data is invalid.");
   }
@@ -75,6 +79,36 @@ function removeTempFile(filePath) {
   } catch (_error) {
     // The request must still receive the original stable API error.
   }
+}
+
+// Multer's disk storage can leave a partial file open if the connection is
+// aborted before Busboy reaches the terminating boundary. Own the writestream
+// so all three upload routes have the same cancellation and cleanup behavior.
+function abortableDiskStorage(makePath) {
+  return {
+    _handleFile(req, file, callback) {
+      let destination;
+      try { destination = makePath(file); }
+      catch (error) { callback(error); return; }
+      const output = fs.createWriteStream(destination, { flags: "wx" });
+      let opened = false;
+      output.once("open", () => { opened = true; });
+      const abort = () => output.destroy(new Error("Upload cancelled."));
+      req.once("aborted", abort);
+      pipeline(file.stream, output, error => {
+        req.removeListener("aborted", abort);
+        if (error) {
+          if (opened) removeTempFile(destination);
+          callback(error);
+        } else callback(null, { path: destination, size: output.bytesWritten });
+      });
+      if (req.aborted) abort();
+    },
+    _removeFile(_req, file, callback) {
+      if (!file.path) { callback(null);return; }
+      fs.rm(file.path, { force: true }, callback);
+    }
+  };
 }
 
 function audioExtension(name) {
@@ -127,22 +161,11 @@ function createWebApp({
   const app = express();
   const indexPath = path.join(rendererRoot, "index.html");
   const upload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, callback) => {
-        try {
-          callback(null, path.dirname(storage.createTempPath(".part")));
-        } catch (error) {
-          callback(error);
-        }
-      },
-      filename: (_req, file, callback) => {
-        const extension = audioExtension(file.originalname);
-        callback(null, `upload-${Date.now()}-${Math.random().toString(36).slice(2)}.${extension || "part"}`);
-      }
-    }),
+    storage: abortableDiskStorage(file=>storage.createTempPath("."+(audioExtension(file.originalname)||"part"))),
     limits: {
-      fileSize: uploadLimitBytes,
-      files: 1
+      // Busboy reports the limit at EOF as well; accept the exact byte cap.
+      fileSize: Math.min(Number.MAX_SAFE_INTEGER, uploadLimitBytes + 1),
+      files: 1, fields: 0, parts: 2
     },
     fileFilter: (_req, file, callback) => {
       const extension = audioExtension(file.originalname);
@@ -164,22 +187,7 @@ function createWebApp({
   }
 
   const sessionUpload = multer({
-    storage: multer.diskStorage({
-      destination: (_req, _file, callback) => {
-        try {
-          callback(null, path.dirname(storage.createTempPath(".part")));
-        } catch (error) {
-          callback(error);
-        }
-      },
-      filename: (_req, _file, callback) => {
-        try {
-          callback(null, path.basename(storage.createTempPath(".json.part")));
-        } catch (error) {
-          callback(error);
-        }
-      }
-    }),
+    storage: abortableDiskStorage(()=>storage.createTempPath(".json.part")),
     // Busboy signals truncation upon reaching fileSize, including at EOF.
     limits: { fileSize: sessionUploadLimitBytes + 1, files: 1, fields: 0, parts: 2 }
   });
@@ -294,7 +302,15 @@ function createWebApp({
         acceptRanges: true,
         dotfiles: "allow",
         headers: { "Content-Disposition": `inline; filename="${inlineFilename(media.name)}"` }
-      }, (error) => (error ? reject(error) : resolve()));
+      }, (error) => {
+        if (error?.status === 416) {
+          res.set("Content-Range", error.headers?.["Content-Range"] || `bytes */${media.size}`);
+          reject(new HttpError(416, "UNSATISFIABLE_MEDIA_RANGE", "Requested media range is outside the file."));
+        } else if (error?.status === 404 || error?.code === "ENOENT") {
+          reject(new HttpError(404, "MEDIA_NOT_FOUND", "Media not found."));
+        } else if (error) reject(error);
+        else resolve();
+      });
     });
   }));
 
@@ -313,7 +329,9 @@ function createWebApp({
     }
     let media;
     try {
+      if (req.aborted || res.destroyed) return;
       if (!req.file.size) throw new HttpError(400, "INVALID_UPLOAD", "Choose a non-empty audio file.");
+      if (req.file.size > uploadLimitBytes) throw new HttpError(413, "FILE_TOO_LARGE", "Uploaded file is too large.");
       media = await storage.commitMedia({
         tempPath: req.file.path,
         originalName: fixOriginalName(req.file.originalname),
@@ -493,7 +511,7 @@ function createWebApp({
   app.get("/api/sessions", asyncRoute(async (_req, res) => {
     const sessions = storage.listSessions().map((stored) => ({
       id: stored.id,
-      title: stored.session?.chart?.title || stored.session?.audio?.name || "Untitled",
+      title: stored.unavailable ? "Unreadable saved session" : stored.session?.chart?.title || stored.session?.audio?.name || "Untitled",
       audioName: stored.session?.audio?.name || "",
       savedAt: stored.createdAt
     }));
@@ -509,7 +527,7 @@ function createWebApp({
   }));
 
   app.post("/api/sessions/:id/relink-stems", asyncRoute(async (req, res) => {
-    storage.relinkSavedStems(req.params.id, req.body?.mediaId);
+    await storage.relinkSavedStems(req.params.id, req.body?.mediaId);
     res.json({ linked: true });
   }));
 
@@ -548,8 +566,9 @@ function createWebApp({
     if (!req.file) {
       throw new HttpError(400, "SESSION_REQUIRED", "Upload one session file in the session field.");
     }
-    const imported = await storage.importSession(req.file.path, { sanitize: sanitizeSessionPaths });
-    res.json(sessionResponse(imported));
+    const imported = await storage.importSession(req.file.path, { sanitize: sanitizeSessionPaths,
+      shouldCommit: () => !req.aborted && !res.destroyed });
+    if (!res.destroyed) res.json(sessionResponse(imported));
   }));
 
   app.post("/api/exports/chart", (req, res, next) => {
@@ -577,9 +596,14 @@ function createWebApp({
       next();
     });
   }, asyncRoute(async (req, res) => {
+    if (req.aborted || res.destroyed) return;
     const format = String(req.body?.format || "").toLowerCase();
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
+    }
+    const chart = req.body?.chart;
+    if (!chart || typeof chart !== "object" || Array.isArray(chart)) {
+      throw new HttpError(400, "INVALID_CHART_UPLOAD", "Chart data is invalid.");
     }
     const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
       ? ` - ${req.body.chart.midi_track}` : "";
@@ -588,7 +612,7 @@ function createWebApp({
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     const exported = await queue.enqueue("chart-export", async () => {
       try {
-        await services.exportChart({ chart: redactLocationMetadata(req.body?.chart || {}), format, outputPath });
+        await services.exportChart({ chart: redactLocationMetadata(chart), format, outputPath });
         return await registerExport({ outputPath, filename, format });
       } catch (error) {
         removeTempFile(outputPath);
@@ -631,6 +655,7 @@ function createWebApp({
   });
 
   app.use((error, _req, res, next) => {
+    if (_req.aborted || res.destroyed) return;
     if (res.headersSent) return next(error);
     const stable = apiError(error);
     if (stable.status >= 500) {

@@ -87,17 +87,18 @@
     });
   }
 
-  async function uploadFile(endpoint, field, file) {
+  async function uploadFile(endpoint, field, file, {signal} = {}) {
     if (!file) return null;
     const body = new FormData();
     body.append(field, file, file.name || "upload");
-    return requestJson(endpoint, { method: "POST", body });
+    return requestJson(endpoint, { method: "POST", body, ...(signal ? {signal} : {}) });
   }
 
-  async function importSessionFile(file) {
+  async function importSessionFile(file, {signal} = {}) {
     // Compact large pretty-printed desktop saves, but let the server
     // enforce its configured upload limit rather than the old 32 MiB cap.
     const limit = 128 * 1024 * 1024;
+    if (signal?.aborted) return null;
     if (file?.size >= 32 * 1024 * 1024) {
       if (file.size > limit) throw new Error("Session file is too large to import in the browser.");
       let session;
@@ -111,7 +112,8 @@
       session = null;
       if (file.size > limit) throw new Error("Session is too large even without formatting. Use the desktop app.");
     }
-    return browserSession(await uploadFile("/api/sessions/import", "session", file));
+    if (signal?.aborted) return null;
+    return browserSession(await uploadFile("/api/sessions/import", "session", file,{signal}));
   }
 
   async function downloadFrom(url, filename) {

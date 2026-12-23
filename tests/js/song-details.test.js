@@ -190,6 +190,7 @@ test('native session payload saves and restores edited notes and the original mu
   const saved=JSON.parse(JSON.stringify(e.context.buildSessionPayload()));
   assert.equal(saved.audio.comment,'Reviewed the bridge');assert.equal(saved.chart.title,'Edited title');assert.equal(saved.chart.key,'C');assert.equal(saved.chart.tempo,90);assert.equal(saved.chart.time_signature,'3/4');assert.equal(saved.ui.selectedIndex,40);
   saved.ui.editorPanel='arrange';e.context.restoreSessionPayload(saved);e.open();
+  assert.equal(e.state.selectedIndex,0);assert.equal(e.state.selectedChordEventIndex,0);assert.equal(e.state.activeIndex,0);
   assert.equal(e.node('songDetailsNotes').value,'Reviewed the bridge');assert.equal(e.elements.titleInput.value,'Edited title');
   assert.equal(e.elements.tempoInput.value,90);assert.equal(e.elements.timeInput.value,'3/4');assert.equal(e.elements.keyInput.value,'C');assert.equal(e.state.editorPanel,'analysis');
 

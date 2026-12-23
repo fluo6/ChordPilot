@@ -24,6 +24,14 @@ const StemManifest = (() => {
     return [...selected.values()];
   }
 
+  function drumLane(bundle) {
+    return preferredRows(bundle?.stems).find(stem => stem.name === "drums" && usable(stem));
+  }
+
+  function takeIdentity(stem) {
+    return usable(stem) ? JSON.stringify([stem.id, stem.path, stem.url]) : null;
+  }
+
   function combinedVocalLane(bundle) {
     return preferredRows(bundle?.stems).find(stem => stem.name === "vocals" && usable(stem));
   }
@@ -96,6 +104,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane };
+  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

@@ -13,12 +13,15 @@ function chartBeatAtTime(time, model) {
 
 function chordBeatLayout(bar, end, chart = {}, events = []) {
   const start = Number(bar.start);
-  const fullBeats = Math.max(1, Math.min(32, parseInt(bar.time_signature || chart.time_signature, 10) || 4));
+  const signature = bar.time_signature || chart.time_signature || "4/4";
+  const fullBeats = Math.max(1, Math.min(32, parseInt(signature, 10) || 4));
+  const beatValue = Number(String(signature).split("/")[1]);
   const beats = Number.isInteger(bar.pickup_beats) && bar.pickup_beats > 0 && bar.pickup_beats < fullBeats ? bar.pickup_beats : fullBeats;
   const measured = [...new Set((chart.beat_times || []).filter(Number.isFinite))]
     .filter(time => time > start + .04 && time < end - .04).sort((a,b) => a-b);
-  const anchors = measured.length === beats - 1 ? [start, ...measured, end]
-    : Array.from({length:beats+1}, (_,i) => start + (end-start)*i/beats);
+  const coarse = compoundPulseAnchors(start, end, beats, beatValue, chart.beat_times);
+  const anchors = coarse || (measured.length === beats - 1 ? [start, ...measured, end]
+    : Array.from({length:beats+1}, (_,i) => start + (end-start)*i/beats));
   const model = {beats, anchors, labels:Array.from({length:beats}, (_,i) => fullBeats-beats+i+1), events:[]};
   if (!(end > start)) return model;
   model.events = events.flatMap((event, eventIndex) => {
@@ -240,12 +243,14 @@ function finishChartLayout(preview=elements.chartPreview,registerPlayback=true) 
   if(registerPlayback)registerChartPlayback();
 }
 
-async function prepareChartPrint() {
-  if (!hasChart()) return;
+async function prepareChartPrint(stillCurrent = () => true) {
+  if (!hasChart() || !stillCurrent()) return;
   if(typeof setCompactChartPrinting==='function')setCompactChartPrinting(true);
   renderChartPreview();
-  const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint():null;
+  const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint(stillCurrent):null;
+  if (!stillCurrent()) return;
   await document.fonts.ready;
+  if (!stillCurrent()) return;
   if (state.chartRenderer === 'spreadsheet') {
     // A3 landscape content width after the same 12 mm margins used below.
     fitSpreadsheetChartPrint(elements.chartPreview, Math.floor((420 - 24) * 96 / 25.4));

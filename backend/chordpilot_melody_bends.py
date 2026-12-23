@@ -1,4 +1,5 @@
 """Explicitly supplied review evidence -> monophonic, melody-only MIDI bends."""
+from collections import Counter
 from hashlib import sha256
 import json
 from math import isfinite
@@ -47,13 +48,15 @@ def load_melody_contour(path, session_bytes, melody):
     return notes
 
 
-def bend_messages(notes, groups, channel, to_tick):
-    # MIDI pitch wheel is channel-wide. Leave any polyphonic or quantized
-    # overlapping export exactly as it was rather than moving or splitting notes.
-    spans = sorted((to_tick(a), max(to_tick(a) + 1, to_tick(b)))
-                   for raw in groups.values() for a,b,*_ in raw)
-    if any(end > nxt for (_,end),(nxt,_) in zip(spans,spans[1:])):
+def bend_messages(notes, groups, channel, to_tick, exported_spans):
+    # Pitch wheel is channel-wide. Use the exact exported spans, not detector
+    # fragments that collapsed into a single same-tick attack; exclude those
+    # ambiguous identities individually while still refusing polyphonic output.
+    spans = sorted(exported_spans)
+    if any(end > nxt for (_,end,_),(nxt,_,_) in zip(spans,spans[1:])):
         return []
+    exported = set(spans)
+    onsets = Counter((to_tick(a), midi) for midi,raw in groups.items() for a,*_ in raw)
     result = []
     def wheel(tick, value):
         return (tick, 1.5, bytes((0xe0 | channel, value & 127, value >> 7)))
@@ -64,6 +67,8 @@ def bend_messages(notes, groups, channel, to_tick):
                 and type(midi) is int and 0 <= midi <= 127):
             continue
         a, b = to_tick(start), max(to_tick(start) + 1, to_tick(end))
+        if (a,b,midi) not in exported or onsets[a,midi] != 1:
+            continue
         # Evidence comes from 220/22050-second frames. Don't sustain a bend
         # through missing measurements or use a lone noisy sample.
         segments = []

@@ -47,7 +47,8 @@ test("musical bar split clips crossing events and measure merge retains ordered 
   const merged = env.state.chart.bars[1];
   assert.deepEqual(plain(merged.chord_events.map((event) => [event.start, event.end, event.chord])), [[1, 2, "C"], [2, 4, "G"]]);
   assert.equal(merged.lyrics, "second");
-  assert.equal(merged.repeat_start, true);
+  assert.equal(merged.repeat_start, false);
+  assert.equal(env.state.chart.bars[0].repeat_start, true);
   assert.equal(merged.repeat_end, 2);
 });
 
@@ -224,4 +225,26 @@ test("a stale manual correction cannot be lost through a structural bar edit",()
   const before=JSON.stringify(chart.bars);
   e.splitBar(); assert.equal(JSON.stringify(chart.bars),before);
   e.mergeBar(); assert.equal(JSON.stringify(chart.bars),before);
+});
+for(const action of ['addBar','duplicateBar','splitBar'])test(action+' keeps repeat boundaries at the two original times',()=>{
+ const env=environment([{start:0,chord:'C',repeat_start:true,repeat_end:4},{start:2,chord:'G'}]);
+ env[action]();
+ assert.deepEqual(plain(env.state.chart.bars.slice(0,2).map(b=>[b.start,Boolean(b.repeat_start),Number(b.repeat_end)||0])),[[0,true,0],[1,false,4]]);
+});
+test('merging across an internal repeat boundary refuses to relocate it',()=>{
+ for(const [left,right] of [[{repeat_end:2},{}],[{},{repeat_start:true}]]){
+  const env=environment([{start:0,chord:'C',...left},{start:2,chord:'G',...right}]);
+  const before=JSON.stringify(env.state.chart);env.mergeBar();assert.equal(JSON.stringify(env.state.chart),before);
+ }
+});
+test('deleting a bar cannot silently remove an enclosing or internal repeat boundary',()=>{
+ const env=environment([{start:0,chord:'C',repeat_start:true},{start:2,chord:'G',repeat_end:2}],0);
+ const before=JSON.stringify(env.state.chart);env.deleteBar();assert.equal(JSON.stringify(env.state.chart),before);
+});
+test('legacy split and merge create valid chord events, not fake slash or concatenated symbols',()=>{
+ const env=environment([{start:0,chord:'C/E'},{start:2,chord:'G'}]);
+ env.splitBar();
+ assert.deepEqual(plain(env.state.chart.bars.slice(0,2).map(b=>b.chord)),['C/E','C/E']);
+ env.state.selectedIndex=1;env.mergeBar();
+ assert.deepEqual(plain(env.state.chart.bars[1].chord_events.map(e=>[e.start,e.end,e.chord])),[[1,2,'C/E'],[2,4,'G']]);
 });

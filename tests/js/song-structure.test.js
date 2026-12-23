@@ -261,3 +261,11 @@ test('the section-name menu applies only to the selected occurrence and rejects 
   state.isAnalyzing=false;form._chart=detectedChart();
   assert.equal(setSelectedSongSectionRole('chorus'),false);assert.equal(JSON.stringify(c),after);
 });
+test('ChordPro-style textual view visibly retains both repeat markers and count',()=>{
+ const chart={duration:2,bars:[{start:0,number:1,section:'Verse',chord:'C',repeat_start:true,repeat_end:4}]};
+ const texts=[],node=()=>({dataset:{},append(){},appendChild(){},addEventListener(){}});
+ const {renderChordProPreview}=loadScript('src/renderer/bars.js',['renderChordProPreview'],{state:{chart},chartKeyText:()=> 'C',
+  hasChart:()=>true,getChartDuration:()=>2,secondsPerBar:()=>2,barChordEvents:loadScript('src/renderer/chord-events.js',['barChordEvents']).barChordEvents,chordEventsForBar:()=>[],chordBeatLayout:()=>({events:[]}),
+  document:{createElement:node,createTextNode:text=>{texts.push(text);return {};}}});
+ renderChordProPreview(node());assert.match(texts.join(''),/\|:.*:\|.*4x/s);
+});

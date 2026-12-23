@@ -71,6 +71,7 @@ def _performance(groups, channel, name, program, to_tick, melody_contour=None, *
     if program is not None:
         events.append((0, 0, bytes([192 | channel, program])))
     applied_drum_attacks = set() if drum_velocities else None
+    exported_spans = [] if melody_contour else None
     for note, raw in groups.items():
         spans = []
         for start, end, attack, reviewed_start, reviewed_end in sorted(raw, key=lambda item: (item[0], item[1])):
@@ -91,6 +92,8 @@ def _performance(groups, channel, name, program, to_tick, melody_contour=None, *
                     prior[1] = left
             spans.append([left, right, attack, reviewed_end])
         for left, right, _, _ in spans:
+            if exported_spans is not None:
+                exported_spans.append((left,right,note))
             # End same-pitch notes before any new attack at the same tick.
             # Detector confidence is not loudness. Neutral is the default.
             key = (left, note)
@@ -102,7 +105,7 @@ def _performance(groups, channel, name, program, to_tick, melody_contour=None, *
     if applied_drum_attacks is not None and applied_drum_attacks != set(drum_velocities):
         raise ValueError("A reviewed drum attack collapses into an earlier exported note.")
     if melody_contour:
-        events.extend(bend_messages(melody_contour, groups, channel, to_tick))
+        events.extend(bend_messages(melody_contour, groups, channel, to_tick, exported_spans))
     return _track(events)
 
 
@@ -120,11 +123,12 @@ def _clock(chart, bars, name="Tempo"):
     bpm = chart.get("tempo")
     if not _number(bpm) or not 4 <= bpm <= 1000:
         bpm = 120
-    marks = {0.: _signature(chart.get("time_signature")) or (4, 4)}
+    default_meter = _signature(chart.get("time_signature")) or (4, 4)
+    marks = {0.: default_meter}
     for bar in bars:
         start = bar.get("start")
-        meter = _signature(bar.get("time_signature"))
-        if _number(start) and start >= 0 and meter:
+        meter = _signature(bar.get("time_signature")) or default_meter
+        if _number(start) and start >= 0:
             marks[start] = meter
     # Quarter-note beat timestamps have an unambiguous PPQ meaning. Do not
     # guess whether a detected pulse in e.g. 6/8 is an eighth or dotted quarter.
@@ -165,35 +169,14 @@ def _clock(chart, bars, name="Tempo"):
 
 def _accompaniment(events):
     """Block piano voicings from supported chart symbols, never inferred performance."""
-    import re
-    from chordpilot_chords import parse_candidate_symbol, CHORD_QUALITIES
+    from chordpilot_export_symbols import export_candidate
+    from chordpilot_chords import CHORD_QUALITIES
 
     def voicing(symbol):
-        if not isinstance(symbol, str):
-            return ()
-        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj").replace("−", "-").replace("–", "-")
-        parts = re.fullmatch(r"([A-Ga-g][#b]?)(.*?)(?:/([A-Ga-g][#b]?))?", clean)
-        if not parts:
-            return ()
-        _, suffix, _ = parts.groups()
-        # The recognition parser intentionally simplifies some unknown qualities.
-        # Gate it on named formulas and exact aliases, never a guess.
-        suffix = re.sub(r"\(([#b+]\d+)\)$", r"\1", suffix)
-        suffix = re.sub(r"^(?:minor|min|mi|-)(?=$|\d|add|maj|M|\()", "m", suffix)
-        suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13", "M7#11": "maj7#11",
-                  "maj": "", "major": "", "sus": "sus4",
-                  "69": "6/9", "m69": "m6/9", "6add9": "6/9", "m6add9": "m6/9",
-                  "dom7": "7", "dominant7": "7", "ma7": "maj7",
-                  "o": "dim", "o7": "dim7", "°": "dim", "°7": "dim7", "ø": "m7b5", "ø7": "m7b5",
-                  "+": "aug", "7+5": "7#5", "7(sus4)": "7sus4", "9(sus4)": "9sus4",
-                  "mM7": "mmaj7", "mM9": "mmaj9", "m(maj7)": "mmaj7",
-                  "m(maj9)": "mmaj9"}.get(suffix, suffix)
-        if suffix not in CHORD_QUALITIES:
-            return ()
-        base, _, slash = parts.groups()
-        candidate = parse_candidate_symbol(base + suffix + (f"/{slash}" if slash else ""))
+        candidate = export_candidate(symbol)
         if candidate is None:
             return ()
+        suffix = candidate["quality"]
         root, bass = candidate["root"], candidate["bass"]
         lowest = root if bass is None else bass
         return (48 + lowest, *(60 + root + interval for interval in CHORD_QUALITIES[suffix]["intervals"]

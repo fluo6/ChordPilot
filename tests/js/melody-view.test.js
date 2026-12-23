@@ -213,3 +213,39 @@ test('reanalysis keeps the current lead selection and labels generated estimates
   refresh.onclick();
   assert.deepEqual(calls,[[true,'vocals_lead']]);
 });
+
+test('retimed cross-bar vocal tie is engraved from the same effective stream as reviewed MIDI',()=>{
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents','reviewedMelodyTrack']);
+ const {melodyBarNotes,melodyRhythm}=loadScript('src/renderer/melody-view.js',['melodyBarNotes','melodyRhythm'],review);
+ const c={duration:6,time_signature:'4/4',bars:[{start:0},{start:2},{start:4}],melody:{ok:true,events:[{start:1,end:5,midi:64},{start:5,end:5.5,midi:64}]}};
+ review.setTranscriptionCorrection(c,c.bars[0],2,'melody',[{start:1.1,end:2,midi:64}]);
+ const first=melodyBarNotes(c,c.bars[0],2),second=melodyBarNotes(c,c.bars[1],4),third=melodyBarNotes(c,c.bars[2],6);
+ assert.equal(first[0].continuesToNext,true);
+ assert.equal(second[0].continuesFromPrevious,true);
+ assert.equal(second[0].continuesToNext,true);
+ assert.equal(third[0].continuesFromPrevious,true);
+ const measures=[first,second,third].map((notes,i)=>({bar:c.bars[i],start:i*2,end:i*2+2,notes,model:melodyRhythm(notes,c.bars[i],i*2+2,c),chords:[]}));
+ const score=createScore(alpha,{kind:'melody',mode:'notation',chart:c,measures});
+ const joins=score.audit.filter(a=>a.beat.notes[0]?.tieOrigin&&a.bar!==a.beat.notes[0].tieOrigin.beat.voice.bar.index);
+ assert.equal(joins.length,2);
+ review.setTranscriptionCorrection(c,c.bars[1],4,'melody',[]);
+ assert.equal(melodyBarNotes(c,c.bars[0],2)[0].continuesToNext,false);
+ assert.equal(melodyBarNotes(c,c.bars[2],6)[0].continuesFromPrevious,false);
+});
+test('stale reviewed melody cannot silently replace the current detected score',()=>{
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','effectiveTranscriptionEvents','reviewedMelodyTrack']);
+ const c={duration:2,bars:[{start:0}],melody:{ok:true,fingerprint:'old',events:[{start:0,end:1,midi:60}]}};
+ review.setTranscriptionCorrection(c,c.bars[0],2,'melody',[{start:0,end:1,midi:65}]);
+ c.melody.fingerprint='new';
+ assert.equal(review.reviewedMelodyTrack(c)[0].midi,60);
+ assert.equal(c.bars[0].transcription_review.melody.events[0].midi,65);
+});
+
+test('partially overlapped vocal estimates report the displaced onset rather than implying exact lead rhythm',()=>{
+ const {melodyRhythm}=loadScript('src/renderer/melody-view.js',['melodyRhythm']);
+ const notes=[{start:0,end:1,midi:60},{start:.5,end:1.5,midi:64}],before=JSON.stringify(notes);
+ const model=melodyRhythm(notes,{start:0},2,{time_signature:'4/4'});
+ assert.ok(model.events.some(e=>e.sourceIndex===1));
+ assert.ok(model.diagnostics.some(d=>d.sourceIndex===1&&/overlap/i.test(d.reason)));
+ assert.equal(JSON.stringify(notes),before);
+});

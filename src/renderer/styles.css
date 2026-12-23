@@ -911,11 +911,16 @@ input[type="checkbox"] {
   color: #ffffff;
 }
 
-.stack-lib img {
-  display: block;
-  max-height: 20px;
-  max-width: 22px;
-  object-fit: contain;
+.stack-lib .stack-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 20px;
+  border: 1px solid #46586c;
+  border-radius: 3px;
+  color: #9edbd6;
+  font-size: 8px;
+  font-weight: 700;
 }
 
 .stack-lib span {
