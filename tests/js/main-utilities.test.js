@@ -276,3 +276,24 @@ test("cancelled native audio and chart exports never call the encoding services"
   assert.equal(await handlers.get("chart:export")({}, {chart:{title:"Test"},format:"txt"}),null);
   assert.deepEqual(exportCalls,[]);assert.deepEqual(chartExportCalls,[]);
 });
+
+test("a stale metadata failure cannot interrupt the newer chooser", async () => {
+  let fail, started;
+  const building = new Promise(resolve => { started = resolve; });
+  const { handlers, relinks } = loadElectronExportHandler({
+    selections: ["old.wav", "new.wav"],
+    buildAudioPayload(file) {
+      if (file === "old.wav") return new Promise((_, reject) => { fail = reject; started(); });
+      return { path: file };
+    }
+  });
+  const event = { sender: {} };
+  const choose = handlers.get("audio:choose");
+  const old = choose(event);
+  await building;
+  assert.equal((await choose(event)).path, "new.wav");
+  fail(new Error("old file unavailable"));
+  assert.equal(await old, null);
+  handlers.get("audio:relinkStudySources")(event, "missing.wav", "new.wav");
+  assert.deepEqual(relinks, [["missing.wav", "new.wav"]]);
+});

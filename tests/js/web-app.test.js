@@ -1758,3 +1758,16 @@ test("failed web audio preview is actionable, not mistaken for a missing source"
   const missing=await postJson(runtime,"/api/preview",{mediaId:"00000000-0000-4000-8000-000000000000"});
   assert.equal(missing.status,404);assert.equal(missing.body.error.code,"MEDIA_NOT_FOUND");
 });
+
+test("preview requests relinking if the source disappears during decoding", async t => {
+  const runtime = await startTestServer(t, { services: {
+    async processAudioPreview({ audioPath }) {
+      fs.unlinkSync(audioPath);
+      throw new Error("no longer available");
+    }
+  } });
+  const audio = await uploadFixture(runtime, "removed.wav", studyWav([220]));
+  const response = await postJson(runtime, "/api/preview", { mediaId: audio.id });
+  assert.equal(response.status, 404);
+  assert.equal(response.body.error.code, "MEDIA_NOT_FOUND");
+});

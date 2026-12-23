@@ -361,8 +361,9 @@ function createWebApp({
           tempoRate: req.body?.tempoRate
         });
       } catch (_error) {
-        // Decoder output can contain local paths. Keep the existing missing
-        // media error from resolveMedia distinct so it alone triggers relink.
+        // A file can disappear after dispatch. Only a missing source should
+        // trigger relink. Never send local decoder paths to the browser.
+        await resolveMedia(media.id);
         throw new HttpError(422, "AUDIO_PREVIEW_FAILED",
           "Could not render the audio preview. Check the recording and audio decoder, then try again.");
       }

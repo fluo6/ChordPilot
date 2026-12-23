@@ -130,4 +130,9 @@ async function usableLeadFile(lead, vocals) {
   } catch { return false; }
 }
 
-module.exports = { usableLeadFile };
+// Check the RIFF lengths and PCM frame alignment without loading the samples.
+async function completePcmWav(file) {
+  return Boolean(canonicalPcm(await wavLayout(file)));
+}
+
+module.exports = { usableLeadFile, completePcmWav };

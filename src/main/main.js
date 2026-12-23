@@ -170,7 +170,14 @@ ipcMain.handle("audio:choose", async (event) => {
     chosenAudio.delete(event.sender);
     return null;
   }
-  const audio = await services.buildAudioPayload(result.filePaths[0]);
+  let audio;
+  try {
+    audio = await services.buildAudioPayload(result.filePaths[0]);
+  } catch (error) {
+    if (chosenAudio.get(event.sender) !== selection) return null;
+    chosenAudio.delete(event.sender);
+    throw error;
+  }
   if (chosenAudio.get(event.sender) !== selection) return null;
   selection.path = audio.path;
   return audio;
