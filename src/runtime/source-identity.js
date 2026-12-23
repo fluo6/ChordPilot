@@ -13,7 +13,8 @@ async function audioContentHash(file) {
   const digest = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(file)) digest.update(chunk);
   const after = fs.statSync(file, { bigint: true });
-  if (before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+  if (!after.isFile() || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+      before.ctimeNs !== after.ctimeNs ||
       before.ino !== after.ino || before.dev !== after.dev) {
     throw new Error("The audio changed while being read. Choose the recording again.");
   }

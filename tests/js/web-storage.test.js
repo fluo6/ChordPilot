@@ -670,3 +670,36 @@ test('portable session media references cannot retain malformed path-like identi
   assert.equal(session.chart.stems.stems[1].id,unknown);
  }
 });
+
+test('cold reopen refuses a source rewritten during hashing even with preserved size and mtime',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const temp=path.join(root,'tmp','original.wav');fs.writeFileSync(temp,'original');
+ const media=await storage.commitMedia({tempPath:temp,originalName:'original.wav',kind:'source'});
+ const hash=require('node:crypto').createHash('sha256').update('original').digest('hex');
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{...media,content_sha256:hash},chart:{title:'Preserved'}});
+ const file=storage.resolveMedia(media.id).path;
+ const time=new Date('2026-01-01T00:00:00Z');
+ fs.utimesSync(file,time,time);
+ const before=fs.statSync(file,{bigint:true});
+ const read=fs.createReadStream;
+ fs.createReadStream=function(fileName,...args){
+  const stream=read.call(this,fileName,...args);
+  if(fileName===file)stream.once('end',()=>{
+   fs.writeFileSync(file,'replaced');
+   fs.utimesSync(file,time,time);
+  });
+  return stream;
+ };
+ let reopened;
+ try {reopened=(await storage.openSession(saved.id)).session;}
+ finally {fs.createReadStream=read;}
+ const after=fs.statSync(file,{bigint:true});
+ for(const key of ['size','mtimeNs','dev','ino'])assert.equal(after[key],before[key]);
+ assert.notEqual(after.ctimeNs,before.ctimeNs);
+ assert.equal(fs.readFileSync(file,'utf8'),'replaced');
+ assert.equal(reopened.chart.title,'Preserved');
+ assert.equal(reopened.audio.exists,false);
+ assert.equal(reopened.audio.url,undefined);
+ fs.writeFileSync(file,'original');
+ assert.equal((await storage.openSession(saved.id)).session.audio.exists,true);
+});

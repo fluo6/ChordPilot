@@ -156,8 +156,12 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
         setStatus("Could not safely relink: the recording does not match the saved fingerprint. Choose the original recording.");
         return false;
       }
-      // A valid full recording can be linked independently of server-side
-      // stem registration. Existing take guards reject a mismatched analysis.
+      // Only a prepared-take conflict comes after successful source checks.
+      // An upload hash alone cannot prove the file is still the same.
+      if (error.code !== "STEM_TAKE_EXISTS" && error.message !== "The chosen recording already has a prepared take.") {
+        setStatus("Could not safely relink. Check that the original recording and saved session are available, then try again.");
+        return false;
+      }
       if (typeof appendLog === "function") appendLog("stems: saved take could not be restored; prepare stems again for analysis.");
     }
     if (!stillCurrent()) return false;

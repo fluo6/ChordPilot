@@ -74,6 +74,25 @@ test("browser relink awaits registered saved stems and rechecks project identity
  assert.equal(state.chart,newer);assert.equal(state.audio.path,"other");
 });
 
+test("failed source verification keeps the saved session unlinked and preserves its cursor", async () => {
+  for (const message of ["The chosen recording changed while verifying. Relink again.",
+    "Original audio is unavailable.", "Saved session is unavailable.", "Failed to fetch"]) {
+    const hash = "a".repeat(64);
+    const audio = { path: "old", exists: false, content_sha256: hash };
+    const answer = { path: "new", url: "changed", content_sha256: hash };
+    const { api, state, chart, media } = fixture({ audio, answer });
+    chart.stems = { ok: true, stems: [{ name: "bass", id: "saved" }] };
+    const notices = [];
+    api.context.setStatus = text => notices.push(text);
+    api.context.window.chordPilot.relinkSavedStems = async () => { throw Error(message); };
+    await api.chooseAudio();
+    assert.equal(state.audio, audio);
+    assert.equal(state.unlinkedSourceTime, 12.5);
+    assert.equal(media.src, "");
+    assert.match(notices.at(-1), /could not safely relink/i);
+  }
+});
+
 test("a rejected saved-stem association does not prevent a valid original recording relink", async () => {
  const {api,state,chart}=fixture({audio:{path:"old",exists:false}});
  chart.stems={ok:true,stems:[{name:"bass",id:"fixture-bass"}]};

@@ -613,5 +613,30 @@ class Post76ExportKeyTests(unittest.TestCase):
         self.assertEqual(root.findtext(".//words"), "Helloworld")
 
 
+    def test_musicxml_gb_respelling_keeps_xml10_control_characters_stripped(self):
+        dirty = {**CHART, "key": "Gb", "bars": [
+            {"number": 1, "start": 0.0, "chord": "F#m\x0c7"},
+            {"number": 2, "start": 2.0, "chord": "C#custom\x00"},
+        ]}
+        root = ET.fromstring(render_musicxml(dirty))
+        self.assertEqual(root.find(".//harmony/kind").get("text"), "Gbm7")
+        self.assertEqual(root.findtext(".//direction/direction-type/words"), "Dbcustom")
+
+
+    def test_musicxml_imported_unpaired_surrogates_preserve_valid_unicode(self):
+        chart = json.loads(r'{"title":"\ud800曲\ud834\udd1e","bars":[{"number":"\udfff","start":0,"chord":"F#m7","lyrics":"保\udc00留"}]}')
+        root = ET.fromstring(render_musicxml({**CHART, **chart, "key": "Gb"}).encode("utf8"))
+        self.assertEqual(root.findtext("movement-title"), "曲𝄞")
+        self.assertEqual(root.find(".//measure").get("number"), "1")
+        self.assertEqual(root.findtext(".//words"), "保留")
+
+    def test_musicxml_imported_measure_id_strips_xml10_control_characters(self):
+        chart = {**CHART, "bars": [
+            {"number": "A\x001", "start": 0.0, "chord": "C"},
+        ]}
+        root = ET.fromstring(render_musicxml(chart))
+        self.assertEqual(root.find(".//measure").get("number"), "A1")
+
+
 if __name__ == "__main__":
     unittest.main()

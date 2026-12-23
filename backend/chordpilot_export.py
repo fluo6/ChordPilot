@@ -396,7 +396,7 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
                 writer.writerow(row)
 
 def _xml_text(value: Any) -> str:
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(value if value is not None else ""))
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", str(value if value is not None else ""))
 
 
 def render_musicxml(chart: dict[str, Any]) -> str:
@@ -414,7 +414,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
     previous_meter = None
 
     for index, bar in enumerate(chart.get("bars", []), start=1):
-        measure = ET.SubElement(part, "measure", number=str(bar.get("number", index)))
+        measure = ET.SubElement(part, "measure", number=_xml_text(bar.get("number", index)) or str(index))
         beats, beat_type, measure_beats = export_bar_meter(chart, bar)
         meter = (beats, beat_type)
         pickup = measure_beats < beats
@@ -526,7 +526,7 @@ def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
     if flats:
         respelled = re.sub(r"^(F#|C#)|(?<=/)(F#|C#)$", lambda match: flats[match[0]], symbol)
         if respelled != symbol:
-            display_symbol = respelled
+            display_symbol = _xml_text(respelled)
         symbol = respelled
     candidate = export_candidate(symbol)
     if candidate is None:

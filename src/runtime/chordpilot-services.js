@@ -1106,9 +1106,14 @@ function createChordPilotServices({
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
     const validationError = sessionSchemaError(session, {legacy:true});
     if (validationError) throw new Error(validationError);
+    // Comparing vocal files can take time. Verify the source last so there
+    // is no asynchronous stem work between hashing and registration.
+    if (session?.chart) {
+      session.chart = await enrichChartPayload(session.chart);
+    }
+    const expected = savedSourceHash(session);
     if (session?.audio?.path) {
       let exists = readableAudioFile(session.audio.path), sourceMismatch = false;
-      const expected = savedSourceHash(session);
       if (exists && expected) {
         try { sourceMismatch = await audioContentHash(session.audio.path) !== expected; }
         catch (_) { exists = false; }
@@ -1127,10 +1132,9 @@ function createChordPilotServices({
       // playback requires a verified local path. Retain metadata for relink.
       session.audio = {...session.audio, url: "", coverUrl: approvedOnlineCover(session.audio), exists: false, sourceMismatch: false};
     }
-    if (session?.chart) {
-      session.chart = await enrichChartPayload(session.chart);
-    }
-    rememberStudySources(session?.audio?.path, session?.chart, { relinkOnly: Boolean(session?.audio?.sourceMismatch) });
+    rememberStudySources(session?.audio?.path, session?.chart, {
+      relinkOnly: Boolean(expected && !session?.audio?.exists),
+    });
     return { path: sessionPath, session };
   }
 
