@@ -30,6 +30,11 @@ function sourceNeedsRelink() {
   return hasChart() && (!state.audio?.url || !state.audio?.path || state.audio.exists === false);
 }
 
+function savedAudioFingerprint(audio, chart) {
+  return [audio?.content_sha256, chart?.structure?.analysis?.source_hash]
+    .find(value => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value));
+}
+
 function captureProjectScope() {
   if (typeof state === "undefined") return () => true;
   const { audio, chart, sessionPath } = state;
@@ -47,6 +52,7 @@ async function chooseAudio({ newProject = false } = {}) {
   const chart = state.chart, oldSession = state.sessionPath;
   const current = captureProjectOpenScope();
   const relink = !newProject && sourceNeedsRelink();
+  const fingerprint = relink && savedAudioFingerprint(state.audio, state.chart);
   const finishLoading = beginLoading(relink ? "Choose the original recording..." : "Choosing audio...");
   try {
     if (relink) {
@@ -57,7 +63,8 @@ async function chooseAudio({ newProject = false } = {}) {
       renderStems(state.chart.stems);
       if (typeof renderStudy === "function") renderStudy();
       renderHome();
-      setStatus("Original recording relinked; saved chart and studies retained.");
+      setStatus(fingerprint ? "Original recording relinked; saved chart and studies retained." :
+        "Audio relinked; saved chart and studies retained. No saved fingerprint: verify the recording and timing.");
       return;
     }
     const audio = await window.chordPilot.chooseAudio();
@@ -123,14 +130,30 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     setStatus("Original recording not linked.");
     return false;
   }
-  const linkedAudio = { ...(state.audio || {}), ...audio, exists: true };
+  const expectedHash = savedAudioFingerprint(state.audio, state.chart);
+  if (expectedHash && audio.content_sha256?.toLowerCase() !== expectedHash.toLowerCase()) {
+    setStatus("The chosen audio does not match the saved recording fingerprint. Choose the original recording or open a new project.");
+    return false;
+  }
+  const linkedAudio = { ...(state.audio || {}), ...audio, exists: true, sourceMismatch: false };
+  // Relink swaps file identity, not musician-authored song details.
+  for (const field of ["title", "artist", "album", "genre", "date", "track", "comment", "metadataSource"]) {
+    if (typeof state.audio?.[field] === "string") linkedAudio[field] = state.audio[field];
+  }
   // In the browser a new upload has a new server-owned ID. A saved session
   // can carry live stems even when its original source file is missing.
   if (state.sessionPath && state.chart?.stems?.ok && window.chordPilot.relinkSavedStems) {
     try {
       await window.chordPilot.relinkSavedStems(state.sessionPath, audio.path);
-    } catch (_error) {
-      if (stillCurrent()) appendLog?.("stems: saved take could not be restored; prepare stems again for analysis.");
+    } catch (error) {
+      if (!stillCurrent()) return false;
+      if (/does not match the saved recording fingerprint/i.test(error.message)) {
+        setStatus("Could not safely relink: the recording does not match the saved fingerprint. Choose the original recording.");
+        return false;
+      }
+      // A valid full recording can be linked independently of server-side
+      // stem registration. Existing take guards reject a mismatched analysis.
+      if (typeof appendLog === "function") appendLog("stems: saved take could not be restored; prepare stems again for analysis.");
     }
     if (!stillCurrent()) return false;
   }
@@ -146,6 +169,7 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
   updateProjectIdentity("Source audio linked.");
   renderSourceInfo();
+  if (!expectedHash && typeof appendLog === "function") appendLog("source: legacy recording relinked without a saved fingerprint; verify the source clock and timing.");
   return linkedAudio;
 }
 
@@ -177,7 +201,13 @@ async function applyAudioPreview(options = {}) {
 
   const request = ++audioPreviewRequest;
   const audio = state.audio, chart = state.chart;
-  const current = () => request === audioPreviewRequest && state.audio === audio && state.chart === chart;
+  const inputStems = audioPreviewStemSources(chart);
+  const identity = rows => JSON.stringify(rows.map(row=>[row.name,StemManifest.takeIdentity(row)]).sort((a,b)=>a[0].localeCompare(b[0])));
+  const inputs = identity(inputStems);
+  const sameProject = () => request === audioPreviewRequest && state.audio === audio && state.chart === chart;
+  const current = () => sameProject() && (Number(chart.key_offset) || 0) === chartSemitones
+    && (Number(chart.key_offset) || 0) + tuningSemitones() === semitones && audioTempoRate() === tempoRate
+    && identity(audioPreviewStemSources(chart)) === inputs;
   const finishLoading = beginLoading("Rendering audio preview...");
   state.audioPreviewBusy = true;
   updateAudioPreviewState();
@@ -185,8 +215,11 @@ async function applyAudioPreview(options = {}) {
 
   try {
     if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
-    const result = await processAudioPreviewBundle(audio.path, audioPreviewStemSources(chart), semitones, tempoRate);
-    if (!current()) return;
+    const result = await processAudioPreviewBundle(audio.path, inputStems, semitones, tempoRate, current);
+    if (!current()) {
+      if (sameProject()) setStatus("Preview inputs changed while encoding. Apply the preview again.");
+      return;
+    }
     const missingLane = typeof missingRestrictedPreviewStem === "function" ? missingRestrictedPreviewStem(chart.stems, result) : null;
     if (missingLane) {
       const message = `Preview not applied: no matching ${missingLane} stem. Your previous audio and mix are unchanged.`;
@@ -243,7 +276,7 @@ async function applyAudioPreview(options = {}) {
     setStatus(error.message);
     showErrorDialog("Audio Preview Error", error.message);
   } finally {
-    if (request === audioPreviewRequest) {
+    if (sameProject()) {
       state.audioPreviewBusy = false;
       updateAudioPreviewState();
     }
@@ -259,9 +292,10 @@ function audioPreviewStemSources(chart = state.chart) {
   ]).filter(stem => stem.path && StemManifest.usable(stem)).map(stem => ({ ...stem }));
 }
 
-async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate) {
+async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate, stillCurrent = () => true) {
   const previewInputs = Array.isArray(stems) ? stems.filter((stem) => stem?.path) : [];
-  const mixPromise = window.chordPilot.processAudio({ audioPath, semitones, tempoRate });
+  const mixResult = await window.chordPilot.processAudio({ audioPath, semitones, tempoRate });
+  if (!stillCurrent()) return mixResult;
   async function renderPreviewStem(stem) {
     try {
       const result = await window.chordPilot.processAudio({
@@ -284,12 +318,12 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate)
   const renderStems = async () => {
     const rendered = [];
     // Keep expanded manifests from spawning an unbounded number of encoders.
-    for (let first = 0; first < previewInputs.length; first += 4) {
+    for (let first = 0; stillCurrent() && first < previewInputs.length; first += 4) {
       rendered.push(...await Promise.all(previewInputs.slice(first, first + 4).map(renderPreviewStem)));
     }
     return rendered.filter(Boolean);
   };
-  const [mixResult, completePreviewStems] = await Promise.all([mixPromise, renderStems()]);
+  const completePreviewStems = await renderStems();
   if (completePreviewStems.length) {
     mixResult.stems = {
       ok: true,
@@ -303,7 +337,8 @@ function resetAudioPreview() {
   if (!state.audio?.url) {
     return;
   }
-  audioPreviewRequest++;
+  const request = ++audioPreviewRequest;
+  const sameProject = captureProjectScope();
   state.audioPreviewBusy = false;
   const currentTime = elements.audioPlayer.currentTime || 0;
   const previewTempo = Number(state.audioPreview?.tempoRate) || 1;
@@ -318,7 +353,9 @@ function resetAudioPreview() {
   renderStems(state.chart?.stems);
   applyPlaybackRate();
   if (resumePlayback) {
-    elements.audioPlayer.play().catch((error) => setStatus(error.message));
+    elements.audioPlayer.play().catch((error) => {
+      if (request === audioPreviewRequest && sameProject()) setStatus(error.message);
+    });
   }
   updateAudioPreviewState();
   setStatus("Original audio restored");
@@ -401,7 +438,7 @@ async function lookupSourceMetadata() {
 }
 
 async function analyzeAudio(settings = {}) {
-  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy) {
+  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy) {
     return;
   }
 
@@ -480,12 +517,10 @@ async function analyzeAudio(settings = {}) {
 
 function preserveDrumAnalysis(chart, previousChart) {
   if (!previousChart?.drums?.ok) return;
-  const stemIdentity = value => {
-    const stem = value?.stems?.stems?.find(item => item.name === 'drums');
-    return stem?.id || stem?.path;
-  };
-  const before = stemIdentity(previousChart), after = stemIdentity(chart);
+  const identity = value => StemManifest.takeIdentity(StemManifest.drumLane(value?.stems));
+  const before = identity(previousChart), after = identity(chart);
   chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !before || before !== after)};
+  preserveTrackReviews(chart, previousChart, "drums");
 }
 
 function applyAnalyzedChart(chart, options = {}) {
@@ -510,7 +545,7 @@ function applyAnalyzedChart(chart, options = {}) {
 }
 
 async function runAnalysisWithOptions(options, loadingText, jobText, validateResult) {
-  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing) return null;
+  if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy) return null;
   const mode = elements.analysisModeInput.value;
   const sourceAudio = state.audio, sourceChart = state.chart;
   openEditorPanel("log");
@@ -625,7 +660,7 @@ function applyLyricsReferenceToCurrentChart(lyricsResult) {
 }
 
 async function reanalyzeSection(section) {
-  if (state.isAnalyzing || state.drumBusy || state.melodyBusy) return;
+  if (state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy) return;
   if (!state.audio?.path || state.audio.exists === false) {
     setStatus("Open or relink the source audio before reanalysis");
     return;
@@ -822,6 +857,11 @@ function measureChordEventsInRange(events, start, end) {
   return result;
 }
 
+function preserveSplitRepeatBoundaries(left, right) {
+  left.repeat_end = 0;
+  right.repeat_start = false;
+}
+
 function addBar() {
   syncMetaToState();
   const selected = getSelectedBar();
@@ -845,6 +885,7 @@ function addBar() {
       bar.chord_events = retimeChordEvents(bar.chord_events, middle, end);
     }
     bar.start = middle;
+    preserveSplitRepeatBoundaries(selected, bar);
   } else bar.start = 0;
   state.chart.bars.splice(state.selectedIndex + 1 || state.chart.bars.length, 0, bar);
   if (selected) {
@@ -874,6 +915,7 @@ function duplicateBar() {
     next.chord_events = retimeChordEvents(next.chord_events, middle, end);
   }
   next.start = middle;
+  preserveSplitRepeatBoundaries(selected, next);
   state.chart.bars.splice(state.selectedIndex + 1, 0, next);
   restoreMeasureEvidence(selected, middle, [evidence]);
   restoreMeasureEvidence(next, end, [evidence]);
@@ -902,11 +944,12 @@ function splitBar() {
     secondHalf.lyrics = "";
     secondHalf.start = splitTime;
   } else {
-  selected.chord = `${selected.chord} /`;
-  secondHalf.chord = `/ ${secondHalf.chord}`;
-  secondHalf.lyrics = "";
-  secondHalf.start = splitTime;
+    // Legacy bars still describe one valid chord; a slash is not a repeat
+    // token in a chord symbol and must not turn a slash chord into invalid text.
+    secondHalf.lyrics = "";
+    secondHalf.start = splitTime;
   }
+  preserveSplitRepeatBoundaries(selected, secondHalf);
   state.chart.bars.splice(state.selectedIndex + 1, 0, secondHalf);
   restoreMeasureEvidence(selected, splitTime, [evidence]);
   restoreMeasureEvidence(secondHalf, end, [evidence]);
@@ -925,17 +968,18 @@ function mergeBar() {
   }
   const current = state.chart.bars[state.selectedIndex];
   const next = state.chart.bars[state.selectedIndex + 1];
+  if (Number(current.repeat_end) > 0 || next.repeat_start) {
+    if (typeof setStatus === "function") setStatus("Clear the repeat at this barline before merging measures.");
+    return;
+  }
   const end = barEndTime(state.selectedIndex + 1);
   const evidence = [captureMeasureEvidence(current, next.start), captureMeasureEvidence(next, end)];
   if (evidence.some(snapshot => !snapshot)) return;
-  if (Array.isArray(current.chord_events) || Array.isArray(next.chord_events)) {
-    current.chord_events = [...barChordEvents(current, Number(next.start)), ...barChordEvents(next, barEndTime(state.selectedIndex + 1))];
-    syncBarChordSummary(current);
-  } else current.chord = `${current.chord} ${next.chord}`.trim();
+  current.chord_events = [...barChordEvents(current, Number(next.start)), ...barChordEvents(next, end)];
   current.lyrics = [current.lyrics, next.lyrics].filter(Boolean).join(" / ");
   current.notes = [current.notes, next.notes].filter(Boolean).join(" / ");
-  current.repeat_start = Boolean(current.repeat_start || next.repeat_start);
-  current.repeat_end = Number(next.repeat_end) || Number(current.repeat_end) || 0;
+  current.repeat_start = Boolean(current.repeat_start);
+  current.repeat_end = Number(next.repeat_end) || 0;
   state.chart.bars.splice(state.selectedIndex + 1, 1);
   restoreMeasureEvidence(current, end, evidence);
   if (Array.isArray(current.chord_events)) syncBarChordSummary(current);
@@ -976,6 +1020,10 @@ function deleteBar() {
   const previous = state.chart.bars[deletedIndex - 1];
   const next = state.chart.bars[deletedIndex + 1];
   const removed = state.chart.bars[deletedIndex];
+  if (removed.repeat_start || Number(removed.repeat_end) > 0 || Number(previous?.repeat_end) > 0) {
+    if (typeof setStatus === "function") setStatus("Clear the repeat marker before deleting this measure.");
+    return;
+  }
   const end = barEndTime(deletedIndex);
   const evidence = previous ? [captureMeasureEvidence(previous, removed.start), captureMeasureEvidence(removed, end)] : [];
   if (evidence.some(snapshot => !snapshot) || (!previous && !captureMeasureEvidence(removed, end, end))) return;
@@ -1056,17 +1104,34 @@ function midiExportData(chart, track = 'all') {
   };
 }
 
+function captureProjectExportPaths() {
+  if (typeof state === 'undefined') return [];
+  const rows = [state.chart?.stems?.stems, state.chart?.stems?.extra_stems]
+    .flatMap(value => Array.isArray(value) ? value : []);
+  return [state.sessionPath, state.audio?.path, state.chart?.source_path, ...rows.map(row => row?.path)]
+    .filter(value => typeof value === 'string' && value);
+}
+
+let pdfExportSequence = 0;
 async function exportChart(format) {
   if (!hasChart()) {
     return;
   }
   syncMetaToState();
-  const current = captureProjectScope();
+  const sameProject = captureProjectScope();
+  const protectedPaths = window.chordPilot.isWebRuntime ? [] : captureProjectExportPaths();
+  const printSequence = format === 'pdf' ? ++pdfExportSequence : null;
+  const printRenderer = state.chartRenderer;
+  const printRequest = printSequence === null ? undefined
+    : (window.crypto?.randomUUID?.() || `${Date.now()}-${printSequence}`);
+  const current = () => sameProject() && (printSequence === null ||
+    (printSequence === pdfExportSequence && state.chartRenderer === printRenderer));
+  if (printRequest) window.chordPilotPrintScope = token => token === printRequest && current();
   const finishLoading = beginLoading(`Exporting ${format.toUpperCase()}...`);
   setStatus(`Exporting ${format.toUpperCase()}...`);
   try {
     if (format === 'pdf') {
-      await prepareChartPrint();
+      await prepareChartPrint(current);
       if (!current()) return;
       if (window.chordPilot.isWebRuntime) { window.print(); setStatus('Print dialog closed'); return; }
     }
@@ -1095,7 +1160,7 @@ async function exportChart(format) {
       ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode)
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
-      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format);
+      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format, printRequest, protectedPaths);
     if (!current()) return;
     setStatus(result ? (combinedMode
       ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined
@@ -1109,21 +1174,35 @@ async function exportChart(format) {
     setStatus(error.message);
     showErrorDialog("Export Error", error.message);
   } finally {
-    if(format==='pdf'&&typeof setCompactChartPrinting==='function')setCompactChartPrinting(false);
+    if (printSequence !== null && printSequence === pdfExportSequence) {
+      delete window.chordPilotPrintScope;
+      if (typeof setCompactChartPrinting==='function') setCompactChartPrinting(false);
+    }
     finishLoading();
   }
 }
 
+let audioExportFormatPending = false;
 function chooseWebAudioExportFormat(label) {
   const dialog = document.getElementById("webAudioExportDialog");
   const format = document.getElementById("webAudioExportFormat");
-  if (!dialog || !format || dialog.open) return Promise.resolve(null);
+  if (!dialog || !format || dialog.open || audioExportFormatPending) return Promise.resolve(null);
   document.getElementById("webAudioExportName").textContent = label || "Audio track";
   format.value = "wav";
   dialog.returnValue = "cancel";
+  audioExportFormatPending = true;
   return new Promise(resolve => {
-    dialog.addEventListener("close", () => resolve(dialog.returnValue === "export" ? format.value : null), { once: true });
-    dialog.showModal();
+    const finish = () => {
+      audioExportFormatPending = false;
+      resolve(dialog.returnValue === "export" ? format.value : null);
+    };
+    dialog.addEventListener("close", finish, { once: true });
+    try { dialog.showModal(); }
+    catch (_) {
+      dialog.removeEventListener("close", finish);
+      audioExportFormatPending = false;
+      resolve(null);
+    }
   });
 }
 
@@ -1134,6 +1213,8 @@ async function exportAudioTrack(source) {
   }
 
   const current = captureProjectScope();
+  const protectedPaths = window.chordPilot.isWebRuntime ? [] : captureProjectExportPaths();
+  if (protectedPaths.length) source = { ...source, protectedPaths };
   if (window.chordPilot.isWebRuntime) {
     const format = await chooseWebAudioExportFormat(source.label);
     if (!current()) return;
@@ -1199,7 +1280,11 @@ function buildSessionPayload() {
   };
 }
 
+const pendingSessionSaves = new Set();
 async function saveSession(options = {}) {
+  if ([...pendingSessionSaves].some(current => current())) {
+    setStatus("A save is already in progress for this session.");return;
+  }
   if (typeof saveCurrentStudy === "function" && (state.study?.pendingRuns?.length || (state.study?.openStudyId && state.study?.dirty)) && !saveCurrentStudy({ silent: true })) {
     setStudyMessage("Complete the current study's range and sources before saving this session."); return;
   }
@@ -1212,6 +1297,7 @@ async function saveSession(options = {}) {
 
   const finishLoading = beginLoading("Saving session...");
   const current = captureProjectScope();
+  pendingSessionSaves.add(current);
   try {
     const result = await window.chordPilot.saveSession(session, { path: state.sessionPath, saveAs: Boolean(options.saveAs) });
     const sameProject = current();
@@ -1232,6 +1318,7 @@ async function saveSession(options = {}) {
     setStatus(error.message);
     showErrorDialog("Save Session Error", error.message);
   } finally {
+    pendingSessionSaves.delete(current);
     finishLoading();
   }
 }
@@ -1247,9 +1334,17 @@ function restoreSessionPayload(session) {
   state.audioPreviewBusy = false;
   ensureChartKeyState(state.chart);
   ensureChartTempoState(state.chart);
-  state.selectedIndex = Number.isInteger(session.ui?.selectedIndex) ? session.ui.selectedIndex : (hasChart() ? 0 : -1);
-  state.selectedChordEventIndex = Number.isInteger(session.ui?.selectedChordEventIndex) ? session.ui.selectedChordEventIndex : 0;
-  state.activeIndex = Number.isInteger(session.ui?.activeIndex) ? session.ui.activeIndex : state.selectedIndex;
+  const lastBar = Array.isArray(state.chart?.bars) ? state.chart.bars.length - 1 : -1;
+  const savedBarIndex = (index, fallback) => Math.max(-1, Math.min(lastBar, Number.isInteger(index) ? index : fallback));
+  state.selectedIndex = savedBarIndex(session.ui?.selectedIndex, 0);
+  state.activeIndex = savedBarIndex(session.ui?.activeIndex, state.selectedIndex);
+  const selectedEvents = typeof chordEventsForBar === "function" ? chordEventsForBar(state.selectedIndex)
+    : (state.chart?.bars?.[state.selectedIndex]?.chord_events || []);
+  const event = session.ui?.selectedChordEventIndex;
+  state.selectedChordEventIndex = Number.isInteger(event) && event >= 0 && event < selectedEvents.length ? event : 0;
+  state.activeChordEventIndex = 0;
+  state.activeBeatNumber = null;
+  state.activeDetailSpectrumStart = null;
   state.masterVolume = Number.isFinite(Number(session.ui?.masterVolume)) ? Number(session.ui.masterVolume) : state.masterVolume;
   state.playbackRate = Number.isFinite(Number(session.ui?.playbackRate)) ? Number(session.ui.playbackRate) : 1;
   state.metronomeEnabled = Boolean(session.ui?.metronomeEnabled);
@@ -1344,7 +1439,8 @@ async function loadSelectedSession(sessionPath) {
     state.sessionPath = result.path;
     rememberSession(result.path, result.session);
     addJob(`Session opened: ${result.session.chart?.title || result.session.audio?.name || "Untitled"}`, "done");
-    const missing = result.session.audio?.exists === false ? " - audio file missing" : "";
+    const missing = result.session.audio?.sourceMismatch ? " - recording differs from saved source; relink the original"
+      : result.session.audio?.exists === false ? " - audio file missing" : "";
     setStatus(`Session loaded${missing}`);
   } catch (error) {
     if (!applying && !current()) return;

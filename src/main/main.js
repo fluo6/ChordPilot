@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard } = re
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { createChordPilotServices, pathToFileUrl, safeFileName, shouldShowBackendLog, writeFileAtomicallySync } = require("../runtime/chordpilot-services");
+const { createChordPilotServices, pathToFileUrl, safeFileName, shouldShowBackendLog, writeFileAtomicallySync, chartInputPaths, assertExportDestination } = require("../runtime/chordpilot-services");
 const { createYoutubeSetup } = require("./youtube-setup");
 const { createSessionFiles } = require("./session-files");
 
@@ -217,7 +217,9 @@ ipcMain.handle("audio:exportTrack", async (_event, payload = {}) => {
   });
   if (result.canceled || !result.filePath) return null;
   const format = path.extname(result.filePath).slice(1).toLowerCase() || "wav";
-  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format });
+  assertExportDestination(result.filePath, payload.protectedPaths);
+  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format,
+    ...(Array.isArray(payload.protectedPaths) ? { protectedPaths: payload.protectedPaths } : {}) });
 });
 
 ipcMain.handle("audio:lookupMetadata", async (_event, audio) => services.lookupAudioMetadata(audio || {}));
@@ -254,8 +256,9 @@ ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {
 
 ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload;
-  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid" };
-  const extension = extensions[format] || format;
+  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid", pdf: "pdf" };
+  if (!Object.hasOwn(extensions, format)) throw new Error("Unsupported chart export format.");
+  const extension = extensions[format];
   const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
     ? ` - ${chart.midi_track}` : "";
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -264,12 +267,27 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     filters: [{ name: format.toUpperCase(), extensions: [extension] }]
   });
   if (result.canceled || !result.filePath) return null;
+  const protectedPaths = [...chartInputPaths(chart), ...(Array.isArray(payload.protectedPaths) ? payload.protectedPaths : [])];
+  assertExportDestination(result.filePath, protectedPaths);
   if (format === 'pdf') {
+    // The PDF is a render of the live window, rather than serialized chart data.
+    // The save dialog and print operation are both asynchronous.
+    const token = payload.printRequest;
+    const stillCurrent = async () => {
+      if (typeof token !== 'string' || !token || token.length > 100) return false;
+      try {
+        return await mainWindow.webContents.executeJavaScript(
+          `Boolean(window.chordPilotPrintScope?.(${JSON.stringify(token)}))`) === true;
+      } catch (_) { return false; }
+    };
+    if (!await stillCurrent()) return null;
     const pdf = await mainWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    if (!await stillCurrent()) return null;
+    assertExportDestination(result.filePath, protectedPaths);
     writeFileAtomicallySync(result.filePath, pdf);
     return { ok: true, path: result.filePath, format };
   }
-  return services.exportChart({ chart, format, outputPath: result.filePath });
+  return services.exportChart({ chart, format, outputPath: result.filePath, ...(protectedPaths.length ? { protectedPaths } : {}) });
 });
 
 async function chooseVocalPairInputs(generate) {

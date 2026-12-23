@@ -12,11 +12,12 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false, scopeCurrent = ()=>true, onPdf = ()=>{} } = {}) {
   const handlers = new Map();
   const exportCalls = [];
   const chartExportCalls = [];
   const saveDialogs = [];
+  const printCalls = [];
   const relinks = [];
   const prompts = [];
   let serviceOptions;
@@ -39,7 +40,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
   };
   class FakeBrowserWindow {
     constructor() {
-      this.webContents = { openDevTools() {}, send() {}, async printToPDF() { return Buffer.from("%PDF-test"); } };
+      this.webContents = { openDevTools() {}, send() {}, async executeJavaScript() { return scopeCurrent(); }, async printToPDF() { printCalls.push(true); onPdf(); return Buffer.from("%PDF-test"); } };
     }
 
     loadFile() {}
@@ -99,7 +100,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
     setTimeout,
     clearTimeout
   }, { filename });
-  return { handler: handlers.get("audio:exportTrack"), exportCalls, chartExportCalls, saveDialogs, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks, serviceOptions };
+  return { handler: handlers.get("audio:exportTrack"), exportCalls, chartExportCalls, saveDialogs, printCalls, youtubeHandler: handlers.get("audio:downloadYoutube"), prompts, handlers, relinks, serviceOptions };
 }
 
 test("PDF export replaces only the chosen link and leaves the original recording alone", async t => {
@@ -110,7 +111,7 @@ test("PDF export replaces only the chosen link and leaves the original recording
   const selected = path.join(root, "export.wav");
   fs.writeFileSync(recording, "audio");
   fs.linkSync(recording, selected);
-  await handlers.get("chart:export")({}, { chart: { title: "Test" }, format: "pdf" });
+  await handlers.get("chart:export")({}, { chart: { title: "Test" }, format: "pdf", printRequest:"request-1" });
   assert.equal(fs.readFileSync(recording, "utf8"), "audio");
   assert.equal(fs.readFileSync(selected, "utf8"), "%PDF-test");
   assert.equal(fs.readdirSync(root).length, 2);
@@ -296,4 +297,40 @@ test("a stale metadata failure cannot interrupt the newer chooser", async () => 
   assert.equal(await old, null);
   handlers.get("audio:relinkStudySources")(event, "missing.wav", "new.wav");
   assert.deepEqual(relinks, [["missing.wav", "new.wav"]]);
+});
+
+test("native PDF never prints the chart that replaces the requested project during the save dialog", async t => {
+  const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cp-pdf-stale-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const previous=path.join(root,"export.wav");fs.writeFileSync(previous,"preserve");
+  const {handlers,printCalls}=loadElectronExportHandler({root,scopeCurrent:()=>false});
+  assert.equal(await handlers.get("chart:export")({}, {chart:{title:"Old"},format:"pdf",printRequest:"request-1"}),null);
+  assert.equal(printCalls.length,0);assert.equal(fs.readFileSync(previous,"utf8"),"preserve");
+});
+test("native PDF discards rendered bytes if scope changes during asynchronous printing", async t=>{
+  const root=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"cp-pdf-print-race-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));let current=true;
+  const previous=path.join(root,"export.wav");fs.writeFileSync(previous,"preserve");
+  const {handlers,printCalls}=loadElectronExportHandler({root,scopeCurrent:()=>current,onPdf:()=>{current=false;}});
+  assert.equal(await handlers.get("chart:export")({}, {chart:{title:"Old"},format:"pdf",printRequest:"request-2"}),null);
+  assert.equal(printCalls.length,1);assert.equal(fs.readFileSync(previous,"utf8"),"preserve");
+});
+
+test('native chart, PDF and audio exports reject any known project input as destination', async t => {
+ const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'cp-protect-project-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const input=path.join(root,'export.wav');fs.writeFileSync(input,'source');
+ const other=path.join(root,'bass.wav');fs.writeFileSync(other,'bass');
+ const {handlers,chartExportCalls,exportCalls,printCalls}=loadElectronExportHandler({root});
+ for (const format of ['pdf','txt','csv','json','musicxml','midi']) {
+  await assert.rejects(handlers.get('chart:export')({}, {chart:{title:'Song'},format,printRequest:'test',protectedPaths:[input]}),/different destination/);
+ }
+ await assert.rejects(handlers.get('audio:exportTrack')({}, {sourcePath:other,protectedPaths:[input]}),/different destination/);
+ assert.equal(chartExportCalls.length,0);assert.equal(exportCalls.length,0);assert.equal(printCalls.length,0);
+ assert.equal(fs.readFileSync(input,'utf8'),'source');
+});
+test('native chart format allow-list rejects unknown formats before opening save dialog', async ()=>{
+ const {handlers,saveDialogs}=loadElectronExportHandler();
+ await assert.rejects(handlers.get('chart:export')({}, {chart:{title:'Song'},format:'unknown'}),/Unsupported chart export/i);
+ assert.equal(saveDialogs.length,0);
 });

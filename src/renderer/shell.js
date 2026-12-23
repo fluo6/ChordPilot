@@ -141,7 +141,7 @@ function setAnalysisActive(active, message = "Analyzing...") {
   state.isAnalyzing = Boolean(active);
   state.analysisScope = active ? { audio: state.audio, chart: state.chart } : null;
   if (elements.analyzeBtn) {
-    elements.analyzeBtn.disabled = Boolean(active || !state.audio?.path || state.audio.exists === false);
+    elements.analyzeBtn.disabled = Boolean(active || state.study?.busy || !state.audio?.path || state.audio.exists === false);
     elements.analyzeBtn.classList.toggle("analyzing", active);
     elements.analyzeBtn.textContent = active ? "Analyzing..." : "Analyze";
   }
@@ -166,6 +166,7 @@ function setAnalysisActive(active, message = "Analyzing...") {
   if (active) {
     setStatus(message);
   }
+  if (typeof renderStudy === 'function') renderStudy();
   if (typeof syncPrototypeWorkspace === 'function') syncPrototypeWorkspace();
 }
 
@@ -862,6 +863,7 @@ function applyMasterVolume() {
   elements.arrangementMasterVolumeInput.value = String(state.masterVolume);
   elements.arrangementMasterVolumeText.textContent = `${Math.round(state.masterVolume * 100)}%`;
   elements.audioPlayer.volume = state.masterVolume;
+  if (typeof applyTranscriptionListenSettings === "function") applyTranscriptionListenSettings();
   state.stemPlayers.forEach((player) => {
     player.audio.volume = Math.max(0, Math.min(1, (Number(player.volume) || 0) * state.masterVolume));
   });
@@ -895,6 +897,7 @@ function applyPlaybackRate() {
   elements.arrangementPlaybackRateText.textContent = `${rateText}x`;
   elements.arrangementPlaybackRateInput.title = `Playback speed ${rate}x`;
   setMediaPlaybackRate(elements.audioPlayer, rate);
+  if (typeof applyTranscriptionListenSettings === "function") applyTranscriptionListenSettings();
   state.stemPlayers.forEach((player) => setMediaPlaybackRate(player.audio, rate));
   if (typeof resetMetronomeSchedule === "function") {
     resetMetronomeSchedule();
@@ -914,7 +917,7 @@ function updateButtons() {
     elements.mergeChordEventsBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length - 1;
   }
   elements.deleteBarBtn.disabled = !chartReady || state.selectedIndex < 0;
-  const canReanalyze = Boolean(state.audio?.path) && state.audio.exists !== false && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy;
+  const canReanalyze = Boolean(state.audio?.path) && state.audio.exists !== false && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy && !state.study?.busy;
   elements.reanalyzeChordsBtn.disabled = !canReanalyze;
   elements.reanalyzeLyricsBtn.disabled = !canReanalyze || !chartReady;
   elements.reanalyzeAllBtn.disabled = !canReanalyze;

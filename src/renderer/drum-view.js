@@ -102,7 +102,7 @@ function layoutDrumSystem(sources,chart={},minimumWidth=640) {
     if(!index) stave.addClef('percussion');
     if(!index || previous!==(source.bar.time_signature || chart.time_signature)) stave.addTimeSignature(source.bar.time_signature || chart.time_signature || '4/4');
     if(source.bar.repeat_start) stave.setBegBarType(Barline.type.REPEAT_BEGIN);
-    if(source.bar.repeat_end) stave.setEndBarType(Barline.type.REPEAT_END);
+    if(repeatEndCount(source.bar.repeat_end)>0) stave.setEndBarType(Barline.type.REPEAT_END);
     const notes=model.events.map(item=>{
       const keys=item.instruments.length ? item.instruments.map(key=>DRUM_PARTS[key].key) : ['b/4'];
       const note=new StaveNote({keys,duration:item.duration+(item.instruments.length?'':'r'),dots:item.dots,stem_direction:1});

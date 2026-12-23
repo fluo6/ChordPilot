@@ -955,3 +955,79 @@ test("a busy preview file does not mask the decoder failure and cleanup retries"
   services.cleanup();
   assert.equal(fs.existsSync(output), false);
 });
+
+test('chart export refuses to replace the chart source, stem, or explicit saved session path',async t=>{
+ let spawned=0;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:'python3'}],spawnImpl(){spawned++;return fakeChild({stdout:'{"ok":true}'});}});
+ const source=path.join(root,'source.wav'),stem=path.join(root,'stem.wav'),session=path.join(root,'session.json');
+ for(const file of [source,stem,session])fs.writeFileSync(file,'original');
+ const chart={title:'Song',source_path:source,stems:{stems:[{name:'bass',path:stem}]}};
+ for(const outputPath of [source,stem,session]){
+  await assert.rejects(services.exportChart({chart,format:'json',outputPath,protectedPaths:[session]}),/different destination/);
+  assert.equal(fs.readFileSync(outputPath,'utf8'),'original');
+ }
+ assert.equal(spawned,0);
+});
+test('chart export rechecks a destination aliased to a protected input during encoding', async t=>{
+ let source,destination;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:'python3'}],spawnImpl(_command,args){
+  const staged=args.at(-1);
+  fs.linkSync(source,destination);
+  fs.writeFileSync(staged,'new export');
+  return fakeChild({stdout:'{"ok":true}'});
+ }});
+ source=path.join(root,'source.wav');destination=path.join(root,'chart.txt');
+ fs.writeFileSync(source,'original');
+ await assert.rejects(services.exportChart({chart:{title:'Song',source_path:source},format:'txt',outputPath:destination}),/different destination/);
+ assert.equal(fs.readFileSync(source,'utf8'),'original');
+ assert.equal(fs.readFileSync(destination,'utf8'),'original');
+ assert.ok(!fs.readdirSync(root).some(name=>name.startsWith('.chordpilot-export-')));
+});
+test('save session rejects overwriting the source recording or one of its stems',async t=>{
+ const {root,services}=makeServices(t);
+ const input=path.join(root,'source.wav'),stem=path.join(root,'bass.wav'),alias=path.join(root,'session.json');
+ fs.writeFileSync(input,'original');fs.writeFileSync(stem,'stem');fs.linkSync(stem,alias);
+ const session={app:'ChordPilot',version:1,audio:{path:input},chart:{stems:{stems:[{name:'bass',path:stem}]}}};
+ for(const file of [input,stem,alias])await assert.rejects(services.writeSessionFile(file,session),/different destination/);
+ assert.equal(fs.readFileSync(input,'utf8'),'original');assert.equal(fs.readFileSync(stem,'utf8'),'stem');
+ assert.equal(fs.readFileSync(alias,'utf8'),'stem');
+});
+test('cold native reopen detects a replacement recording even when its path still exists',async t=>{
+ const {root,services}=makeServices(t);
+ const source=path.join(root,'audio.wav'),sessionPath=path.join(root,'saved.json');
+ fs.writeFileSync(source,'original audio');
+ const hash=require('node:crypto').createHash('sha256').update('original audio').digest('hex');
+ fs.writeFileSync(sessionPath,JSON.stringify({app:'ChordPilot',version:1,audio:{path:source},chart:{structure:{analysis:{source_hash:hash}}}}));
+ fs.writeFileSync(source,'different audio');
+ const wrong=(await services.readSessionFile(sessionPath)).session.audio;
+ assert.equal(wrong.exists,false);assert.equal(wrong.url,'');assert.equal(wrong.sourceMismatch,true);
+ fs.writeFileSync(source,'original audio');
+ const restored=(await services.readSessionFile(sessionPath)).session.audio;
+ assert.equal(restored.exists,true);assert.equal(restored.sourceMismatch,false);
+});
+
+test("desktop open rejects unrelated and malformed session envelopes before hydrating media", async t=>{
+ const {root,services}=makeServices(t);
+ const file=path.join(root,'candidate.json');
+ for(const candidate of [null,[],{foo:'unrelated'},{app:'another',version:1,audio:{}},{app:'ChordPilot',version:2,chart:{}},
+   {app:'ChordPilot',version:1,chart:{bars:[null]}},{app:'ChordPilot',version:1,chart:{bars:'invalid'}},
+   {app:'ChordPilot',version:1,ui:[]}]) {
+   fs.writeFileSync(file,JSON.stringify(candidate));const before=fs.readFileSync(file);
+   await assert.rejects(services.readSessionFile(file),/session data is invalid/i);
+   assert.deepEqual(fs.readFileSync(file),before);
+ }
+ fs.writeFileSync(file,JSON.stringify({audio:{path:path.join(root,'missing.wav')},chart:{stems:{ok:false}}}));
+ assert.equal((await services.readSessionFile(file)).session.audio.exists,false);
+});
+
+test("native opening a portable web session requires local source relinking and does not trust stale media URLs",async t=>{
+ const {root,services}=makeServices(t);
+ const file=path.join(root,'portable.json');
+ const session={app:'ChordPilot',version:1,audio:{id:'opaque',name:'song.wav',url:'/api/media/opaque',exists:true},chart:{bars:[{start:0}],stems:{ok:true,stems:[{name:'vocals',id:'v',url:'/api/media/v',exists:true}],extra_stems:[{name:'vocals_lead',id:'lead',url:'https://example.invalid/lead.wav',exists:true}]}},ui:{currentTime:12}};
+ fs.writeFileSync(file,JSON.stringify(session));const raw=fs.readFileSync(file);
+ const {session:opened}=await services.readSessionFile(file);
+ assert.equal(opened.audio.exists,false);assert.equal(opened.audio.url,'');assert.equal(opened.audio.id,'opaque');
+ assert.equal(opened.chart.stems.stems[0].exists,false);
+ assert.equal(opened.chart.stems.extra_stems[0].exists,false);assert.equal(opened.chart.stems.extra_stems[0].url,'');
+ assert.equal(opened.ui.currentTime,12);assert.deepEqual(fs.readFileSync(file),raw);
+});

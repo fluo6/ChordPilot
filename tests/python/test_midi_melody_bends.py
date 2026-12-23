@@ -81,6 +81,26 @@ class MelodyBendsTests(unittest.TestCase):
         self.contour['session_sha256']=hashlib.sha256(self.raw).hexdigest()
         self.assertEqual(self.export(),render_midi(self.chart))
 
+    def test_same_tick_detector_fragment_does_not_disable_unrelated_reviewed_bends(self):
+        # Model a real saved-session micro-fragment at a distinct later attack.
+        # This is deliberately synthetic regression evidence, not a human label.
+        self.chart['melody']['events'] += [
+            dict(start=1.9999996,end=2,midi=70), dict(start=2,end=2.4,midi=70)]
+        self.raw = json.dumps(dict(chart=self.chart)).encode()
+        self.contour['session_sha256'] = hashlib.sha256(self.raw).hexdigest()
+        self.contour['notes'].append(dict(index=4,start=2,end=2.4,midi=70,samples=[
+            dict(time=2.01+i*.01,midi=70.8,confidence=.95,voiced=True,usable=True) for i in range(4)]))
+        _, original=parse_midi(render_midi(self.chart))
+        _, result=parse_midi(self.export())
+        self.assertEqual(result[:-1],original[:-1])
+        notes=lambda t:[e for e in t if e[1] in (0x81,0x91)]
+        self.assertEqual(notes(result[-1]),notes(original[-1]))
+        wheels=[e for e in result[-1] if e[1]==0xe1]
+        self.assertTrue(wheels,"a later same-tick collision must not suppress earlier valid bends")
+        from chordpilot_midi import _clock
+        _,tick_at=_clock(self.chart,self.chart['bars'])
+        self.assertTrue(all(e[0] < tick_at(2) for e in wheels), "ambiguous attack must not bend")
+
     def test_gaps_and_unusable_frames_reset_and_do_not_inherit_wheel(self):
         note=self.contour['notes'][0]
         note['samples'] += [

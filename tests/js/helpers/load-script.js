@@ -19,6 +19,7 @@ function loadScript(relativePath, exportNames, globals = {}) {
     setInterval,
     clearInterval,
     URL,
+    ...require(path.join(root, "src/renderer/notation-clock.js")),
     ...globals
   });
   const exportsSource = exportNames.map((name) => `${JSON.stringify(name)}: typeof ${name} === "undefined" ? undefined : ${name}`).join(",");

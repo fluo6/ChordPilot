@@ -176,3 +176,67 @@ test('reset restores captured chords at the current transposition and refuses ob
   bar.start=.1;assert.throws(()=>a.resetTranscriptionCorrection(chart,bar,2,'chords'),/timing changed/);
   assert.equal(bar.chord_events[0].chord,'G');
 });
+
+function listenFixture() {
+  const players=[],notices=[];let frame;
+  class FakeAudio {
+    constructor(url){this.src=url;this.events={};this.paused=true;this.currentTime=0;this.duration=10;players.push(this);}
+    pause(){this.paused=true;}
+    async play(){this.paused=false;}
+    addEventListener(name,fn){this.events[name]=fn;}
+  }
+  const chart={bars:[{start:1}],melody:{source:'vocals_lead'},stems:{ok:true,stems:[
+    {name:'bass',path:'missing',url:'stale-bass',exists:false},{name:'bass',path:'live',url:'live-bass'},
+    {name:'vocals',path:'mix',url:'combined'}],extra_stems:[{name:'vocals_lead',path:'lead',url:'lead-vocal'}]}};
+  const state={chart,audio:{url:'full-mix'},masterVolume:.7,playbackRate:1};
+  const StemManifest=require('../../src/renderer/stem-manifest.js');
+  const api=loadScript('src/renderer/transcription-review.js',['listenTranscriptionBar','stopTranscriptionListen','applyTranscriptionListenSettings'],{
+    state,StemManifest,Audio:FakeAudio,elements:{audioPlayer:{pause(){}}},pauseStems(){},stopStudyPlayback(){},stopMetronome(){},
+    setStatus:s=>notices.push(s),requestAnimationFrame(fn){frame=fn;return 1;},cancelAnimationFrame(){}
+  });
+  return {...api,state,chart,players,notices,tick:()=>frame()};
+}
+test('transcription audition uses playable duplicate and exact analyzed lead source',async()=>{
+  const f=listenFixture();
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'bass');
+  assert.equal(f.players[0].src,'live-bass');
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'melody');
+  assert.equal(f.players[1].src,'lead-vocal');
+  assert.equal(f.players[0].paused,true);
+});
+test('transcription audition refuses missing lead and stops when its source take changes',async()=>{
+  const f=listenFixture();
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'melody');
+  f.chart.stems.extra_stems[0]={name:'vocals_lead',path:'new',url:'new-lead'};
+  f.players[0].events.timeupdate();
+  assert.equal(f.players[0].paused,true);
+  f.chart.stems.extra_stems=[];
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'melody');
+  assert.equal(f.players.length,1);assert.match(f.notices.at(-1),/unavailable/);
+});
+test('main volume and rate changes affect the active transcription audition',async()=>{
+  const f=listenFixture();
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');
+  f.state.masterVolume=.1;f.state.playbackRate=.75;f.applyTranscriptionListenSettings();
+  assert.equal(f.players[0].volume,.1);assert.equal(f.players[0].playbackRate,.75);
+});
+test('starting main transport stops both study and review auditions but ignores queued play after pause',()=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const script=fs.readFileSync(require('node:path').join(__dirname,'../../src/renderer/renderer.js'),'utf8');
+ const from=script.indexOf('elements.audioPlayer.addEventListener("play",');
+ const to=script.indexOf('elements.audioPlayer.addEventListener("loadedmetadata",',from);
+ let play,stops=0,reviews=0;
+ const audioPlayer={paused:false,addEventListener(_,fn){play=fn;}};
+ vm.runInNewContext(script.slice(from,to),{elements:{audioPlayer},stopTranscriptionListen(){reviews++;},stopStudyPlayback(){stops++;},
+   updateActiveBarFromPlayback(){},updatePlayhead(){},startMetronome(){},isSourcePlaybackMode:()=>false,playStems(){}});
+ play();assert.equal(stops,1);assert.equal(reviews,1);
+ audioPlayer.paused=true;play();assert.equal(stops,1);assert.equal(reviews,1);
+});
+test('removing a neighboring bass sustain invalidates the previously verified outgoing tie',()=>{
+ const a=api(),c={duration:4,bars:[{start:0,bass_events:[{start:1,end:2,midi:40,attack_start:1}]},
+   {start:2,bass_events:[{start:2,end:3,midi:40,attack_start:1}]}]};
+ assert.equal(a.verifyTranscription(c,c.bars[0],2,'bass',true),true);
+ assert.equal(a.transcriptionReviewStatus(c,c.bars[0],2,'bass'),'Verified');
+ a.setTranscriptionCorrection(c,c.bars[1],4,'bass',[]);
+ assert.equal(a.transcriptionReviewStatus(c,c.bars[0],2,'bass'),'Needs review');
+});

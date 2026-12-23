@@ -78,3 +78,28 @@ class AccompanimentTests(unittest.TestCase):
             with self.subTest(unknown=unknown):
                 with self.assertRaisesRegex(ValueError, "No supported chart chords"):
                     midi(unknown)
+
+class Post76ExactSymbolParity(unittest.TestCase):
+    def test_exact_aliases_and_case_are_identical_in_both_exporters(self):
+        from chordpilot_export import chord_to_harmony
+        for alias, canonical in [('C MIN7 ', 'Cm7'), ('CMAJ7', 'Cmaj7'), ('C DIM7', 'Cdim7'), ('C7(SUS4)', 'C7sus4'),
+                                 ('D♭MIN9/ A♭', 'Dbm9/Ab'), ('Cmi7b5','Cm7b5'), ('C-M7','Cmmaj7')]:
+            def midi(symbol):
+                return render_midi({'midi_track':'accompaniment','tempo':120,'accompaniment_events':[{'start':0,'end':1,'chord':symbol}]})
+            with self.subTest(alias=alias):
+                self.assertEqual(midi(alias),midi(canonical))
+                a,b=chord_to_harmony(alias),chord_to_harmony(canonical)
+                self.assertEqual(a.findtext('kind'),b.findtext('kind'))
+                self.assertEqual(a.findtext('root/root-step'),b.findtext('root/root-step'))
+                self.assertEqual(a.findtext('bass/bass-step'),b.findtext('bass/bass-step'))
+
+    def test_unknown_chord_is_unresolved_xml_not_guessed_and_midi_silent(self):
+        from chordpilot_export import chord_to_harmony
+        for symbol in ['C7oops','Cmaj7garbage','C-7garbage','C7#15','C-(foo)','H7','?']:
+            with self.subTest(symbol=symbol):
+                xml=chord_to_harmony(symbol)
+                self.assertEqual(xml.tag,'direction')
+                self.assertEqual(xml.findtext('direction-type/words'),symbol)
+                self.assertIsNone(xml.find('root'))
+                with self.assertRaisesRegex(ValueError,'No supported chart chords'):
+                    render_midi({'midi_track':'accompaniment','accompaniment_events':[{'start':0,'end':1,'chord':symbol}]})

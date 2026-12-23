@@ -202,7 +202,7 @@ function selectStudyRun(id) {
 }
 async function analyzeStudySelection() {
   const owner = state.study;
-  if (owner.busy || state.drumBusy || state.melodyBusy) return;
+  if (owner.busy || state.isAnalyzing || state.drumBusy || state.melodyBusy) return;
   const error = studyRangeError(owner.draft.start, owner.draft.end, studyDuration());
   if (error) { setStatus(error); return; }
   const available = studyOriginalSources();
@@ -222,6 +222,8 @@ async function analyzeStudySelection() {
   };
   if (!inputs.settings.song_key) inputs.settings.song_key = studySeedSettings().song_key;
   owner.busy = true; owner.message = "Analyzing selected interval…"; renderStudy();
+  if (typeof updateButtons === "function") updateButtons();
+  if (typeof syncPrototypeWorkspace === "function") syncPrototypeWorkspace();
   try {
     const request = { audioPath: state.audio.path || state.audio.id, sources: inputs.sources,
       start: inputs.start, end: inputs.end, options: inputs.settings };
@@ -245,7 +247,11 @@ async function analyzeStudySelection() {
       setStatus(owner.message);
     }
   } finally {
-    if (state.study === owner && generation === owner.requestGeneration) { owner.busy = false; renderStudy(); }
+    if (state.study === owner && generation === owner.requestGeneration) {
+      owner.busy = false; renderStudy();
+      if (typeof updateButtons === "function") updateButtons();
+      if (typeof syncPrototypeWorkspace === "function") syncPrototypeWorkspace();
+    }
   }
 }
 function studyText(tag, text, className = "") {
@@ -404,7 +410,7 @@ function renderStudy() {
     input.disabled = !available[input.dataset.studySource]?.url || available[input.dataset.studySource]?.exists === false;
   });
   const blocked = Boolean(error || missing.length || !draft.sources.length || state.study.busy);
-  studyElement("studyAnalyzeBtn").disabled = blocked;
+  studyElement("studyAnalyzeBtn").disabled = blocked || Boolean(state.isAnalyzing || state.drumBusy || state.melodyBusy);
   studyElement("studyPlayBtn").disabled = blocked; studyElement("studyLoopBtn").disabled = blocked;
   studyElement("studySaveBtn").disabled = Boolean(error || !draft.sources.length);
   studyElement("studySelectBtn").classList.toggle("active-control", state.study.selectMode);

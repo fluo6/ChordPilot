@@ -1,6 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {loadScript}=require('./helpers/load-script');
+const {preserveTrackReviews}=loadScript('src/renderer/transcription-review.js',['preserveTrackReviews']);
 
 function setup(analyzeDrums){
   const state={audio:{path:'song'},chart:{bars:[{chord:'C/E',lyrics:'edited'}],stems:{ok:true,stems:[{name:'drums',path:'stem'}]},drums:{ok:true,events:[]}}};
@@ -43,4 +44,27 @@ test("desktop drum transcription pins the displayed playable path",async()=>{
  app.state.chart.stems.stems=[{name:"drums",path:"missing",exists:false},{name:"drums",path:"current",url:"current"},{name:"drums",path:"later",url:"later"}];
  await app.analyzeDrums();
  assert.deepEqual(JSON.parse(JSON.stringify(request.expectedStemPaths??null)),{drums:"current"});
+});
+test('drum result cannot verify or replace a score after the displayed take changes in the same chart',async()=>{
+ let finish;const app=setup(()=>new Promise(resolve=>finish=resolve));
+ const old=app.state.chart.drums, job=app.analyzeDrums();
+ app.state.chart.stems.stems[0]={name:'drums',path:'replacement'};
+ finish({ok:true,events:[{time:1,instrument:'kick'}]});await job;
+ assert.equal(app.state.chart.drums,old);
+});
+
+test("full/chord reanalysis preserves drum reviews with exact bounds and archives changed intervals",()=>{
+ const StemManifest=require("../../src/renderer/stem-manifest");
+ const {preserveDrumAnalysis}=loadScript('src/renderer/actions.js',['preserveDrumAnalysis'],{StemManifest,preserveTrackReviews});
+ const entry={events:[{time:.25,instrument:'snare',manual:true}],basis:'saved'};
+ const previous={duration:4,stems:{ok:true,stems:[{name:'drums',id:'legacy',path:'old.wav'}]},drums:{ok:true,events:[]},bars:[{start:0,transcription_review:{drums:entry}},{start:2}]};
+ const next={duration:4,stems:previous.stems,bars:[{start:0},{start:2}]};
+ preserveDrumAnalysis(next,previous);
+ assert.equal(next.drums.stale,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(next.bars[0].transcription_review?.drums)),entry);
+ const changed={duration:4,stems:{ok:true,stems:[{name:'drums',id:'legacy',path:'new.wav'}]},bars:[{start:0},{start:1.9}]};
+ preserveDrumAnalysis(changed,previous);
+ assert.equal(changed.drums.stale,true);
+ assert.deepEqual(JSON.parse(JSON.stringify(changed.drums.previous_reviews)),[{start:0,end:2,review:entry}]);
+ assert.equal(changed.bars[0].transcription_review,undefined);
 });

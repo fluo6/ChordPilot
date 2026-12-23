@@ -76,6 +76,8 @@ elements.audioPlayer.addEventListener("seeked", () => {
   resetMetronomeSchedule();
 });
 elements.audioPlayer.addEventListener("play", () => {
+  if (elements.audioPlayer.paused) return;
+  if (typeof stopStudyPlayback === "function") stopStudyPlayback();
   if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
   updateActiveBarFromPlayback();
   updatePlayhead();

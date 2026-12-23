@@ -480,3 +480,69 @@ test("preview rejects a preserved solo when the stem bundle is omitted or unavai
     assert.match(status, /no matching bass stem/);
   }
 });
+test('omitted bundle with an active saved mute rejects a misleading full-mix preview',async()=>{
+ const f=previewSession();f.open('song.wav');f.state.stemPlayers=[];f.state.useStemMixPlayback=true;
+ f.state.stemMixMemory={active:true,players:new Map([['bass',{muted:true,volume:.8}]]),laneModes:new Map([['bass','base']])};
+ f.bridge.processAudio=async({audioPath})=>preview(audioPath);
+ let status;
+ const {missingRestrictedPreviewStem}=loadScript('src/renderer/stems.js',['missingRestrictedPreviewStem'],{state:f.state,window:{chordPilot:{}}});
+ Object.assign(f.api.context,{missingRestrictedPreviewStem,setStatus:v=>status=v,appendLog:noop});
+ await f.api.applyAudioPreview();
+ assert.equal(f.state.audioPreview,null);assert.equal(f.master.src,'song.wav');assert.match(status,/no matching bass stem/);
+});
+
+test('a preview for an older stem take cannot replace the current playable mix',async()=>{
+ const f=previewSession();f.open('song.wav');
+ f.state.chart.stems={ok:true,stems:[vocal('old-vocals.wav')]};
+ let finish;f.bridge.processAudio=({audioPath})=>audioPath==='song.wav'?new Promise(resolve=>finish=resolve):Promise.resolve(preview(audioPath));
+ const pending=f.api.applyAudioPreview();
+ f.state.chart.stems.stems[0]=vocal('new-vocals.wav');finish(preview('song.wav'));await pending;
+ assert.equal(f.state.audioPreview,null);assert.equal(f.master.src,'song.wav');assert.equal(f.state.audioPreviewBusy,false);
+});
+test('changed tempo or tuning during pending encode cannot install a mismatched preview',async()=>{
+ const f=previewSession();f.open('song.wav');let rate=1,tuning=0,finish;
+ Object.assign(f.api.context,{audioTempoRate:()=>rate,tuningSemitones:()=>tuning});
+ f.bridge.processAudio=()=>new Promise(resolve=>finish=resolve);
+ const pending=f.api.applyAudioPreview();rate=1.25;tuning=.2;finish(preview('song.wav'));await pending;
+ assert.equal(f.state.audioPreview,null);assert.equal(f.master.src,'song.wav');assert.equal(f.state.audioPreviewBusy,false);
+});
+test('late playback failure after resetting audio cannot report over another project',async()=>{
+ const f=previewSession();f.open('song.wav');f.master.paused=false;let reject;
+ f.master.play=()=>new Promise((_,fail)=>reject=fail);
+ const notices=[];f.api.context.setStatus=message=>notices.push(message);
+ f.api.resetAudioPreview();f.open('new.wav');notices.push('New song loaded');
+ reject(Error('old playback failed'));await Promise.resolve();await Promise.resolve();
+ assert.equal(notices.at(-1),'New song loaded');
+});
+test('a failed or superseded master preview never launches unused stem encodes',async()=>{
+ for(const fail of [true,false]){
+  const f=previewSession();f.open('song.wav');f.state.chart.stems={ok:true,stems:[vocal('vocals.wav')]};
+  let finish, reject;const calls=[];
+  f.bridge.processAudio=({audioPath})=>{calls.push(audioPath);return audioPath==='song.wav'?new Promise((ok,bad)=>{finish=ok;reject=bad}):Promise.resolve(preview(audioPath));};
+  const job=f.api.applyAudioPreview();
+  if(fail)reject(Error('decode failed'));else {f.api.resetAudioPreview();finish(preview('song.wav'));}
+  await job;
+  assert.deepEqual(calls,['song.wav']);
+  assert.equal(f.state.audioPreview,null);
+ }
+});
+test('relink refuses a different fingerprint before installing audio or attaching old stems',async()=>{
+ const f=previewSession();f.open('old.wav');f.state.audio.exists=false;
+ f.state.chart.structure={analysis:{source_hash:'a'.repeat(64)}};
+ f.state.unlinkedSourceTime=17.25;let relinks=0;
+ f.bridge.chooseAudio=async()=>({...source('different.wav'),content_sha256:'b'.repeat(64)});
+ f.bridge.relinkStudySources=()=>relinks++;
+ const notices=[];f.api.context.setStatus=v=>notices.push(v);
+ await f.api.applyAudioPreview();
+ assert.equal(f.state.audio.path,'old.wav');assert.equal(f.state.unlinkedSourceTime,17.25);assert.equal(relinks,0);
+ assert.match(notices.at(-1),/does not match/i);
+});
+test('server fingerprint rejection leaves the saved session and source cursor intact',async()=>{
+ const f=previewSession();f.open('old.wav');f.state.audio.exists=false;f.state.sessionPath='saved-id';f.state.unlinkedSourceTime=9;
+ f.state.chart.stems={ok:true,stems:[vocal('old-vocal.wav')]};
+ f.bridge.chooseAudio=async()=>source('new.wav');
+ f.bridge.relinkSavedStems=async()=>{throw Error('The chosen audio does not match the saved recording fingerprint.');};f.api.context.appendLog=noop;
+ const notices=[];f.api.context.setStatus=v=>notices.push(v);
+ await f.api.applyAudioPreview();
+ assert.equal(f.state.audio.path,'old.wav');assert.equal(f.state.unlinkedSourceTime,9);assert.match(notices.at(-1),/could not.*relink/i);
+});

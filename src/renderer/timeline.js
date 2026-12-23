@@ -57,6 +57,9 @@ function renderTimeline() {
   if (state.soloStem && !rows.some(row => row.name === state.soloStem)) {
     rows.push({ name: state.soloStem, exists: false });
   }
+  if (typeof missingRestrictedMixLanes === "function") {
+    for (const name of missingRestrictedMixLanes()) if (!rows.some(row=>row.name===name)) rows.push({name,exists:false});
+  }
   rows.forEach((stem) => {
     const lane = document.createElement("div");
     lane.className = "timeline-lane waveform-lane";
@@ -100,7 +103,8 @@ function buildLane(lane, options) {
   const player = state.stemPlayers.find((item) => item.stem.name === options.name);
   const exportSource = audioExportSourceForLane(options.name, player);
   const missingSolo = !player && state.soloStem === options.name;
-  if (player || exportSource || missingSolo) {
+  const missingMix = !player && typeof missingRestrictedMixLanes === "function" && missingRestrictedMixLanes().includes(options.name);
+  if (player || exportSource || missingSolo || missingMix) {
     const controls = document.createElement("div");
     controls.className = "lane-controls";
 
@@ -163,6 +167,15 @@ function buildLane(lane, options) {
         clear.hidden = true;
       });
       state.missingSoloControl = { name: options.name, button: clear };
+      controls.appendChild(clear);
+    }
+
+    if (missingMix) {
+      const clear=document.createElement("button");
+      clear.type="button";clear.className="lane-clear-solo";clear.textContent="Reset mix";
+      clear.title=`Clear the saved mute or gain for unavailable ${displayName}`;
+      clear.setAttribute("aria-label",`Reset unavailable ${displayName} mix`);
+      clear.addEventListener("click",()=>{if(clearMissingMixRestriction(options.name))clear.hidden=true;});
       controls.appendChild(clear);
     }
 

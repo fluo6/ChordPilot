@@ -68,3 +68,19 @@ test('playback highlights and follows systems only when needed, respecting manua
   assert.equal(nodes[0].classes.has('active'),true);
   assert.equal(nodes[0].system.scrolled,undefined);
 });
+
+test('anchored compound pulses share the same nonuniform written timing across chord and score views',()=>{
+ const {chordBeatLayout}=loadScript('src/renderer/chart-layout.js',['chordBeatLayout']);
+ const {bassRhythm}=loadScript('src/renderer/bass-view.js',['bassRhythm']);
+ const {drumRhythm}=loadScript('src/renderer/drum-view.js',['drumRhythm'],{bassRhythm});
+ const {melodyRhythm}=loadScript('src/renderer/melody-view.js',['melodyRhythm']);
+ const bar={start:0,time_signature:'6/8'},chart={time_signature:'6/8',beat_times:[0,1,3]};
+ const events=[{start:0,end:1,chord:'C'},{start:1,end:3,chord:'G'}];
+ const models=[chordBeatLayout(bar,3,chart,events),bassRhythm([],bar,3,chart),drumRhythm([],bar,3,chart),melodyRhythm([],bar,3,chart)];
+ for(const model of models){assert.equal(model.anchors.length,7);assert.equal(model.anchors[3],1);}
+ assert.equal(models[0].events[1].offset,3);
+ const pickup=chordBeatLayout({...bar,time_signature:'9/8',pickup_beats:6},3,chart,events);
+ assert.equal(pickup.anchors[3],1);assert.equal(pickup.labels[0],4);
+ // Missing end anchor is not proof of a dotted-quarter grid.
+ assert.equal(chordBeatLayout(bar,3,{...chart,beat_times:[0,1]},events).anchors[3],1.5);
+});

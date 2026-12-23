@@ -57,3 +57,13 @@ test('a missing source cannot be re-enabled by an older analysis completing',()=
  setAnalysisActive(false);assert.equal(elements.analyzeBtn.disabled,true);
  state.audio={path:'available'};setAnalysisActive(false);assert.equal(elements.analyzeBtn.disabled,false);
 });
+
+test("full and targeted song analysis wait for an active Passage Lab request",async()=>{
+ for(const fresh of [true,false]){
+  const f=fixture(fresh);f.state.study={busy:true};
+  const pending=fresh?f.api.analyzeAudio():f.api.runAnalysisWithOptions({},'Working','Refresh');
+  // Resolve a forbidden request so this negative test cannot hang on failure.
+  const launched=f.finish();if(launched)launched.resolve({title:'bad',bars:[]});
+  await pending;assert.equal(launched,undefined);
+ }
+});

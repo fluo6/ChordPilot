@@ -551,3 +551,49 @@ test("HQ accompaniment provenance survives storage while path-like source values
     assert.equal(events[2].evidence.source,undefined);
   }
 });
+test('web session saves and cold reopen retain musical metadata and a verified source hash without native paths',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const hash=require('node:crypto').createHash('sha256').update('audio').digest('hex');
+ const session={app:'ChordPilot',version:1,audio:{name:'F#m.wav',title:'My Song',artist:'Band',album:'Live',genre:'Jazz',track:'3',content_sha256:hash,path:'/private/F#m.wav',metadataUrl:'file:///private/metadata'},chart:{title:'Chart'}};
+ const imported=await storage.saveSession(session);
+ assert.equal(imported.session.audio.exists,false);
+ assert.equal(imported.session.audio.name,'F#m.wav');assert.equal(imported.session.audio.artist,'Band');assert.equal(imported.session.audio.content_sha256,hash);
+ assert.equal(imported.session.audio.path,undefined);assert.equal(imported.session.audio.metadataUrl,undefined);
+ const temp=path.join(root,'tmp','source.wav');fs.writeFileSync(temp,'audio');
+ const media=await storage.commitMedia({tempPath:temp,originalName:'renamed.wav',kind:'source'});
+ const linked=await storage.saveSession({...session,audio:{...session.audio,id:media.id}});
+ const reopened=await storage.openSession(linked.id);
+ assert.equal(reopened.session.audio.exists,true);assert.equal(reopened.session.audio.title,'My Song');
+ assert.equal(reopened.session.audio.content_sha256,hash);assert.equal(reopened.session.audio.url,'/api/media/'+media.id);
+ assert.equal(JSON.stringify(reopened).includes('/private/'),false);
+});
+test('web cold reopen detects a replaced recording without deleting saved metadata or chart',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const temp=path.join(root,'tmp','song.wav');fs.writeFileSync(temp,'original');
+ const media=await storage.commitMedia({tempPath:temp,originalName:'song.wav',kind:'source'});
+ const hash=require('node:crypto').createHash('sha256').update('original').digest('hex');
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,audio:{...media,content_sha256:hash,title:'Song'},chart:{title:'Chart'}});
+ const file=storage.resolveMedia(media.id).path;
+ fs.writeFileSync(file,'different');
+ const wrong=(await storage.openSession(saved.id)).session;
+ assert.equal(wrong.audio.exists,false);assert.equal(wrong.audio.url,undefined);assert.equal(wrong.audio.sourceMismatch,true);
+ assert.equal(wrong.audio.title,'Song');assert.equal(wrong.chart.title,'Chart');
+ fs.writeFileSync(file,'original');
+ const restored=(await storage.openSession(saved.id)).session.audio;
+ assert.equal(restored.exists,true);assert.equal(restored.url,'/api/media/'+media.id);
+});
+test('immediate imported session response also refuses mismatching registered audio',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const temp=path.join(root,'tmp','take.wav');fs.writeFileSync(temp,'wrong');
+ const media=await storage.commitMedia({tempPath:temp,originalName:'take.wav',kind:'source'});
+ const hash=require('node:crypto').createHash('sha256').update('expected').digest('hex');
+ const result=await storage.saveSession({app:'ChordPilot',version:1,audio:{...media,content_sha256:hash},chart:{title:'Original'}});
+ assert.equal(result.session.audio.exists,false);assert.equal(result.session.audio.url,undefined);
+ assert.equal(result.session.audio.sourceMismatch,true);assert.equal(result.session.chart.title,'Original');
+});
+test('cancelled import stops before committing a session and cleans its temporary input',async t=>{
+ const {storage,root}=await makeStorage(t);
+ const input=path.join(root,'tmp','cancelled.json');fs.writeFileSync(input,JSON.stringify({app:'ChordPilot',version:1,chart:{title:'Cancelled'}}));
+ await assert.rejects(storage.importSession(input,{shouldCommit:()=>false}),/cancelled/i);
+ assert.equal(fs.existsSync(input),false);assert.equal(storage.listSessions().length,0);
+});

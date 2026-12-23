@@ -3,8 +3,9 @@ const assert=require('node:assert/strict');
 const {loadScript,plain}=require('./helpers/load-script');
 const Vex=require('../../src/renderer/vendor/vexflow-bravura-4.2.5.js');
 const BassTuning=require('../../src/renderer/bass-tuning.js');
+const {repeatEndCount}=loadScript('src/renderer/bars.js',['repeatEndCount']);
 const bass=loadScript('src/renderer/bass-view.js',['bassRhythm','notationSpacing','notationMeasureWidths'],{BassTuning});
-function functions(){return loadScript('src/renderer/drum-view.js',['drumRhythm','drumBarEvents','layoutDrumSystem'],{Vex,...bass});}
+function functions(){return loadScript('src/renderer/drum-view.js',['drumRhythm','drumBarEvents','layoutDrumSystem'],{Vex,...bass,repeatEndCount});}
 
 test('shared spacing preserves subdivision clearance and balanced sparse-bar widths',()=>{
   const spacing=bass.notationSpacing([0,.25,.5,.75],1,[5,5,5,5],[5,5,5,5],0,40);

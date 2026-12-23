@@ -28,3 +28,8 @@ test('HTTP and HTTPS web builds still query version and active analysis',()=>{
     assert.deepEqual(callsOn(protocol),['/api/version','/api/health']);
   }
 });
+test('opening the packaged app never loads decorative help logos from third-party CDNs',()=>{
+ const html=fs.readFileSync(path.resolve(__dirname,'../../src/renderer/index.html'),'utf8');
+ assert.deepEqual([...html.matchAll(/<img\b[^>]*\bsrc=["'](https?:[^"']+)/ig)].map(m=>m[1]),[]);
+ assert.match(html,/href="https:\/\/www\.electronjs\.org\//);
+});

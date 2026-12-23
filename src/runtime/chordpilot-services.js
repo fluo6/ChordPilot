@@ -7,6 +7,8 @@ const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } =
 const { StringDecoder } = require("node:string_decoder");
 
 const { usableLeadFile, completePcmWav } = require("./vocal-source");
+const { savedSourceHash, audioContentHash } = require("./source-identity");
+const { sessionSchemaError } = require("./session-schema");
 
 function pathToFileUrl(filePath) {
   return pathToFileURL(path.resolve(String(filePath || ""))).href;
@@ -42,6 +44,20 @@ function sameFilePath(left, right) {
   return process.platform === "win32" || process.platform === "darwin"
     ? a.toLowerCase() === b.toLowerCase()
     : a === b;
+}
+
+function chartInputPaths(chart) {
+  const rows = [chart?.stems?.stems, chart?.stems?.extra_stems]
+    .flatMap(value => Array.isArray(value) ? value : []);
+  return [chart?.source_path, ...rows.map(row => row?.path)]
+    .filter(value => typeof value === "string" && value);
+}
+
+function assertExportDestination(destination, protectedPaths = []) {
+  if (!Array.isArray(protectedPaths)) return;
+  if (protectedPaths.some(value => typeof value === "string" && value && sameFilePath(value, destination))) {
+    throw new Error("Choose a different destination instead of overwriting a project source or saved session.");
+  }
 }
 
 const downloadPercentRegex = /\[download\]\s+([0-9]+(?:\.[0-9]+)?)%/;
@@ -411,6 +427,7 @@ function createChordPilotServices({
     const tags = await readAudioTags(filePath);
     const coverPath = await extractAudioCover(filePath);
     if (!readableAudioFile(filePath)) throw new Error("Selected audio is unavailable. Choose a non-empty audio file.");
+    const content_sha256 = await audioContentHash(filePath);
     const stat = fs.statSync(filePath);
     const title = tags.title || path.basename(filePath, path.extname(filePath));
     return {
@@ -418,6 +435,7 @@ function createChordPilotServices({
       name: path.basename(filePath),
       extension: path.extname(filePath).slice(1).toUpperCase(),
       size: stat.size,
+      content_sha256,
       title,
       artist: tags.artist || tags.album_artist || tags.albumartist || "",
       album: tags.album || "",
@@ -653,7 +671,7 @@ function createChordPilotServices({
     }
   }
 
-  async function exportAudioTrack({ sourcePath, outputPath, format } = {}) {
+  async function exportAudioTrack({ sourcePath, outputPath, format, protectedPaths } = {}) {
     const inputPath = String(sourcePath || "");
     const destinationPath = String(outputPath || "");
     if (!readableAudioFile(inputPath)) {
@@ -669,6 +687,7 @@ function createChordPilotServices({
         new Error("Choose a different destination file instead of overwriting the source audio."),
       );
     }
+    assertExportDestination(destinationPath, protectedPaths);
     if (!ffmpegPath) {
       return Promise.reject(
         new Error("ffmpeg is unavailable, so audio cannot be exported."),
@@ -707,6 +726,7 @@ function createChordPilotServices({
       if (sameFilePath(inputPath, destinationPath)) {
         throw new Error("Choose a different destination file instead of overwriting the source audio.");
       }
+      assertExportDestination(destinationPath, protectedPaths);
       fs.renameSync(stagedPath, destinationPath);
       return { path: destinationPath, format: extension };
     } finally {
@@ -726,10 +746,10 @@ function createChordPilotServices({
         const combined = combinedVocalLane(payload.stems)?.path;
         payload.stems.extra_stems = await Promise.all(payload.stems.extra_stems.map(async (stem) => {
           const isVoicePart = stem.name === "vocals_lead" || stem.name === "vocals_backing";
-          const exists = stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : readableAudioFile(stem.path));
+          const exists = Boolean(stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : readableAudioFile(stem.path)));
           return {
             ...stem,
-            ...(stem.path ? { exists } : {}),
+            exists,
             url: exists ? makeUrl(stem.path) : "",
           };
         }));
@@ -988,16 +1008,26 @@ function createChordPilotServices({
     return requestLead?{...result,source,...(!lead?{source_fallback:'vocals_lead'}:{})}:result;
   }
 
-  async function exportChart({ chart, format, outputPath } = {}) {
+  async function exportChart({ chart, format, outputPath, protectedPaths } = {}) {
+    const inputs = [...chartInputPaths(chart), ...(Array.isArray(protectedPaths) ? protectedPaths : [])];
+    assertExportDestination(outputPath, inputs);
     const inputPath = path.join(
       tempDir,
       `chordpilot-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
     );
     fs.writeFileSync(inputPath, JSON.stringify(chart, null, 2), "utf8");
+    let staging;
     try {
-      return await runBackend(["export", inputPath, format, outputPath]);
+      if (!inputs.length) return await runBackend(["export", inputPath, format, outputPath]);
+      staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(outputPath)), ".chordpilot-export-"));
+      const stagedPath = path.join(staging, path.basename(outputPath));
+      const result = await runBackend(["export", inputPath, format, stagedPath]);
+      assertExportDestination(outputPath, inputs);
+      fs.renameSync(stagedPath, outputPath);
+      return { ...result, path: outputPath };
     } finally {
       fs.rmSync(inputPath, { force: true });
+      if (staging) fs.rmSync(staging, { recursive: true, force: true });
     }
   }
 
@@ -1053,6 +1083,7 @@ function createChordPilotServices({
   }
 
   async function writeSessionFile(sessionPath, session) {
+    assertExportDestination(sessionPath, [session?.audio?.path, session?.audio?.coverPath, ...chartInputPaths(session?.chart)]);
     const payload = session?.chart?.stems ? {
       ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
     } : session;
@@ -1062,8 +1093,16 @@ function createChordPilotServices({
 
   async function readSessionFile(sessionPath) {
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+    const validationError = sessionSchemaError(session, {legacy:true});
+    if (validationError) throw new Error(validationError);
     if (session?.audio?.path) {
-      const exists = readableAudioFile(session.audio.path);
+      let exists = readableAudioFile(session.audio.path), sourceMismatch = false;
+      const expected = savedSourceHash(session);
+      if (exists && expected) {
+        try { sourceMismatch = await audioContentHash(session.audio.path) !== expected; }
+        catch (_) { exists = false; }
+      }
+      exists = exists && !sourceMismatch;
       session.audio = {
         ...session.audio,
         name: session.audio.name || path.basename(session.audio.path),
@@ -1072,8 +1111,12 @@ function createChordPilotServices({
           readableAudioFile(session.audio.coverPath)
             ? makeUrl(session.audio.coverPath)
             : session.audio.coverUrl || "",
-        exists,
+        exists, sourceMismatch,
       };
+    } else if (session?.audio) {
+      // Portable web sessions may carry opaque media IDs/URLs, but native
+      // playback requires a verified local path. Retain metadata for relink.
+      session.audio = {...session.audio, url: "", exists: false, sourceMismatch: false};
     }
     if (session?.chart) {
       session.chart = await enrichChartPayload(session.chart);
@@ -1116,6 +1159,8 @@ function createChordPilotServices({
 
 module.exports = {
   writeFileAtomicallySync,
+  chartInputPaths,
+  assertExportDestination,
   validateStudyInputs,
   createChordPilotServices,
   buildAudioPreviewFilter,

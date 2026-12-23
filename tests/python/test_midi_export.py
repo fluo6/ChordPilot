@@ -104,6 +104,13 @@ class MidiExportTests(unittest.TestCase):
         self.assertIn((2304,255,88,bytes([3,2,24,8])),clock)
         self.assertEqual([(t,status) for t,status,*_ in bass if status in (128,144)],[(1344,144),(2784,128)])
 
+    def test_bar_local_meter_returns_to_chart_default_when_override_ends(self):
+        _, (clock, bass) = self.export({"tempo":120,"time_signature":"4/4","midi_track":"bass","bars":[
+            {"start":0,"bass_events":[{"start":0,"end":1,"midi":40}]},
+            {"start":2,"time_signature":"3/4"},{"start":3.5}]})
+        self.assertEqual([(t,x[:2]) for t,_,kind,x in clock if kind==88],
+                         [(0,bytes([4,2])),(3840,bytes([3,2])),(6720,bytes([4,2]))])
+
     def test_meter_with_ambiguous_detected_pulse_uses_constant_clock_without_moving_notes(self):
         _, (clock, drums) = self.export({
             "tempo": 100, "time_signature": "6/8", "midi_track":"drums",

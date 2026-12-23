@@ -684,3 +684,43 @@ test("saved-stem relink bridge sends only opaque session and chosen media IDs",a
  assert.equal(runtime.calls[0][0],"/api/sessions/session-id/relink-stems");
  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"new-recording-id"});
 });
+
+test('cancelling a running session import aborts its upload and disables duplicate imports',async()=>{
+ const elements={};
+ for(const id of ["webSessionDialog","webSessionList","webSessionEmpty","webSessionImportButton","webSessionImport","webSessionCancel"])elements[id]=makeElement(id==="webSessionDialog"?"dialog":"button");
+ elements.webSessionDialog.showModal=function(){this.open=true;};elements.webSessionDialog.close=function(){this.open=false;this.dispatch("close");};
+ const document={activeElement:makeElement("button"),getElementById:id=>elements[id],createElement:makeElement};
+ const window={document};loadScript("src/renderer/web-session-dialog.js",[],{window,document,AbortController});
+ let calls=0,signal,finish;
+ const run=window.chordPilotSessionDialog.choose({onImport:(_,opts)=>{calls++;signal=opts?.signal;return new Promise(resolve=>finish=resolve);}});
+ elements.webSessionImport.files=[{name:'original.json'}];elements.webSessionImport.dispatch("change");
+ assert.equal(calls,1);assert.equal(elements.webSessionImportButton.disabled,true);
+ elements.webSessionImport.dispatch("change");assert.equal(calls,1);
+ elements.webSessionCancel.click();assert.equal(await run,null);assert.equal(signal.aborted,true);
+ finish({id:'late'});await Promise.resolve();
+ assert.equal(elements.webSessionDialog.open,false);
+});
+test('superseding an open session dialog resolves the old chooser instead of sharing its listeners',async()=>{
+ const elements={};
+ for(const id of ["webSessionDialog","webSessionList","webSessionEmpty","webSessionImportButton","webSessionImport","webSessionCancel"])elements[id]=makeElement(id==="webSessionDialog"?"dialog":"button");
+ elements.webSessionDialog.showModal=function(){this.open=true;};elements.webSessionDialog.close=function(){this.open=false;this.dispatch("close");};
+ const document={activeElement:makeElement("button"),getElementById:id=>elements[id],createElement:makeElement};
+ const window={document};loadScript("src/renderer/web-session-dialog.js",[],{window,document,AbortController});
+ let old=0,latest=0;
+ const first=window.chordPilotSessionDialog.choose({onImport:async()=>{old++;return {id:'old'};}});
+ const second=window.chordPilotSessionDialog.choose({onImport:async()=>{latest++;return {id:'new'};}});
+ elements.webSessionImport.files=[{name:'new.json'}];elements.webSessionImport.dispatch("change");
+ assert.equal(await first,null);assert.equal((await second).id,'new');assert.equal(old,0);assert.equal(latest,1);
+});
+test('queued close from a superseded HTML dialog cannot settle the replacement chooser',async()=>{
+ const elements={};
+ for(const id of ["webSessionDialog","webSessionList","webSessionEmpty","webSessionImportButton","webSessionImport","webSessionCancel"])elements[id]=makeElement(id==="webSessionDialog"?"dialog":"button");
+ elements.webSessionDialog.showModal=function(){this.open=true;};elements.webSessionDialog.close=function(){this.open=false;};
+ const document={activeElement:makeElement("button"),getElementById:id=>elements[id],createElement:makeElement};
+ const window={document};loadScript("src/renderer/web-session-dialog.js",[],{window,document,AbortController});
+ const first=window.chordPilotSessionDialog.choose({});
+ const second=window.chordPilotSessionDialog.choose({sessions:[{id:'valid',title:'Valid'}]});
+ elements.webSessionDialog.dispatch("close"); // queued event from previous dialog; current dialog is open
+ elements.webSessionList.children[0].children[0].click();elements.webSessionDialog.dispatch("close");
+ assert.equal(await first,null);assert.equal(await second,'valid');
+});

@@ -500,3 +500,21 @@ test("same-song refresh without a stem bundle preserves explicit solo silence", 
   assert.equal(restored.elements.audioPlayer.muted,true);
   restored.api.clearStems();api.clearStems();
 });
+for(const [label,muted,volume] of [['mute',true,.8],['custom gain',false,.3]]){
+ test('omitted bundle preserves active '+label+' through reload without master leakage',async()=>{
+  const f=renderer();f.api.createStemPlayers(fixture());
+  const player=get(f.state,'bass');player.muted=muted;player.volume=volume;f.state.useStemMixPlayback=true;
+  f.elements.audioPlayer.paused=false;await f.api.applyStemMix();
+  f.api.renderStems(undefined);
+  assert.equal(f.elements.audioPlayer.muted,true);
+  assert.equal(f.state.stemPlayers.length,0);
+  const saved=plain(f.api.stemMixerSettings(undefined));
+  assert.equal(saved.active,true);assert.equal(saved.lanes.find(l=>l.id==='bass').mode,'base');
+  const restored=renderer();restored.api.restoreStemMixer(saved,undefined);restored.api.renderStems(undefined);
+  assert.equal(restored.elements.audioPlayer.muted,true);
+  restored.elements.audioPlayer.paused=false;await restored.api.applyStemMix();
+  assert.equal(restored.elements.audioPlayer.muted,true);
+  restored.api.context.clearMissingMixRestriction('bass');await restored.api.applyStemMix();
+  assert.equal(restored.elements.audioPlayer.muted,false);
+ });
+}

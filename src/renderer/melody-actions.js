@@ -4,7 +4,11 @@ function hasVocalStem(chart=state.chart) {
 
 async function runMelodyJob(prepare=false,force=false,source='vocals') {
   if(state.melodyBusy||state.drumBusy||state.isAnalyzing||state.study?.busy||!state.audio?.path||state.audio.exists===false||!hasChart())return;
-  const chart=state.chart,audioPath=state.audio.path,current=()=>state.chart===chart&&state.audio?.path===audioPath;
+  const chart=state.chart,audio=state.audio,audioPath=audio.path,bundle=chart.stems;
+  const takes=value=>[StemManifest.takeIdentity(StemManifest.combinedVocalLane(value)),
+    ...(source==='vocals_lead'?[StemManifest.takeIdentity(StemManifest.isolatedLeadLane(value))]:[])];
+  const identity=JSON.stringify(takes(bundle));
+  const current=()=>state.chart===chart&&state.audio===audio&&(prepare?chart.stems===bundle:JSON.stringify(takes(chart.stems))===identity);
   const label=prepare?'Preparing vocal stem':'Analysing vocal melody';
   state.melodyBusy=true;state.melodyError=null;setAnalysisActive(true,`${label}…`);updateButtons();renderBars();const job=addJob(label,'running');
   try {
@@ -42,16 +46,7 @@ function preserveMelodyAnalysis(chart,previousChart) {
   const isolated=previousChart.melody.source==='vocals_lead';
   const vocal = value => isolated ? StemManifest.isolatedLeadLane(value?.stems) : StemManifest.combinedVocalLane(value?.stems);
   const before=vocal(previousChart),after=vocal(chart);
-  const same=before&&after&&(before.id||before.path)===(after.id||after.path);
+  const same=before&&after&&StemManifest.takeIdentity(before)===StemManifest.takeIdentity(after);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};
-  const archived=[...(previousChart.melody.previous_reviews||[])];
-  (previousChart.bars||[]).forEach((bar,index)=>{
-    const entry=bar.transcription_review?.melody;if(!entry)return;
-    const end=previousChart.bars[index+1]?.start ?? previousChart.duration;
-    const target=(chart.bars||[]).find((next,i)=>next.start===bar.start&&(chart.bars[i+1]?.start ?? chart.duration)===end);
-    const copy=JSON.parse(JSON.stringify(entry));
-    if(target)(target.transcription_review ||= {}).melody=copy;
-    else archived.push({start:bar.start,end,review:copy});
-  });
-  if(archived.length)chart.melody.previous_reviews=archived;
+  preserveTrackReviews(chart, previousChart, "melody");
 }

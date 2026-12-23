@@ -1,6 +1,8 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { savedSourceHash, audioContentHash } = require("../runtime/source-identity");
+const { sessionSchemaError } = require("../runtime/session-schema");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
@@ -131,22 +133,24 @@ function referenceFrom(value) {
     .map((field) => [field, value[field]]));
 }
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+function audioSessionMetadata(value) {
+  const result = {};
+  for (const field of ["name","title","artist","album","genre","date","track","extension","metadataSource"]) {
+    const text = value?.[field];
+    if (typeof text === "string" && text.trim()) result[field] = field === "name"
+      ? sanitizeName(text.split(/[\\/]/).pop(), "audio") : text;
+  }
+  if (typeof value?.comment === "string") result.comment = value.comment;
+  if (Number.isFinite(value?.size) && value.size >= 0) result.size = value.size;
+  if (typeof value?.content_sha256 === "string" && /^[a-f0-9]{64}$/i.test(value.content_sha256)) {
+    result.content_sha256 = value.content_sha256.toLowerCase();
+  }
+  return result;
 }
 
 function assertSessionSchema(session) {
-  if (!isPlainObject(session) || session.app !== "ChordPilot" || session.version !== 1) {
-    throw new StorageError("INVALID_SESSION", "Session data is invalid.");
-  }
-  for (const field of ["chart", "audio", "analysis", "ui"]) {
-    if (session[field] !== undefined && session[field] !== null && !isPlainObject(session[field])) {
-      throw new StorageError("INVALID_SESSION", "Session data is invalid.");
-    }
-  }
-  if (session.studies !== undefined && !Array.isArray(session.studies)) {
-    throw new StorageError("INVALID_SESSION", "Session study data is invalid.");
-  }
+  const error = sessionSchemaError(session);
+  if (error) throw new StorageError("INVALID_SESSION", error);
   return session;
 }
 
@@ -668,9 +672,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const normalized = redactPaths(session || {});
     if (session?.audio) {
       const audio = await normalizeSessionMedia(session.audio, "source");
-      normalized.audio = audio ? referenceFrom(audio) : referenceFrom(session.audio);
+      const ref = audio ? referenceFrom(audio) : referenceFrom(session.audio);
+      const metadata = audioSessionMetadata(session.audio);
+      normalized.audio = ref || Object.keys(metadata).length ? { ...metadata, ...ref, ...(!ref ? {exists:false} : {}) } : null;
       const cover = await normalizeSessionMedia(session.audio.cover, "cover");
-      if (cover) normalized.audio.cover = referenceFrom(cover);
+      if (normalized.audio && cover) normalized.audio.cover = referenceFrom(cover);
     }
     if (session?.audioPreview) {
       const preview = await normalizeSessionMedia(session.audioPreview, "preview");
@@ -719,7 +725,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
   function hydrateSession(session) {
     const hydrated = redactPaths(session || {});
     if (session?.audio) {
-      hydrated.audio = hydrateMedia(session.audio);
+      const media = hydrateMedia(session.audio);
+      hydrated.audio = { ...audioSessionMetadata(session.audio), ...media };
+      if (media && Object.hasOwn(media, "path")) privatePath(hydrated.audio, media.path);
       if (session.audio.cover) {
         const cover = hydrateMedia(session.audio.cover);
         hydrated.audio.cover = cover;
@@ -771,7 +779,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
     try {
       const record = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
-      if (record.id !== sessionId || !record.session || typeof record.session !== "object") {
+      if (record.id !== sessionId || sessionSchemaError(record.session)) {
         throw new Error("invalid session");
       }
       return record;
@@ -780,24 +788,31 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
   }
 
-  async function saveSession(session) {
+  async function saveSession(session, {shouldCommit = () => true} = {}) {
     assertSessionSchema(session);
     const id = newId("session");
     const record = { id, createdAt: String(now()), session: await normalizeSessionForStorage(session) };
+    const publicValue = await verifiedPublicSession(record.session);
+    if (!shouldCommit()) throw new StorageError("SESSION_IMPORT_CANCELLED", "Session import cancelled.");
     const sessionsDirectory = ensureDirectory("sessions");
     writeAtomicFile("sessions", path.join(sessionsDirectory, `${id}.json`), `${JSON.stringify(record)}\n`);
-    return { id, createdAt: record.createdAt, session: publicSession(record.session) };
+    return { id, createdAt: record.createdAt, session: publicValue };
   }
 
-  function relinkSavedStems(sessionId, mediaId) {
+  async function relinkSavedStems(sessionId, mediaId) {
     const saved = readStoredSession(sessionId);
     if (!saved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
-    if (saved.session.audio?.id && readMedia(saved.session.audio.id)) {
-      throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
-    }
+    const expected = savedSourceHash(saved.session);
     const target = readMedia(mediaId);
     if (!target || target.kind !== "source") {
       throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
+    }
+    if (expected && await audioContentHash(target.path) !== expected) {
+      throw new StorageError("INVALID_STUDY", "The chosen audio does not match the saved recording fingerprint.");
+    }
+    const original = saved.session.audio?.id && readMedia(saved.session.audio.id);
+    if (original && (!expected || await audioContentHash(original.path) === expected)) {
+      throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
     }
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
@@ -817,15 +832,42 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const sessionsDirectory = ensureDirectory("sessions");
     return fs.readdirSync(sessionsDirectory, { withFileTypes: true })
       .filter((entry) => entry.isFile() && UUID_PATTERN.test(path.basename(entry.name, ".json")) && entry.name.endsWith(".json"))
-      .map((entry) => readStoredSession(path.basename(entry.name, ".json")))
+      .map((entry) => {
+        const id = path.basename(entry.name, ".json");
+        try {
+          const record = readStoredSession(id);
+          return record && {id, createdAt: record.createdAt, session: publicSession(record.session)};
+        } catch (error) {
+          // Keep the damaged file for recovery, and show the other sessions.
+          if (!(error instanceof StorageError)) throw error;
+          return {id, createdAt: null, session: null, unavailable: true};
+        }
+      })
       .filter(Boolean)
-      .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
-      .map((record) => ({ id: record.id, createdAt: record.createdAt, session: publicSession(record.session) }));
+      .sort((left, right) => String(right.createdAt || "").localeCompare(String(left.createdAt || "")));
+  }
+
+  async function verifiedPublicSession(saved) {
+    const session = publicSession(saved);
+    const expected = savedSourceHash(saved);
+    if (expected && session.audio?.id && session.audio.exists) {
+      const media = readMedia(session.audio.id);
+      let matches = false, sourceMismatch = false;
+      try {
+        if (media) { matches = await audioContentHash(media.path) === expected; sourceMismatch = !matches; }
+      } catch (_) { /* Moved or locked while opening. Retain the chart. */ }
+      if (!matches) {
+        session.audio.exists = false;
+        session.audio.sourceMismatch = sourceMismatch;
+        delete session.audio.url;
+      }
+    }
+    return session;
   }
 
   async function openSession(id) {
     const record = readStoredSession(id);
-    return record && { id: record.id, createdAt: record.createdAt, session: publicSession(record.session) };
+    return record && {id:record.id,createdAt:record.createdAt,session:await verifiedPublicSession(record.session)};
   }
 
   function portableSession(id) {
@@ -847,7 +889,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return true;
   }
 
-  async function importSession(tempPath, { sanitize = (session) => session } = {}) {
+  async function importSession(tempPath, { sanitize = (session) => session, shouldCommit = () => true } = {}) {
     const tmpDirectory = ensureDirectory("tmp");
     assertContained(tmpDirectory, tempPath);
     try {
@@ -859,7 +901,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       const imported = JSON.parse(fs.readFileSync(tempPath, "utf8"));
       const session = sanitize(imported?.session && typeof imported.session === "object" ? imported.session : imported);
       assertSessionSchema(session);
-      return saveSession(session);
+      return await saveSession(session,{shouldCommit});
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageError("INVALID_SESSION", "Imported session data is invalid.");

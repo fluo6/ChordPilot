@@ -298,7 +298,9 @@ function renderBars() {
       updateDetailPane();
     }));
     repeatCell.appendChild(createInput(bar.repeat_end ? String(bar.repeat_end) : "", (value) => {
-      bar.repeat_end = Number(value) || 0;
+      const count = repeatEndCount(value);
+      if (count === null) return;
+      bar.repeat_end = count;
       updateDetailPane();
     }));
 
@@ -572,13 +574,22 @@ function lyricReferenceLinesForBar(index) {
   });
 }
 
+// Repeat counts are whole, nonnegative integers. Empty input clears a repeat;
+// invalid edits retain the saved count instead of inventing playback marks.
+function repeatEndCount(value) {
+  if (value == null || (typeof value === "string" && !value.trim())) return 0;
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/.test(value.trim()))) return null;
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
 function barRepeatText(bar) {
   const parts = [];
   if (bar?.repeat_start) {
     parts.push("repeat start");
   }
-  if (Number(bar?.repeat_end) > 0) {
-    parts.push(`${bar.repeat_end}x`);
+  if (repeatEndCount(bar?.repeat_end) > 0) {
+    parts.push(`${repeatEndCount(bar.repeat_end)}x`);
   }
   return parts.join(" / ");
 }
@@ -837,12 +848,12 @@ function renderIrealPreview(container) {
       appendChordBeatTrack(chord, index, true);
       const rightBar = document.createElement("span");
       rightBar.className = "ireal-barline right";
-      rightBar.classList.toggle("repeat", Number(bar.repeat_end) > 0);
-      rightBar.textContent = Number(bar.repeat_end) > 0 ? ":|" : "|";
+      rightBar.classList.toggle("repeat", repeatEndCount(bar.repeat_end) > 0);
+      rightBar.textContent = repeatEndCount(bar.repeat_end) > 0 ? ":|" : "|";
       const number = document.createElement("em");
       number.textContent = bar.number || index + 1;
       const repeat = document.createElement("small");
-      repeat.textContent = Number(bar.repeat_end) > 1 ? `${bar.repeat_end}x` : "";
+      repeat.textContent = repeatEndCount(bar.repeat_end) > 1 ? `${repeatEndCount(bar.repeat_end)}x` : "";
       measure.append(leftBar, chord, repeat, rightBar, number);
       rowEl.appendChild(measure);
     });
@@ -870,7 +881,7 @@ function renderChordProPreview(container) {
     row.forEach(({bar,index})=>{
       const timing=chordBeatLayout(bar,barEndTime(index),state.chart,chordEventsForBar(index));
       const measure=document.createElement('span');measure.className='chordpro-measure';measure.dataset.index=String(index);
-      measure.append(document.createTextNode('| ['));
+      measure.append(document.createTextNode(bar.repeat_start?'|: [':'| ['));
       timing.events.forEach(({event,eventIndex,offset,duration},i)=>{
         if(i) measure.append(document.createTextNode(' ; '));
         const symbol=document.createElement('span');symbol.className='chordpro-event';symbol.tabIndex=0;symbol.setAttribute('role','button');
@@ -881,7 +892,7 @@ function renderChordProPreview(container) {
         symbol.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(ev)}});
         measure.append(symbol);
       });
-      measure.append(document.createTextNode('] '));
+      measure.append(document.createTextNode(repeatEndCount(bar.repeat_end)>0 ? '] :|' + (repeatEndCount(bar.repeat_end)>1 ? ' '+repeatEndCount(bar.repeat_end)+'x' : '') + ' ' : '] '));
       measure.addEventListener('click',()=>selectBar(index,true));
       system.append(measure);
     });
@@ -1622,7 +1633,9 @@ function updateSelectedBarFromDetail(field, value) {
   } else if (field === "repeat_start") {
     bar.repeat_start = Boolean(value);
   } else if (field === "repeat_end") {
-    bar.repeat_end = Number(value) || 0;
+    const count = repeatEndCount(value);
+    if (count === null) return;
+    bar.repeat_end = count;
   } else if (field === "lyrics") {
     bar.lyrics = value;
     bar.lyrics_source = "manual";

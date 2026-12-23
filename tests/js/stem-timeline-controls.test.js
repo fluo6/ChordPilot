@@ -90,3 +90,17 @@ test("a solo retained only in the manifest still gets a timeline row for Clear s
     "a removed lane still exposes Clear solo in the refreshed song");
   assert.deepEqual(stems.stems, []);
 });
+test("unavailable restricted lane exposes a keyboard-accessible Reset mix control",()=>{
+ const element=tag=>({tag,children:[],handlers:{},style:{setProperty(){}},classList:{toggle(){}},
+  setAttribute(k,v){this[k]=v;},append(...items){this.children.push(...items);},appendChild(n){this.append(n);},
+  addEventListener(k,v){this.handlers[k]=v;}});
+ const state={stemPlayers:[],chart:{bars:[]},soloStem:null};
+ let cleared;
+ const {buildLane}=loadScript("src/renderer/timeline.js",["buildLane"],{state,document:{createElement:element},
+  timelineBodyWidth:()=>500,drawWaveform(){},audioExportSourceForLane:()=>null,
+  missingRestrictedMixLanes:()=>["bass"],clearMissingMixRestriction:name=>{cleared=name;return true;}});
+ const lane=element("div");buildLane(lane,{name:"bass",displayName:"bass (unavailable)",type:"waveform"});
+ const button=lane.children[0].children.flatMap(c=>c.children).find(c=>c.textContent==="Reset mix");
+ assert.ok(button);assert.equal(button.type,"button");
+ button.handlers.click();assert.equal(cleared,"bass");assert.equal(button.hidden,true);
+});

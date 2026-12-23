@@ -117,6 +117,15 @@
       sheet.append(text('p','Select Analyse Drums to create the drum sheet.','alpha-chart-empty'));
       container.replaceChildren(sheet);return {sheet,engine:null,overlay:null};
     }
+    if(fixture.kind==='drums' && fixture.chart.drums.previous_reviews?.length){
+      const archive=text('details','','alpha-chart-diagnostic');
+      archive.append(text('summary',`${fixture.chart.drums.previous_reviews.length} previous drum reviews have different bar timings — inspect before reapplying`));
+      fixture.chart.drums.previous_reviews.forEach(item=>{
+        archive.append(text('p',`Previous interval ${item.start.toFixed(3)}–${item.end.toFixed(3)}s${item.review.reference?` · ${item.review.reference}`:''}`));
+        const list=text('ul','');(item.review.events||[]).forEach(hit=>list.append(text('li',`${hit.time.toFixed(3)}s · ${hit.instrument}`)));archive.append(list);
+      });
+      sheet.append(archive);
+    }
     if(fixture.kind==='melody'){
       if(!fixture.chart.melody?.ok){sheet.append(text('p','Select Analyse Melody to estimate the lead vocal from the vocals stem.','alpha-chart-empty'));
         container.replaceChildren(sheet);return {sheet,engine:null,overlay:null};}
@@ -363,7 +372,7 @@
     ]);
     const title=typeof chartDisplayTitle==='function'?chartDisplayTitle(fixture.chart,state.audio||{}):fixture.title||'Untitled';
     const status=typeof transcriptionSheetStatus==='function'?transcriptionSheetStatus(fixture.chart,fixture.kind):'Unverified estimate';
-    const key=JSON.stringify([kind,title,fixture.keyLabel,fixture.key,fixture.tempo,fixture.strings,fixture.mode,fixture.melodySettings,fixture.chart.drums?.ok,status,
+    const key=JSON.stringify([kind,title,fixture.keyLabel,fixture.key,fixture.tempo,fixture.strings,fixture.mode,fixture.melodySettings,fixture.chart.drums?.ok,fixture.chart.drums?.previous_reviews,status,
       fixture.chart.melody?.ok,fixture.chart.melody?.stale,fixture.chart.melody?.diagnostics,fixture.chart.melody?.voice_review,fixture.chart.melody?.previous_reviews,state.melodyBusy,state.melodyError?.chart===fixture.chart?state.melodyError.message:'',
       state.chordDisplayPreferences,chartBarsPerLine(),Math.round(container.clientWidth),measures]);
     if(runtime?.key===key&&runtime.sheet.parentNode===container){
@@ -420,9 +429,10 @@
     catch(error){return showAlphaTabError(container,error);}
     return current.promise;
   }
-  async function prepareAlphaTabPrint(){
-    if(!['bass','drums','melody'].includes(state.chartRenderer))return null;
+  async function prepareAlphaTabPrint(stillCurrent = () => true){
+    if(!stillCurrent()||!['bass','drums','melody'].includes(state.chartRenderer))return null;
     await renderAlphaTabChartPreview();
+    if(!stillCurrent())return null;
     if(runtime?.ready)return printParts();
     throw Error('The score could not be rendered for PDF export. Retry rendering before exporting.');
   }

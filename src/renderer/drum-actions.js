@@ -4,8 +4,10 @@ function hasDrumStem(chart = state.chart) {
 
 async function runDrumJob(prepare = false, force = false) {
   if (state.drumBusy || state.melodyBusy || state.isAnalyzing || state.study?.busy || !state.audio?.path || state.audio.exists===false || !hasChart()) return;
-  const chart = state.chart, audioPath = state.audio.path;
-  const current = () => state.chart === chart && state.audio?.path === audioPath;
+  const chart = state.chart, audio = state.audio, audioPath = audio.path, bundle = chart.stems;
+  const take = StemManifest.drumLane(bundle), identity = StemManifest.takeIdentity(take);
+  const current = () => state.chart === chart && state.audio === audio && (prepare ? chart.stems === bundle
+    : StemManifest.takeIdentity(StemManifest.drumLane(chart.stems)) === identity);
   const label = prepare ? 'Preparing stems' : 'Analysing drums';
   state.drumBusy = true; state.drumError = null;
   setAnalysisActive(true, `${label}…`);updateButtons();
@@ -26,11 +28,11 @@ async function runDrumJob(prepare = false, force = false) {
     } else {
       const request = {audioPath,force};
       const key = window.chordPilot.isWebRuntime ? "id" : "path";
-      const take = StemManifest.preferredRows(chart.stems?.stems).find(stem => stem.name === 'drums' && StemManifest.usable(stem));
       request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = {drums:take?.[key] ?? null};
       const result = await window.chordPilot.analyzeDrums(request);
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
       if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
+      if (chart.drums?.previous_reviews) result.previous_reviews = chart.drums.previous_reviews;
       chart.drums = result;
       setStatus(`Drum sheet ready: ${result.events.length} estimated hits${result.cached ? ' · cached' : ''}`);
     }

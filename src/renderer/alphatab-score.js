@@ -73,7 +73,9 @@
         }
       }
       master.isRepeatStart=Boolean(source.bar?.repeat_start);
-      master.repeatCount=Math.max(0,Number(source.bar?.repeat_end)||0);
+      const rawRepeat=source.bar?.repeat_end;
+      const repeat=typeof rawRepeat==="number" || (typeof rawRepeat==="string" && /^\d+$/.test(rawRepeat.trim())) ? Number(rawRepeat) : 0;
+      master.repeatCount=Number.isSafeInteger(repeat)&&repeat>0?repeat:0;
       const sectionKey=source.sectionId || source.bar?.section_id || source.section;
       if(source.section && sectionKey!==previousSection){
         // Section names are drawn in ChordPilot's overlay above each system so
@@ -110,7 +112,7 @@
               start:transcription?.start,end:transcription?.end,frequencyHz:transcription?.frequency_hz,
               attackStart:transcription?.attack_start,confidence:transcription?.confidence,
               strings:fixture.strings,tuning:bassTuning.configFor(fixture.strings).label,
-              reason:bassTuning.unavailableReason(event.midi,fixture.strings)});
+              reason:bassTuning.positions(event.midi,fixture.strings).length ? "Overlapping pitches cannot all be assigned to distinct strings." : bassTuning.unavailableReason(event.midi,fixture.strings)});
           }
           beat.addNote(note);
           const connect=previousNote && previousEvent?.midi===event.midi &&
@@ -157,11 +159,12 @@
     // The full score uses inferred tuning; keep the manual detail-inspector preference.
     const bass=kind==='bass'?(strings===4?detectedNotesByBar:bassChartNotes(bassChart,strings)):null;
     const melodySettings=kind==='melody'?melodyNotationSettings(state.melodyNotation):null;
+    const melodyTrack=kind==='melody'&&typeof reviewedMelodyTrack==='function'?reviewedMelodyTrack(chart):undefined;
     const voiceReview=chart.melody?.voice_review?.melody_fingerprint===chart.melody?.fingerprint?chart.melody?.voice_review:null;
     const measures=bars.map((bar,index)=>{
       const end=ends[index];
-      const notes=kind==='melody'?melodyBarNotes(chart,bar,end):kind==='bass'?bass[index]:undefined;
-      const model=kind==='melody'?melodyRhythm(notes,bar,end,chart,melodySettings):kind==='bass'?bassRhythm(notes,bar,end,chart):drumRhythm(drumBarEvents(chart,bar,end),bar,end,chart);
+      const notes=kind==='melody'?melodyBarNotes(chart,bar,end,melodyTrack):kind==='bass'?bass[index]:undefined;
+      const model=kind==='melody'?melodyRhythm(notes,bar,end,chart,melodySettings,melodyTrack):kind==='bass'?bassRhythm(notes,bar,end,chart):drumRhythm(drumBarEvents(chart,bar,end),bar,end,chart);
       if(!model)throw Error(`Could not prepare bar ${bar.number || index+1} for notation.`);
       return {number:bar.number || index+1,start:Number(bar.start),end,section:String(bar.section || '').trim(),sectionId:bar.section_id || bar.section,bar,
         notes,model,reviewIssues:kind==='melody'?melodyQualityDiagnostics(model,notes,voiceReview):[],

@@ -85,3 +85,19 @@ test("a rejected saved-stem association does not prevent a valid original record
  assert.equal(state.chart,chart);
  assert.ok(logs.some(x=>/prepare stems again/i.test(x)));
 });
+
+test("relinking original audio preserves saved song metadata and musician notes",async()=>{
+ const saved={path:'old',exists:false,title:'Saved title',artist:'Saved artist',album:'Saved album',genre:'Jazz',comment:'Play bridge softly',metadataSource:'manual'};
+ const answer={path:'new',url:'new-url',name:'source.mp3',title:'Tag title',artist:'Tag artist',album:'Tag album',genre:'Pop',comment:'Tag comment',metadataSource:'id3'};
+ const {api,state}=fixture({audio:saved,answer});
+ await api.chooseAudio();
+ for(const key of ['title','artist','album','genre','comment','metadataSource'])assert.equal(state.audio[key],saved[key]);
+ assert.equal(state.audio.path,'new');assert.equal(state.audio.url,'new-url');
+});
+
+test("legacy relink without a saved fingerprint is not presented as a verified recording match",async()=>{
+ const {api,state}=fixture({audio:{path:'old',exists:false},answer:{path:'new',url:'new-url',content_sha256:'a'.repeat(64)}});
+ const notices=[];api.context.setStatus=s=>notices.push(s);
+ await api.chooseAudio();assert.equal(state.audio.path,'new');
+ assert.match(notices.at(-1),/verify.*timing/i);
+});

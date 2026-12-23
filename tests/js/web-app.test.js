@@ -1802,3 +1802,106 @@ test("explicit relink of a saved missing-source session authorizes only its regi
   const fresh=await uploadFixture(runtime,"fresh.wav",studyWav([440]));
   assert.notEqual((await postJson(runtime,`/api/sessions/${existing.id}/relink-stems`,{mediaId:fresh.id})).status,200,"only missing-source session may relink");
 });
+
+test('JSON chart export rejects malformed chart shapes before queueing a backend job',async t=>{
+ let calls=0;
+ const runtime=await startTestServer(t,{services:{async exportChart({outputPath}){calls++;fs.writeFileSync(outputPath,'bad chart');}}});
+ for(const chart of [null,[],false,123,'chart']){
+   const result=await postJson(runtime,'/api/exports/chart',{format:'txt',chart});
+   assert.equal(result.status,400,JSON.stringify(chart));
+ }
+ assert.equal((await postJson(runtime,'/api/exports/chart',{format:'txt'})).status,400);
+ assert.equal(calls,0);
+});
+
+test('audio upload accepts the exact configured byte limit but rejects one byte beyond it',async t=>{
+ const runtime=await startTestServer(t,{uploadLimitBytes:4});
+ for(const [size,status] of [[4,200],[5,413]]){
+  const form=new FormData();form.append('audio',new Blob(['x'.repeat(size)]),'audio.wav');
+  const result=await fetch(runtime.url+'/api/media/upload',{method:'POST',body:form});
+  assert.equal(result.status,status);await result.text();
+  assert.deepEqual(fs.readdirSync(path.join(runtime.root,'data','tmp')),[]);
+ }
+});
+test('media range beyond EOF returns 416 with actual content length, not an internal error',async t=>{
+ const runtime=await startTestServer(t);
+ const song=await uploadFixture(runtime,'qa.wav','RIFF');
+ const url=runtime.url+'/api/media/'+song.id;
+ const head=await fetch(url,{method:'HEAD'});assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),'4');assert.equal(await head.text(),'');
+ const suffix=await fetch(url,{headers:{Range:'bytes=-2'}});assert.equal(suffix.status,206);assert.equal(await suffix.text(),'FF');
+ const bad=await fetch(url,{headers:{Range:'bytes=4-9'}});
+ assert.equal(bad.status,416);assert.equal(bad.headers.get('content-range'),'bytes */4');
+ assert.equal((await bad.json()).error.code,'UNSATISFIABLE_MEDIA_RANGE');
+});
+test('audio upload rejects unexpected multipart fields without committing media',async t=>{
+ let metadata=0;const runtime=await startTestServer(t,{services:{async buildAudioPayload(){metadata++;return {};}}});
+ const form=new FormData();form.append('audio',new Blob(['RIFF']),'song.wav');form.append('extra','not an audio field');
+ const result=await fetch(runtime.url+'/api/media/upload',{method:'POST',body:form});
+ assert.equal(result.status,400);assert.equal(metadata,0);
+ assert.deepEqual(fs.readdirSync(path.join(runtime.root,'data','tmp')),[]);
+});
+test('server relink rejects a mismatched source fingerprint before associating saved stems',async t=>{
+ const runtime=await startTestServer(t);
+ const source=await uploadFixture(runtime,'source.wav','original');
+ const replacement=await uploadFixture(runtime,'replacement.wav','different');
+ const temp=runtime.storage.createTempPath('.wav.part');fs.writeFileSync(temp,'bass');
+ const bass=await runtime.storage.commitMedia({tempPath:temp,originalName:'bass.wav',kind:'stem'});
+ const hash=require('node:crypto').createHash('sha256').update('original').digest('hex');
+ const saved=await runtime.storage.saveSession({app:'ChordPilot',version:1,audio:source,
+   chart:{structure:{analysis:{source_hash:hash}},stems:{ok:true,stems:[{name:'bass',id:bass.id}]}}});
+ fs.unlinkSync(runtime.storage.resolveMedia(source.id).path);
+ const response=await postJson(runtime,'/api/sessions/'+saved.id+'/relink-stems',{mediaId:replacement.id});
+ assert.equal(response.status,400);assert.match(response.body.error.message,/does not match/i);
+ assert.throws(()=>runtime.storage.resolveStudySources(replacement.id,['bass']),/unavailable/i);
+});
+test('aborting a partial multipart upload leaves no temp files or server exports',async t=>{
+ let calls=0;const runtime=await startTestServer(t,{services:{async buildAudioPayload(){calls++;return{};},async exportChart(){calls++;}}});
+ const dir=path.join(runtime.root,'data','tmp');
+ for(const [route,field,name] of [['/api/media/upload','audio','audio.wav'],['/api/sessions/import','session','session.json'],['/api/exports/chart','chart','chart.json']]){
+  const boundary='cp76-cancel-boundary';
+  const prefix=Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+  const req=http.request(runtime.url+route,{method:'POST',headers:{'Content-Type':'multipart/form-data; boundary='+boundary,'Content-Length':prefix.length+512*1024}});
+  const ended=new Promise(resolve=>{req.on('error',resolve);req.on('close',resolve);});
+  req.write(prefix);req.write(Buffer.alloc(64*1024,65));
+  for(let tries=0;tries<40&&!fs.readdirSync(dir).length;tries++)await new Promise(r=>setTimeout(r,5));
+  req.destroy();await ended;
+  for(let tries=0;tries<60&&fs.readdirSync(dir).length;tries++)await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(fs.readdirSync(dir),[],route);
+ }
+ assert.equal(calls,0);assert.equal(runtime.storage.listSessions().length,0);
+});
+
+test("malformed chart bars are rejected rather than saved as an unreadable web session",async t=>{
+ const runtime=await startTestServer(t);
+ for(const bars of [[null],['bad'],{},42]){
+  const response=await postJson(runtime,'/api/sessions',{app:'ChordPilot',version:1,chart:{bars}});
+  assert.equal(response.status,400,JSON.stringify(response.body));
+  assert.equal(response.body.error.code,'INVALID_SESSION');
+ }
+ assert.equal(runtime.storage.listSessions().length,0);
+});
+
+test("one corrupt stored session does not hide healthy sessions and is still retained",async t=>{
+ const runtime=await startTestServer(t);
+ const good=await runtime.storage.saveSession({app:'ChordPilot',version:1,chart:{title:'Good',bars:[]}});
+ const bad=await runtime.storage.saveSession({app:'ChordPilot',version:1,chart:{title:'Bad',bars:[]}});
+ const badFile=path.join(runtime.root,'data','sessions',bad.id+'.json');
+ const corrupt=JSON.stringify({id:bad.id,createdAt:bad.createdAt,session:{app:'ChordPilot',version:1,chart:{bars:[null]}}});
+ fs.writeFileSync(badFile,corrupt);
+ const response=await fetch(runtime.url+'/api/sessions');
+ assert.equal(response.status,200);
+ const {sessions}=await response.json();
+ assert.equal(sessions.find(x=>x.id===good.id).title,'Good');
+ assert.equal(sessions.find(x=>x.id===bad.id).title,'Unreadable saved session');
+ assert.notEqual((await fetch(runtime.url+'/api/sessions/'+bad.id)).status,200);
+ assert.equal(fs.readFileSync(badFile,'utf8'),corrupt);
+});
+
+test("web save, cold reopen and portable download preserve musician song notes",async t=>{
+ const runtime=await startTestServer(t),audio=await uploadFixture(runtime,'track.wav',studyWav([220]));
+ const saved=await runtime.storage.saveSession({app:'ChordPilot',version:1,audio:{...audio,comment:'Play the bridge softly\nWatch the pickup.'},chart:{bars:[]}});
+ const reopened=await runtime.storage.openSession(saved.id);
+ assert.equal(reopened.session.audio.comment,'Play the bridge softly\nWatch the pickup.');
+ const portable=runtime.storage.portableSession(saved.id);
+ assert.equal(portable.audio.comment,'Play the bridge softly\nWatch the pickup.');
+});

@@ -2,11 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {loadScript, plain} = require('./helpers/load-script');
 const BassTuning=require('../../src/renderer/bass-tuning.js');
+const {repeatEndCount}=loadScript('src/renderer/bars.js',['repeatEndCount']);
 
 function rhythm() {
   const Vex = require('../../src/renderer/vendor/vexflow-bravura-4.2.5.js');
   const {spellNotationPitch} = loadScript('src/renderer/chord-notation.js', ['spellNotationPitch']);
-  return {...loadScript('src/renderer/bass-view.js', ['bassRhythm', 'bassNotationVoices', 'layoutBassNotation', 'layoutBassSystem', 'notationMeasureWidths'], {Vex, spellNotationPitch,BassTuning}), Vex};
+  return {...loadScript('src/renderer/bass-view.js', ['bassRhythm', 'bassNotationVoices', 'layoutBassNotation', 'layoutBassSystem', 'notationMeasureWidths'], {Vex, spellNotationPitch,BassTuning,repeatEndCount}), Vex};
 }
 const note = (start, end, midi = 31) => ({start, end, midi, position:{string:4,fret:midi-28}});
 
@@ -344,4 +345,13 @@ test('bass notation lists an undrawn clipped portion without implying the origin
   assert.match(detail.children[1].textContent,/original.*unchanged/i);
   assert.match(detail.children[2].children[0].textContent,/Bar 17.*A♭2.*45\.018–45\.040 s.*22 ms/);
   assert.equal(JSON.stringify(notes),frozen);
+});
+
+test('a partially overlapping held bass note is diagnosed even when its tail can be engraved',()=>{
+ const {bassRhythm}=rhythm();
+ const notes=[note(0,1,43),note(.5,1.5,47)],before=JSON.stringify(notes);
+ const model=bassRhythm(notes,{start:0},2,{time_signature:'4/4'});
+ assert.ok(model.events.some(e=>e.sourceIndex===1));
+ assert.ok(model.diagnostics.some(d=>d.sourceIndex===1&&/overlap/i.test(d.reason)));
+ assert.equal(JSON.stringify(notes),before);
 });
