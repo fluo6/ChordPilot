@@ -169,12 +169,17 @@ def _known_export_inputs(payload):
 
 
 def _require_separate_export(destination, inputs):
+    dest_resolved = destination.resolve()
     for source in inputs:
-        if destination.resolve() == source.resolve():
+        try:
+            source_resolved = source.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if dest_resolved == source_resolved:
             raise ValueError("Write the chart to a separate output file.")
         try:
             linked = destination.samefile(source)
-        except FileNotFoundError:
+        except OSError:
             linked = False
         if linked:
             raise ValueError("Write the chart to a separate output file.")
@@ -622,7 +627,7 @@ def _export_key(value: Any) -> str:
     if not match:
         return "C"
     letter, accidental, mode = match.groups()
-    key = letter.upper() + accidental.lower() + ("m" if (mode or "").lower() in ("m", "minor") else "")
+    key = letter.upper() + accidental.lower() + ("m" if mode == "m" or (mode or "").lower() == "minor" else "")
     aliases = {"D#": "Eb", "G#": "Ab", "A#": "Bb", "E#": "F", "B#": "C", "Fb": "E",
                "Dbm": "C#m", "Gbm": "F#m", "Cbm": "Bm", "Fbm": "Em", "E#m": "Fm", "B#m": "Cm"}
     return aliases.get(key, key)

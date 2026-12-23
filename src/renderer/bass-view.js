@@ -552,15 +552,24 @@ function bassNotationDiagnostics(items, extraClass = '') {
   if (!items?.length) return null;
   const details = document.createElement('details');
   details.className = `bass-notation-diagnostic ${extraClass}`.trim();
+  const hasDisplaced = items.some(item => /displaced/i.test(item.reason || ''));
+  const allDisplaced = hasDisplaced && items.every(item => /displaced/i.test(item.reason || ''));
   const summary = document.createElement('summary');
-  summary.textContent = `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
+  summary.textContent = allDisplaced
+    ? `${items.length} overlapping bass note${items.length === 1 ? '' : 's'} displaced in single-voice notation`
+    : hasDisplaced
+    ? `${items.length} bass notation adjustment${items.length === 1 ? '' : 's'} or omitted portion${items.length === 1 ? '' : 's'}`
+    : `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
   const description = document.createElement('p');
-  description.textContent = 'These portions are shorter than the display grid or overlap after quantizing. Original note timing and pitch are unchanged.';
+  description.textContent = allDisplaced
+    ? 'Overlapping notes were shifted to fit the single-voice bass staff. Original note timing and pitch are unchanged.'
+    : 'These portions are shorter than the display grid, overlap after quantizing, or were displaced in single-voice notation. Original note timing and pitch are unchanged.';
   const list = document.createElement('ul');
   items.forEach(item => {
     const row = document.createElement('li');
     const bar = item.bar == null ? '' : `Bar ${item.bar} · `;
-    row.textContent = `${bar}${BassTuning.pitchName(item.midi)} · ${item.start.toFixed(3)}–${item.end.toFixed(3)} s (${Math.round((item.end - item.start) * 1000)} ms)`;
+    const reason = item.reason ? ` — ${item.reason}` : '';
+    row.textContent = `${bar}${BassTuning.pitchName(item.midi)} · ${item.start.toFixed(3)}–${item.end.toFixed(3)} s (${Math.round((item.end - item.start) * 1000)} ms)${reason}`;
     list.append(row);
   });
   details.append(summary, description, list);
@@ -631,9 +640,12 @@ function renderDetailBass(bar, barEnd, time) {
         if (diagnostic) container.append(diagnostic);
       }
       catch (error) { score.textContent = notes.map(note => bassPitchLabel(note.midi)).join(' · '); console.warn('Bass score unavailable:', error.message); }
-      const outside = [...new Set(notes.filter(note => !note.position).map(note => bassPitchLabel(note.midi)))];
+      const unplaced = notes.filter(note => !note.position);
+      const outside = [...new Set(unplaced.filter(note => !BassTuning.positions(note.midi, strings).length).map(note => bassPitchLabel(note.midi)))];
+      const overlapUnassigned = [...new Set(unplaced.filter(note => BassTuning.positions(note.midi, strings).length).map(note => bassPitchLabel(note.midi)))];
       container.append(text('p', `${BassTuning.configFor(strings).label} · phrase-based fingering · amber: this bar · teal: current. Scroll for higher frets.`, 'study-muted'));
       if (outside.length) container.append(text('p', `${outside.join(', ')} outside this tuning / 24 frets.`, 'bass-range-warning'));
+      if (overlapUnassigned.length) container.append(text('p', `${overlapUnassigned.join(', ')} unassigned in TAB because overlapping pitches exceed available strings.`, 'bass-range-warning'));
       container.append(text('p', `Score sounds one octave below written pitch. ${Array.isArray(bar.bass_events) ? 'Fundamentals tracked independently of chord timing; uncertain attacks are left blank.' : 'Pitch preview from analysis cells.'} Estimated rhythm uses finer values for confirmed short notes; rests mark unvoiced gaps. Fingering is suggested.`, 'study-muted'));
     } else container.append(text('p', bar ? 'No confident bass fundamental for this bar. Reanalyse Chords with an existing bass stem to refresh.' : 'Select a bar to see its bass notes.', 'study-muted'));
   }

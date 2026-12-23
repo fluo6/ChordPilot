@@ -42,5 +42,11 @@ class SavedClickTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'anchor'):
             saved_click_events(chart([.1,.6,1.1],[.2],['4/4'],2),'saved')
 
+    def test_bar_local_meter_reverts_to_chart_default_on_following_bars(self):
+        c = {"duration": 4.0, "time_signature": "4/4", "beat_times": [0.0, 0.75, 1.5, 2.5],
+             "bars": [{"start": 0.0, "time_signature": "6/8"}, {"start": 1.5}]}
+        with self.assertRaisesRegex(ValueError, "6/8"):
+            saved_click_events(c, "dotted-quarter")
+
 if __name__ == '__main__':
     unittest.main()

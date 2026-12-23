@@ -14,7 +14,13 @@ def export_candidate(symbol):
     # Gate it on named formulas and exact aliases, never a guess.
     suffix = re.sub(r"\(([#b+]\d+)\)$", r"\1", suffix)
     suffix = re.sub(r"^(?:minor|min|mi|-)(?=$|\d|add|maj|M|\()", "m", suffix, flags=re.IGNORECASE)
-    suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13", "M7#11": "maj7#11", "mM7": "mmaj7", "mM9": "mmaj9"}.get(suffix, suffix.lower())
+    if suffix.startswith("M") and not re.match(r"^M(?:aj|a7)", suffix, flags=re.IGNORECASE):
+        suffix = {"M": "", "M6": "6", "M6/9": "6/9", "M69": "6/9", "M6add9": "6/9", "Madd9": "add9",
+                  "M7": "maj7", "M9": "maj9", "M13": "maj13", "M7#11": "maj7#11"}.get(suffix)
+        if suffix is None:
+            return None
+    else:
+        suffix = {"mM7": "mmaj7", "mM9": "mmaj9"}.get(suffix, suffix.lower())
     suffix = {"maj": "", "major": "", "sus": "sus4",
               "69": "6/9", "m69": "m6/9", "6add9": "6/9", "m6add9": "m6/9",
               "dom7": "7", "dominant7": "7", "ma7": "maj7",

@@ -807,12 +807,24 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     if (!target || target.kind !== "source") {
       throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
     }
-    if (expected && await audioContentHash(target.path) !== expected) {
-      throw new StorageError("INVALID_STUDY", "The chosen audio does not match the saved recording fingerprint.");
+    if (expected) {
+      let targetHash;
+      try { targetHash = await audioContentHash(target.path); }
+      catch (_) { throw new StorageError("INVALID_STUDY", "Original audio is unavailable."); }
+      if (targetHash !== expected) {
+        throw new StorageError("INVALID_STUDY", "The chosen audio does not match the saved recording fingerprint.");
+      }
     }
     const original = saved.session.audio?.id && readMedia(saved.session.audio.id);
-    if (original && (!expected || await audioContentHash(original.path) === expected)) {
-      throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
+    if (original) {
+      let originalMatches = !expected;
+      if (expected) {
+        try { originalMatches = await audioContentHash(original.path) === expected; }
+        catch (_) { originalMatches = false; }
+      }
+      if (originalMatches) {
+        throw new StorageError("INVALID_STUDY", "The saved recording is still available.");
+      }
     }
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {

@@ -198,7 +198,17 @@ function missingRestrictedPreviewStem(bundle, preview) {
     const missingBase = baseRows.find(row => !hasCompletePreviewStems([row], matches, preview));
     if (missingBase) return missingBase.name;
   }
-  if (!requireSolo && ![...mix.players].some(([name, setting]) => restrictedStemSetting(modes.get(name), setting))) return null;
+  const restrictedNames = [...mix.players]
+    .filter(([name, setting]) => restrictedStemSetting(modes.get(name), setting))
+    .map(([name]) => name);
+  if (!requireSolo && !restrictedNames.length) return null;
+  if (!requireSolo && mix.active) {
+    const usableRows = new Map(StemManifest.preferredRows([...(bundle.stems || []), ...(bundle.extra_stems || [])])
+      .filter(StemManifest.usable).map(row => [row.name, row]));
+    const missingRestricted = restrictedNames.find(name =>
+      !usableRows.has(name) || !hasCompletePreviewStems([usableRows.get(name)], matches, preview));
+    if (missingRestricted) return missingRestricted;
+  }
   const components = StemManifest.preferredRows(bundle.extra_stems).filter(row =>
     StemManifest.usable(row) && modes.get(row.name) === "component" && restrictedStemSetting("component", mix.players.get(row.name)));
   const required = [...baseRows, ...components];

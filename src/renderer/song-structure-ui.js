@@ -1,6 +1,6 @@
 // Existing Bar Settings hosts the section workflow; no separate workspace.
 async function refreshSongStructure() {
-  if(!hasChart() || !state.audio?.path || state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy)return;
+  if(!hasChart() || !state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy)return;
   const chart=state.chart,audio=state.audio;
   if(!SongStructure.ensure(chart)){setStatus('This section format cannot be analysed in this version.');return;}
   const currentGrid=()=>({duration:chart.duration,bars:chart.bars.map(bar=>({start:bar.start})),bar_alignment:chart.analysis_engine?.bar_alignment || 'unverified bar grid'});
@@ -117,7 +117,7 @@ function renderSongStructureControls() {
   document.getElementById('songSectionSplit').disabled=!row || !(Number(bar.start)>row.start && Number(bar.start)<row.end);
   document.getElementById('songSectionJoin').disabled=!row || rows[0]===row;
   document.getElementById('songSectionDetected').disabled=!chart?.structure?.manual_segments || !SongStructure.valid(analysis?.segments,chart?.duration);
-  document.getElementById('songSectionDetect').disabled=!bar || !state.audio?.path || !window.chordPilot.analyzeStructure || !SongStructure.ensure(chart);
+  document.getElementById('songSectionDetect').disabled=!bar || !state.audio?.path || state.audio.exists === false || !window.chordPilot.analyzeStructure || !SongStructure.ensure(chart);
 }
 
 if(typeof document!=='undefined' && document.getElementById('barDetailInspector'))setupSongStructureControls();

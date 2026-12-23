@@ -447,11 +447,11 @@ function audioExportSourceForLane(name, player) {
     const source = state.audioPreview?.path ? {
       path: state.audioPreview.path,
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - preview mix`
-    } : {
+    } : state.audio?.exists === false ? null : {
       path: state.audio?.path,
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - full mix`
     };
-    return source.path ? source : null;
+    return source?.path ? source : null;
   }
   return null;
 }

@@ -39,11 +39,11 @@ def saved_click_events(chart, grouping):
     if any(i >= len(beats) or round(beats[i] * RATE) != round(t * RATE)
            for i, t in zip(indices, starts)) or len(set(indices)) != len(indices):
         raise ValueError("Each saved bar anchor must coincide with a saved pulse.")
-    active_meter = _signature(chart.get("time_signature"))
+    default_meter = _signature(chart.get("time_signature"))
     events = []
     for i, (lo, hi) in enumerate(zip(indices, indices[1:] + [len(beats)])):
-        if "time_signature" in bars[i]:
-            active_meter = _signature(bars[i]["time_signature"])
+        bar_meter = bars[i].get("time_signature")
+        active_meter = _signature(bar_meter) if bar_meter else default_meter
         samples = beats[lo:hi]
         if grouping == "dotted-quarter":
             if active_meter != (6, 8) or len(samples) not in (2, 6):

@@ -263,6 +263,7 @@ function createChordPilotServices({
   const get = httpsGet || https.get;
   const previews = new Set();
   const studySourcePaths = new Map();
+  const relinkableStudySourcePaths = new Map();
   const directories = [tempDir, coverDir, importDir, previewDir].filter(
     Boolean,
   );
@@ -908,7 +909,7 @@ function createChordPilotServices({
     return runBackend(['analyze-structure',audioPath,'--grid','-'],input);
   }
 
-  function rememberStudySources(audioPath, chart) {
+  function rememberStudySources(audioPath, chart, { relinkOnly = false } = {}) {
     if (!audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
     const paths = Object.fromEntries(preferredRows(stems)
@@ -919,14 +920,21 @@ function createChordPilotServices({
     if (combined?.path) paths.vocals = combined.path;
     const lead = isolatedLeadLane(chart?.stems);
     if (lead?.path) paths.vocals_lead = lead.path;
-    studySourcePaths.set(path.resolve(audioPath), paths);
+    const key = path.resolve(audioPath);
+    if (relinkOnly) {
+      studySourcePaths.delete(key);
+      relinkableStudySourcePaths.set(key, paths);
+    } else {
+      relinkableStudySourcePaths.delete(key);
+      studySourcePaths.set(key, paths);
+    }
   }
 
   function relinkStudySources(previousPath, chosenPath) {
     // Reuse only paths already registered by the desktop runtime. A previous
     // project at the destination may have associated a different take.
-    const sources = typeof previousPath === "string" && previousPath
-      ? studySourcePaths.get(path.resolve(previousPath)) : null;
+    const prevKey = typeof previousPath === "string" && previousPath ? path.resolve(previousPath) : null;
+    const sources = prevKey ? (studySourcePaths.get(prevKey) || relinkableStudySourcePaths.get(prevKey)) : null;
     const target = path.resolve(chosenPath);
     if (sources) studySourcePaths.set(target, sources);
     else studySourcePaths.delete(target);
@@ -1121,7 +1129,7 @@ function createChordPilotServices({
     if (session?.chart) {
       session.chart = await enrichChartPayload(session.chart);
     }
-    rememberStudySources(session?.audio?.path, session?.chart);
+    rememberStudySources(session?.audio?.path, session?.chart, { relinkOnly: Boolean(session?.audio?.sourceMismatch) });
     return { path: sessionPath, session };
   }
 

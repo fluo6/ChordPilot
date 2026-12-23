@@ -272,6 +272,7 @@ function stopTranscriptionListen() {
 
 function transcriptionAudioRow(chart, source) {
   if (source === 'full_mix') return state.audio;
+  if (!chart?.stems?.ok) return null;
   const lane = source === 'melody' ? (chart.melody?.source === 'vocals_lead' ? 'vocals_lead' : 'vocals') : source;
   return lane === 'vocals_lead' ? StemManifest.isolatedLeadLane(chart.stems)
     : StemManifest.preferredRows(chart.stems?.stems).find(stem => stem.name === lane && StemManifest.usable(stem));
@@ -307,7 +308,7 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   };
   const seek=()=>{
     if (!current()) return;
-    if (Number.isFinite(player.duration) && player.duration < end) {
+    if (Number.isFinite(player.duration) && (player.duration <= bar.start || player.duration + 0.05 < end)) {
       stopTranscriptionListen();setStatus('This source does not cover the reviewed bar.');return;
     }
     player.currentTime=bar.start;

@@ -968,7 +968,8 @@ function mergeBar() {
   }
   const current = state.chart.bars[state.selectedIndex];
   const next = state.chart.bars[state.selectedIndex + 1];
-  if (Number(current.repeat_end) > 0 || next.repeat_start) {
+  const validRepeat = value => typeof repeatEndCount === "function" ? repeatEndCount(value) : (Number.isInteger(value) && value >= 1 ? value : 0);
+  if (validRepeat(current.repeat_end) > 0 || next.repeat_start) {
     if (typeof setStatus === "function") setStatus("Clear the repeat at this barline before merging measures.");
     return;
   }
@@ -979,7 +980,7 @@ function mergeBar() {
   current.lyrics = [current.lyrics, next.lyrics].filter(Boolean).join(" / ");
   current.notes = [current.notes, next.notes].filter(Boolean).join(" / ");
   current.repeat_start = Boolean(current.repeat_start);
-  current.repeat_end = Number(next.repeat_end) || 0;
+  current.repeat_end = validRepeat(next.repeat_end) || 0;
   state.chart.bars.splice(state.selectedIndex + 1, 1);
   restoreMeasureEvidence(current, end, evidence);
   if (Array.isArray(current.chord_events)) syncBarChordSummary(current);
@@ -1020,7 +1021,8 @@ function deleteBar() {
   const previous = state.chart.bars[deletedIndex - 1];
   const next = state.chart.bars[deletedIndex + 1];
   const removed = state.chart.bars[deletedIndex];
-  if (removed.repeat_start || Number(removed.repeat_end) > 0 || Number(previous?.repeat_end) > 0) {
+  const validRepeat = value => typeof repeatEndCount === "function" ? repeatEndCount(value) : (Number.isInteger(value) && value >= 1 ? value : 0);
+  if (removed.repeat_start || validRepeat(removed.repeat_end) > 0 || validRepeat(previous?.repeat_end) > 0) {
     if (typeof setStatus === "function") setStatus("Clear the repeat marker before deleting this measure.");
     return;
   }
@@ -1108,7 +1110,7 @@ function captureProjectExportPaths() {
   if (typeof state === 'undefined') return [];
   const rows = [state.chart?.stems?.stems, state.chart?.stems?.extra_stems]
     .flatMap(value => Array.isArray(value) ? value : []);
-  return [state.sessionPath, state.audio?.path, state.chart?.source_path, ...rows.map(row => row?.path)]
+  return [state.sessionPath, state.audio?.path, state.audio?.coverPath, state.chart?.source_path, ...rows.map(row => row?.path)]
     .filter(value => typeof value === 'string' && value);
 }
 

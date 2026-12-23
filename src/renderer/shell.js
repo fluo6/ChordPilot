@@ -918,6 +918,7 @@ function updateButtons() {
   }
   elements.deleteBarBtn.disabled = !chartReady || state.selectedIndex < 0;
   const canReanalyze = Boolean(state.audio?.path) && state.audio.exists !== false && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy && !state.study?.busy;
+  if (elements.analyzeBtn) elements.analyzeBtn.disabled = !canReanalyze;
   elements.reanalyzeChordsBtn.disabled = !canReanalyze;
   elements.reanalyzeLyricsBtn.disabled = !canReanalyze || !chartReady;
   elements.reanalyzeAllBtn.disabled = !canReanalyze;

@@ -25,11 +25,16 @@ function studyChanged() {
   state.study.dirty = true;
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
 }
+function syncStudyBusyControls() {
+  if (typeof updateButtons === "function") updateButtons();
+  if (typeof syncPrototypeWorkspace === "function") syncPrototypeWorkspace();
+}
 function resetStudyState() {
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
   const generation = (state.study?.requestGeneration || 0) + 1;
   state.study = createStudyState(); state.study.requestGeneration = generation;
   state.studies = [];
+  syncStudyBusyControls();
 }
 function studySeedSettings() {
   const source = typeof collectAnalysisOptions === "function" ? collectAnalysisOptions() : state.chart?.analysis_engine?.options || {};
@@ -44,7 +49,7 @@ function newStudy() {
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
   state.study = createStudyState(studySeedSettings());
   state.study.dirty = dirty; state.study.requestGeneration = generation;
-  renderStudy();
+  renderStudy(); syncStudyBusyControls();
   return true;
 }
 function studyCurrentMoment() {
@@ -182,7 +187,7 @@ function openStudy(id) {
   state.study.draft = studyCopy(Object.fromEntries(["name", "start", "end", "sources", "settings", "notes", "corrected_chord"].map((field) => [field, item[field]])));
   state.study.openStudyId = id; state.study.selectedRunId = item.selected_run_id;
   state.study.dirty = previous.dirty; state.study.requestGeneration = previous.requestGeneration + 1;
-  renderStudy();
+  renderStudy(); syncStudyBusyControls();
 }
 function deleteStudy(id) {
   if (state.study.openStudyId === id) {
@@ -191,7 +196,7 @@ function deleteStudy(id) {
     state.study = createStudyState(studySeedSettings()); state.study.requestGeneration = generation;
   }
   state.studies = state.studies.filter((study) => study.id !== id);
-  state.study.dirty = true; renderStudy();
+  state.study.dirty = true; renderStudy(); syncStudyBusyControls();
 }
 function selectStudyRun(id) {
   if (!studyCurrentRuns().some((run) => run.id === id)) return;
@@ -203,6 +208,7 @@ function selectStudyRun(id) {
 async function analyzeStudySelection() {
   const owner = state.study;
   if (owner.busy || state.isAnalyzing || state.drumBusy || state.melodyBusy) return;
+  if (!state.audio || state.audio.exists === false) { setStatus("Original recording is unavailable. Relink audio before analyzing."); return; }
   const error = studyRangeError(owner.draft.start, owner.draft.end, studyDuration());
   if (error) { setStatus(error); return; }
   const available = studyOriginalSources();

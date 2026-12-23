@@ -558,6 +558,28 @@ class Post76ExportKeyTests(unittest.TestCase):
         self.assertEqual(root.findall(".//harmony")[1].findtext("offset"),"144")
         self.assertIn("3: G",render_txt(chart))
 
+    def test_uppercase_M_keys_and_chords_stay_major_never_minor(self):
+        from chordpilot_export import _export_key
+        from chordpilot_export_symbols import export_candidate
+        for raw, expected in [("CM", "C"), ("C M", "C"), ("EbM", "Eb"), ("GM", "G"), ("Cm", "Cm"), ("C minor", "Cm")]:
+            with self.subTest(key=raw):
+                self.assertEqual(_export_key(raw), expected)
+        for sym, quality in [("CM", ""), ("C M", ""), ("CM6", "6"), ("CM6/9", "6/9"), ("CMadd9", "add9"), ("CM7", "maj7"), ("CM7#11", "maj7#11")]:
+            with self.subTest(chord=sym):
+                self.assertEqual(export_candidate(sym)["quality"], quality)
+        for unsupported in ["CM11", "CM7b5", "CM7(b5)", "CM(maj7)"]:
+            with self.subTest(unsupported=unsupported):
+                self.assertIsNone(export_candidate(unsupported))
+
+    def test_export_ignores_unresolvable_stale_foreign_source_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "chart.json"
+            dest = root / "out.txt"
+            source.write_text(json.dumps({**CHART, "source_path": "stale?bad*path|song.wav"}), encoding="utf8")
+            export_chart(str(source), "txt", str(dest))
+            self.assertIn(CHART["title"], dest.read_text(encoding="utf8"))
+
 
 if __name__ == "__main__":
     unittest.main()
