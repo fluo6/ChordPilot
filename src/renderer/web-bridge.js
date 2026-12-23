@@ -164,35 +164,36 @@
   browserWindow.chordPilot = {
     isWebRuntime: true,
     async analyzeStructure(payload = {}) {
-      const {result}=await postJson('/api/analyze-structure',{mediaId:mediaId(payload.audioPath),grid:payload.grid});
+      const {result}=await postJson('/api/analyze-structure',{mediaId:mediaId(payload.audioPath),grid:payload.grid,expectedSourceHash:payload.expectedSourceHash});
       return result;
     },
 
     async analyzeDrums(payload = {}) {
-      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds});
+      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds,expectedSourceHash:payload.expectedSourceHash});
       return result.result;
     },
 
     async analyzeMelody(payload = {}) {
-      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
+      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,expectedSourceHash:payload.expectedSourceHash,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
       return result;
     },
-    async prepareStems(audioPath, options) {
+    async prepareStems(audioPath, options, expectedSourceHash) {
       const result = await postJson('/api/prepare-stems', {
         mediaId: mediaId(audioPath),
+        expectedSourceHash,
         ...(options ? { options } : {})
       });
       return browserChart({stems:result.stems}).stems;
     },
 
-    async relinkSavedStems(sessionId, chosenPath) {
-      return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/relink-stems`, { mediaId: mediaId(chosenPath) });
+    async relinkSavedStems(sessionId, chosenPath, { verifyOnly = false } = {}) {
+      return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/relink-stems`, { mediaId: mediaId(chosenPath), ...(verifyOnly ? { verifyOnly: true } : {}) });
     },
 
     async analyzeRange(payload = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,
-        expectedStemIds: payload.expectedStemIds,
+        expectedStemIds: payload.expectedStemIds, expectedSourceHash: payload.expectedSourceHash,
         start: payload.start, end: payload.end, options: payload.options || {}
       });
       return result.result;
@@ -231,7 +232,8 @@
       const result = await postJson("/api/preview", {
         mediaId: mediaId(payload.audioPath),
         semitones: payload.semitones,
-        tempoRate: payload.tempoRate
+        tempoRate: payload.tempoRate,
+        expectedSourceHash: payload.expectedSourceHash
       });
       return browserMedia(result.preview);
     },
@@ -240,7 +242,8 @@
       const result = await postJson("/api/exports/audio", {
         mediaId: mediaId(payload.sourcePath || payload.path),
         filename: payload.label,
-        format: payload.format || "wav"
+        format: payload.format || "wav",
+        expectedSourceHash: payload.expectedSourceHash
       });
       await downloadFrom(result.downloadUrl, result.filename);
       return { path: mediaIdFromUrl(result.downloadUrl), format: result.format };
@@ -252,8 +255,8 @@
       return { response: 0, checkboxChecked: false };
     },
 
-    async analyze(audioPath, mode = "fast", options = {}) {
-      const result = await postJson("/api/analyze", { mediaId: mediaId(audioPath), mode, options });
+    async analyze(audioPath, mode = "fast", options = {}, expectedSourceHash) {
+      const result = await postJson("/api/analyze", { mediaId: mediaId(audioPath), mode, options, expectedSourceHash });
       return browserChart(result.chart);
     },
 

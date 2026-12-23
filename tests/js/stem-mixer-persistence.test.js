@@ -531,3 +531,48 @@ test('mixer controls expose updated solo and mute state to assistive technology'
  state.soloStem=null;player.muted=false;await api.applyStemMix();
  assert.equal(player.soloBtn['aria-pressed'],'false');assert.equal(player.muteBtn['aria-pressed'],'false');
 });
+
+for(const [component,parent,extra] of [["vocals_lead","vocals",["vocals_lead","vocals_backing"]],["piano","other",["piano","guitar"]]]){
+ test("missing active "+component+" component does not reintroduce its combined parent after rebuild/reopen",async()=>{
+  const f=renderer();
+  const bundle=fixture(extra.map(name=>stem(name)));
+  if(parent==="vocals")bundle.manifest={version:1,lanes:extra.map(id=>({id,mode:"component",parent}))};
+  f.api.createStemPlayers(bundle);
+  f.state.useStemMixPlayback=true;get(f.state,component).muted=false;
+  f.elements.audioPlayer.paused=false;await f.api.applyStemMix();
+  assert.equal(get(f.state,parent).audio.paused,true);
+  assert.equal(get(f.state,component).audio.paused,false);
+  const omitted=fixture();
+  f.api.renderStems(omitted);await f.api.applyStemMix();
+  assert.equal(get(f.state,parent).audio.paused,true);
+  assert.equal(get(f.state,"bass").audio.paused,false);
+  assert.equal(f.elements.audioPlayer.muted,true);
+  const parentTime=get(f.state,parent).audio.currentTime;
+  f.elements.audioPlayer.currentTime=16;f.api.syncStemTimes({isSeek:true});
+  assert.equal(get(f.state,parent).audio.currentTime,parentTime);
+  assert.equal(get(f.state,"bass").audio.currentTime,16);
+  const saved=plain(f.api.stemMixerSettings(omitted));
+  const restored=renderer();restored.api.restoreStemMixer(saved,omitted);restored.api.renderStems(omitted);
+  restored.elements.audioPlayer.paused=false;await restored.api.applyStemMix();
+  assert.equal(get(restored.state,parent).audio.paused,true);
+  assert.equal(get(restored.state,"bass").audio.paused,false);
+  restored.api.context.clearMissingMixRestriction(component);await restored.api.applyStemMix();
+  assert.equal(get(restored.state,parent).audio.paused,false);
+  f.api.clearStems();restored.api.clearStems();
+ });
+}
+
+test("legacy version-one missing component restrictions recover the known parent, or stay silent when parent is unknown",async()=>{
+ for(const [id,parent] of [["piano","other"],["guitar","other"],["vocals_lead","vocals"],["custom",null]]){
+  const f=renderer(),bundle=fixture();
+  f.api.restoreStemMixer({version:1,active:true,solo:null,lanes:[{id,mode:"component",muted:false,volume:.8}]},bundle);
+  f.api.renderStems(bundle);
+  f.elements.audioPlayer.paused=false;await f.api.applyStemMix();
+  if(parent){assert.equal(get(f.state,parent).audio.paused,true);assert.equal(get(f.state,"bass").audio.paused,false);}
+  else assert.ok(f.state.stemPlayers.every(player=>player.audio.paused));
+  assert.equal(f.elements.audioPlayer.muted,true);
+  f.api.context.clearMissingMixRestriction(id);await f.api.applyStemMix();
+  assert.equal(get(f.state,parent||"bass").audio.paused,false);
+  f.api.clearStems();
+ }
+});

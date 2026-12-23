@@ -45,3 +45,19 @@ test("Save overwrites the loaded session; Save As remembers its folder across re
   assert.equal(path.dirname(dialogs.at(-1).defaultPath), path.dirname(copied));
   assert.equal(JSON.parse(fs.readFileSync(loaded)).chart.title, "Updated");
 });
+
+test("an older native file dialog cannot open a session after a newer recent-session selection",async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"cp-recent-open-"));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let finish;
+ const calls=[];
+ const options={dialog:{showOpenDialog:()=>new Promise(resolve=>finish=resolve)},getWindow:()=>null,
+  getServices:()=>({readSessionFile:async file=>{calls.push(file);return {path:file,session:{}};}}),
+  preferencesPath:path.join(root,"preferences.json"),fallbackFolder:root};
+ const files=createSessionFiles(options);
+ const older=files.open();
+ assert.equal((await files.openPath("new.json")).path,"new.json");
+ finish({canceled:false,filePaths:["old.json"]});
+ assert.equal(await older,null);
+ assert.deepEqual(calls,["new.json"]);
+});

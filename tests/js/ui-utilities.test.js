@@ -799,3 +799,23 @@ test("estimated vocal lane labels explicitly distinguish generated estimates fro
   assert.equal(api.stemLaneLabel("vocals_backing",true,"backing_vocal","Karaoke 2 estimate"),"Backing vocals estimate");
   assert.equal(api.stemLaneLabel("vocals_lead",true,"lead_vocal","imported-original"),"Lead vocal");
 });
+
+test("lyric refresh uses exact source-bar ownership, never playhead snap or out-of-chart clamping",()=>{
+ const state={chart:{duration:4,bars:[{start:1},{start:2},{start:3,lyrics:"manual",lyrics_source:"manual"}]}};
+ const globals={state,hasChart:()=>true};
+ const {findActiveBarIndex}=loadScript("src/renderer/bars.js",["findActiveBarIndex"],globals);
+ const {applyLyricsReferenceToCurrentChart}=loadScript("src/renderer/actions.js",["applyLyricsReferenceToCurrentChart"],{...globals,findActiveBarIndex});
+ const lines=[
+  {start:.1,end:.3,text:"before chart"},
+  {start:1.98,end:2,text:"first"},
+  {start:2,end:2,text:"second"},
+  {start:2.3,end:2.5,text:"two  words"},
+  {start:3.1,end:3.3,text:"keep manual"},
+  {start:5,end:5.1,text:"past chart"},
+  {start:null,end:1,text:"invalid"},
+  {start:2.8,end:2.3,text:"reversed"}
+ ];
+ applyLyricsReferenceToCurrentChart({ok:true,lines});
+ assert.deepEqual(state.chart.bars.map(b=>b.lyrics),["first","second / two words","manual"]);
+ assert.equal(state.chart.lyrics.lines.length,lines.length);
+});

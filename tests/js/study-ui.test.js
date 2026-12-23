@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 const {melodyNotationSettings} = loadScript('src/renderer/melody-view.js', ['melodyNotationSettings']);
+const {savedAudioFingerprint,isOriginalSourceUnverified} = loadScript("src/renderer/actions.js", ["savedAudioFingerprint","isOriginalSourceUnverified"]);
 const {spreadsheetChartSettings} = loadScript('src/renderer/spreadsheet-chart.js', ['spreadsheetChartSettings']);
 
 function environment(overrides = {}) {
@@ -10,7 +11,7 @@ function environment(overrides = {}) {
   const elements = { audioPlayer: { duration: 10 }, studyPanel: null };
   let panel;
   const loaded = loadScript("src/renderer/study.js", ["studyCurrentMoment", "openChordEventStudy", "handleStudyWaveScroll", "zoomStudyWaveform", "handleStudyWaveWheel", "handleStudyRangeClick", "startStudyWaveDrag", "moveStudyWaveDrag", "finishStudyWaveDrag", "setStudyRange", "resetStudyState", "studySaveToken", "analyzeStudySelection", "saveCurrentStudy", "openStudy", "newStudy", "selectStudyRun", "studyCurrentRun", "renderStudyChordOverlaps"], {
-    ...helpers, state, elements, StemManifest: require("../../src/renderer/stem-manifest"),
+    ...helpers, state, elements, savedAudioFingerprint,isOriginalSourceUnverified, StemManifest: require("../../src/renderer/stem-manifest"),
     window: { chordPilot: overrides.bridge || {} },
     crypto: { randomUUID: (() => { let id = 0; return () => `id${++id}`; })() },
     setStatus() {}, appendLog() {}, openEditorPanel(value) { panel = value; },
@@ -475,4 +476,36 @@ test('pointer cancellation and leaving Passage Lab roll back an unfinished range
   assert.deepEqual(plain([env.state.study.draft.start,env.state.study.draft.end]),[2,4]);
   assert.equal(env.state.study.dirty,false);
  }
+});
+
+test("Passage Lab pins the saved recording fingerprint along with the selected stem take",async()=>{
+ let request;
+ const env=environment({bridge:{async analyzeRange(p){request=p;return {range:[1,2],sources:p.sources};}}});
+ env.state.audio.content_sha256="a".repeat(64);
+ env.state.study.draft.sources=["bass"];env.setStudyRange(1,2);
+ await env.analyzeStudySelection();
+ assert.equal(request.expectedSourceHash,"a".repeat(64));
+});
+
+test("source mismatch during study makes original relinkable and preserves pending evidence",async()=>{
+ const env=environment({bridge:{async analyzeRange(){throw Object.assign(Error("The original recording changed or is unavailable. Relink the original recording."),{code:"SOURCE_UNVERIFIED"});}}});
+ const master=env.elements.audioPlayer;master.currentTime=3;master.pause=()=>{};master.removeAttribute=()=>{};master.load=()=>{};
+ env.elements.analyzeBtn={};
+ const helper=loadScript("src/renderer/actions.js", ["markOriginalSourceUnverified","isOriginalSourceUnverified"], {state:env.state,elements:env.elements,updateProjectIdentity(){},renderSourceInfo(){},pauseStems(){},stopStudyPlayback(){},stopTranscriptionListen(){},updateAudioPreviewState(){}});
+ env.context.markOriginalSourceUnverified=helper.markOriginalSourceUnverified;env.context.isOriginalSourceUnverified=helper.isOriginalSourceUnverified;
+ env.setStudyRange(1,2);env.state.study.pendingRuns=[{id:"prior"}];
+ const chart=env.state.chart;
+ await env.analyzeStudySelection();
+ assert.equal(env.state.audio.exists,false);assert.equal(env.state.unlinkedSourceTime,3);
+ assert.equal(env.state.chart,chart);assert.equal(env.state.study.pendingRuns.length,1);
+});
+
+test("late Passage Lab result cannot enter history after the same source becomes unverified",async()=>{
+ let finish;
+ const env=environment({bridge:{analyzeRange(){return new Promise(resolve=>finish=resolve);}}});
+ env.setStudyRange(1,2);
+ const task=env.analyzeStudySelection();
+ env.state.audio.exists=false;
+ finish({chord:"C",range:[1,2]});await task;
+ assert.equal(env.state.study.pendingRuns.length,0);assert.equal(env.state.study.busy,false);
 });

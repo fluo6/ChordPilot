@@ -56,6 +56,22 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(bars[1]["lyrics"], "replacement")
         self.assertEqual(bars[2]["lyrics"], "")
 
+    def test_lyrics_before_chart_and_after_duration_never_attach_to_last_bar(self):
+        bars = [{"start": 1}, {"start": 2}, {"start": 3}]
+        lines = [
+            {"start": .1, "end": .3, "text": "before chart"},
+            {"start": 1.98, "end": 2., "text": "first"},
+            {"start": 2., "end": 2., "text": "second"},
+            {"start": 2.3, "end": 2.5, "text": "two  words"},
+            {"start": 5., "end": 5.1, "text": "past chart"},
+            {"start": None, "end": 1., "text": "invalid"},
+            {"start": 2.8, "end": 2.3, "text": "reversed"},
+        ]
+        apply_lyrics_to_bars(bars, lines, 4.)
+        self.assertEqual([b.get("lyrics") for b in bars], ["first", "second / two words", ""])
+        self.assertIsNone(bar_index_at_time(bars, .99, 4.))
+        self.assertIsNone(bar_index_at_time(bars, 4.01, 4.))
+
     def test_source_selection_prefers_vocals_and_can_force_full_mix(self):
         source = Path("song.wav")
         stems = {"stems": [{"name": "vocals", "path": "vocals.wav"}, {"name": "bass", "path": "bass.wav"}]}

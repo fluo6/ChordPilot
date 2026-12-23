@@ -9,7 +9,7 @@ const preview = path => ({ ...source("preview-" + path), tempoRate: 1 });
 
 function previewSession() {
   const state = {};
-  const master = { currentTime: 0, paused: true };
+  const master = { currentTime: 0, paused: true, pause(){this.paused=true;},removeAttribute(){this.src="";} };
   const calls = [], errors = [];
   const bridge = {
     async processAudio({ audioPath }) {
@@ -545,4 +545,65 @@ test('server fingerprint rejection leaves the saved session and source cursor in
  const notices=[];f.api.context.setStatus=v=>notices.push(v);
  await f.api.applyAudioPreview();
  assert.equal(f.state.audio.path,'old.wav');assert.equal(f.state.unlinkedSourceTime,9);assert.match(notices.at(-1),/could not.*relink/i);
+});
+
+test("preview verifies only the original mix fingerprint and offers relink on mismatch",async()=>{
+ const {state,bridge,api}=previewSession();
+ const hash="a".repeat(64);
+ state.audio.content_sha256=hash;
+ state.chart.stems={ok:true,stems:[{name:"bass",path:"bass.wav",url:"bass.wav"}]};
+ const inputs=[];
+ bridge.processAudio=async p=>{inputs.push(p);return preview(p.audioPath);};
+ await api.applyAudioPreview();
+ assert.equal(inputs[0].expectedSourceHash,hash);
+ assert.equal(inputs[1].expectedSourceHash,undefined);
+ let choices=0;
+ bridge.processAudio=async()=>{throw Object.assign(Error("The original recording changed."),{code:"SOURCE_UNVERIFIED"});};
+ bridge.chooseAudio=async()=>{choices++;return null;};
+ await api.applyAudioPreview();
+ assert.equal(choices,1);
+});
+
+test("failed fingerprint verification disables original playback and leaves the saved chart relinkable at the source time",async()=>{
+ const {state,bridge,master,api}=previewSession();
+ state.audio.content_sha256="a".repeat(64);state.audioPreview={tempoRate:.8};
+ const chart=state.chart;
+ master.currentTime=12.5;master.paused=false;master.pause=()=>{master.paused=true;};
+ master.removeAttribute=name=>{assert.equal(name,"src");master.src="";master.currentTime=0;};
+ master.load=()=>{};
+ let paused=0,changed=0;
+ api.context.pauseStems=()=>paused++;api.context.updateProjectIdentity=()=>changed++;
+ bridge.processAudio=async()=>{throw Object.assign(Error("The original recording changed or is unavailable. Relink the original recording."),{code:"SOURCE_UNVERIFIED"});};
+ bridge.chooseAudio=async()=>null;
+ await api.applyAudioPreview();
+ assert.equal(state.audio.exists,false);assert.equal(state.chart,chart);
+ assert.equal(state.unlinkedSourceTime,10);assert.equal(state.audioPreview,null);
+ assert.equal(master.paused,true);assert.equal(master.src,"");assert.equal(paused,1);assert.equal(changed,1);
+});
+
+test("invalidating transformed playback rebuilds original stem lanes when relink is cancelled",async()=>{
+ const {state,bridge,master,api}=previewSession();
+ state.chart.stems={ok:true,stems:[{name:"bass",path:"original-bass.wav",url:"original-bass.wav"}]};
+ state.audioPreview={tempoRate:.8,stems:{ok:true,stems:[{name:"bass",path:"preview-bass.wav"}]}};
+ let rebuilt=0;
+ api.context.renderStems=bundle=>{assert.equal(state.audioPreview,null);assert.equal(bundle,state.chart.stems);rebuilt++;};
+ bridge.processAudio=async()=>{throw Object.assign(Error("The original recording changed or is unavailable. Relink the original recording."),{code:"SOURCE_UNVERIFIED"});};
+ bridge.chooseAudio=async()=>null;
+ master.currentTime=12.5;
+ await api.applyAudioPreview();
+ assert.equal(rebuilt,1);assert.equal(state.unlinkedSourceTime,10);
+});
+
+test("a pending stem encode cannot restore a master invalidated by a different operation",async()=>{
+ const {state,bridge,master,api}=previewSession();
+ state.chart.stems={ok:true,stems:[{name:"bass",path:"bass.wav",url:"bass.wav"}]};
+ let finish,started;
+ const ready=new Promise(resolve=>started=resolve);
+ bridge.processAudio=async p=>p.audioPath==="old.wav"?preview(p.audioPath):new Promise(resolve=>{finish=resolve;started();});
+ const pending=api.applyAudioPreview();
+ await ready;
+ api.context.markOriginalSourceUnverified();
+ assert.equal(state.audio.exists,false);assert.equal(master.src,"");
+ finish(preview("bass.wav"));await pending;
+ assert.equal(state.audioPreview,null);assert.equal(master.src,"");assert.equal(state.audioPreviewBusy,false);
 });

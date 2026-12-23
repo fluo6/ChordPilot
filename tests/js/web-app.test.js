@@ -1918,3 +1918,182 @@ test('metadata lookup returns approved MusicBrainz cover without exposing local 
  result={...result, coverUrl:'https://coverartarchive.org.evil.test/release/12345678-1234-1234-1234-123456789abc/front-250'};
  assert.equal((await lookup()).body.metadata.coverUrl,undefined);
 });
+
+test("verify-only relink checks recording bytes without attaching old saved stems", async t=>{
+ const runtime=await startTestServer(t);
+ const old=await uploadFixture(runtime,"old.wav",studyWav([220]));
+ const target=await uploadFixture(runtime,"new.wav",studyWav([220]));
+ const bassPath=path.join(runtime.root,"saved-bass.wav");
+ fs.writeFileSync(bassPath,studyWav([110]));
+ const bass=await runtime.storage.registerExisting({sourcePath:bassPath,originalName:"bass.wav",kind:"stem"});
+ const hash=require("node:crypto").createHash("sha256").update(fs.readFileSync(runtime.storage.resolveMedia(old.id).path)).digest("hex");
+ const saved=await runtime.storage.saveSession({app:"ChordPilot",version:1,audio:{...old,content_sha256:hash},chart:{stems:{ok:true,stems:[{name:"bass",id:bass.id}]}}});
+ fs.unlinkSync(runtime.storage.resolveMedia(old.id).path);
+ const linked=await postJson(runtime,`/api/sessions/${saved.id}/relink-stems`,{mediaId:target.id,verifyOnly:true});
+ assert.equal(linked.status,200,JSON.stringify(linked.body));
+ assert.throws(()=>runtime.storage.resolveStudySources(target.id,["bass"]),/unavailable/);
+ fs.writeFileSync(runtime.storage.resolveMedia(target.id).path,studyWav([440]));
+ const changed=await postJson(runtime,`/api/sessions/${saved.id}/relink-stems`,{mediaId:target.id,verifyOnly:true});
+ assert.notEqual(changed.status,200,JSON.stringify(changed.body));
+});
+
+test("a disconnected upload during metadata verification leaves no unpublished source record",async t=>{
+ let finish,notify;const started=new Promise(resolve=>notify=resolve);
+ const runtime=await startTestServer(t,{services:{buildAudioPayload:()=>new Promise(resolve=>{finish=resolve;notify();})}});
+ const boundary="cp81-finished-upload";
+ const body=Buffer.from("--"+boundary+"\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"source.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFFdata\r\n--"+boundary+"--\r\n");
+ const req=http.request(runtime.url+"/api/media/upload",{method:"POST",headers:{"Content-Type":"multipart/form-data; boundary="+boundary,"Content-Length":body.length}});
+ const ended=new Promise(resolve=>{req.on("error",resolve);req.on("close",resolve);});
+ req.end(body);await started;
+ const dir=path.join(runtime.root,"data","media");
+ assert.equal(fs.readdirSync(dir).length,2);
+ req.destroy();await ended;
+ await new Promise(resolve=>setTimeout(resolve,30));
+ finish({});
+ for(let i=0;i<40 && fs.readdirSync(dir).length;i++)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.deepEqual(fs.readdirSync(dir),[]);
+ assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
+});
+
+test("failed audio identity verification does not leak an unpublished upload",async t=>{
+ const runtime=await startTestServer(t,{services:{async buildAudioPayload(){throw Error("recording changed while hashing");}}});
+ const form=new FormData();form.append("audio",new Blob(["RIFFdata"]),"failed.wav");
+ const result=await fetch(runtime.url+"/api/media/upload",{method:"POST",body:form});
+ assert.notEqual(result.status,200);
+ assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","media")),[]);
+});
+
+test("web session save and import reject a non-array beat grid without storing a broken chart",async t=>{
+ const runtime=await startTestServer(t);
+ const session={app:"ChordPilot",version:1,chart:{bars:[{start:0,chord:"C"}],beat_times:5}};
+ const save=await postJson(runtime,"/api/sessions",session);
+ assert.equal(save.status,400);
+ const form=new FormData();form.append("session",new Blob([JSON.stringify(session)]),"broken.json");
+ const imported=await fetch(runtime.url+"/api/sessions/import",{method:"POST",body:form});
+ assert.equal(imported.status,400);
+ assert.equal(runtime.storage.listSessions().length,0);
+ const valid=await postJson(runtime,"/api/sessions",{...session,chart:{...session.chart,beat_times:null}});
+ assert.equal(valid.status,200);
+});
+
+test("range API forwards the recording fingerprint to the real service boundary",async t=>{
+ let request;const runtime=await startTestServer(t,{services:{async analyzeRange(p){request=p;return {chord:"C"};}}});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const r=await postJson(runtime,"/api/analyze-range",{mediaId:source.id,sources:["full_mix"],start:0,end:.5,expectedSourceHash:"a".repeat(64)});
+ assert.equal(r.status,200);assert.equal(request.expectedSourceHash,"a".repeat(64));
+});
+
+test("preview API forwards source fingerprint and preserves actionable mismatch instead of generic encoder failure",async t=>{
+ let request;
+ const runtime=await startTestServer(t,{services:{async processAudioPreview(p){request=p;throw Object.assign(Error("private path"),{code:"SOURCE_UNVERIFIED"});}}});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const r=await postJson(runtime,"/api/preview",{mediaId:source.id,expectedSourceHash:"a".repeat(64)});
+ assert.equal(request.expectedSourceHash,"a".repeat(64));assert.equal(r.status,409);
+ const body=r.body;assert.match(JSON.stringify(body),/SOURCE_UNVERIFIED/);assert.doesNotMatch(JSON.stringify(body),/private path/);
+});
+
+test("study API distinguishes a changed source from detector failure",async t=>{
+ const runtime=await startTestServer(t,{services:{async analyzeRange(){throw Object.assign(Error("private path"),{code:"SOURCE_UNVERIFIED"});}}});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const r=await postJson(runtime,"/api/analyze-range",{mediaId:source.id,sources:["full_mix"],start:0,end:.5,expectedSourceHash:"a".repeat(64)});
+ assert.equal(r.status,409);assert.match(JSON.stringify(r.body),/SOURCE_UNVERIFIED/);assert.doesNotMatch(JSON.stringify(r.body),/private path/);
+});
+
+test("every source-dependent web analysis carries the fingerprint and returns a safe mismatch",async t=>{
+ const seen=[];
+ const services=Object.fromEntries(["analyze","prepareStems","analyzeStructure","analyzeDrums","analyzeMelody"].map(name=>[name,async p=>{seen.push([name,p.expectedSourceHash]);throw Object.assign(Error("private local path"),{code:"SOURCE_UNVERIFIED"});}]));
+ const runtime=await startTestServer(t,{services});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const sourcePath=runtime.storage.resolveMedia(source.id).path;
+ const drums=await runtime.storage.registerExisting({sourcePath,originalName:"drums.wav",kind:"stem"});
+ const vocals=await runtime.storage.registerExisting({sourcePath,originalName:"vocals.wav",kind:"stem"});
+ runtime.storage.associateStudyStems(source.id,[{name:"drums",id:drums.id},{name:"vocals",id:vocals.id}]);
+ const expectedSourceHash="a".repeat(64);
+ for(const route of ["analyze","prepare-stems","analyze-structure","analyze-drums","analyze-melody"]){
+  const r=await postJson(runtime,"/api/"+route,{mediaId:source.id,expectedSourceHash,grid:{duration:2,bars:[{start:0}]}});
+  assert.equal(r.status,409,route);assert.match(JSON.stringify(r.body),/SOURCE_UNVERIFIED/);assert.doesNotMatch(JSON.stringify(r.body),/private local path/);
+ }
+ assert.deepEqual(seen,["analyze","prepareStems","analyzeStructure","analyzeDrums","analyzeMelody"].map(x=>[x,expectedSourceHash]));
+});
+
+test("web audio export propagates original fingerprint and reports mismatch rather than exposing decoder paths",async t=>{
+ let request;
+ const runtime=await startTestServer(t,{services:{async exportAudioTrack(p){request=p;throw Object.assign(Error("private path"),{code:"SOURCE_UNVERIFIED"});}}});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const r=await postJson(runtime,"/api/exports/audio",{mediaId:source.id,format:"wav",expectedSourceHash:"a".repeat(64)});
+ assert.equal(request.expectedSourceHash,"a".repeat(64));assert.equal(r.status,409);assert.match(JSON.stringify(r.body),/SOURCE_UNVERIFIED/);assert.doesNotMatch(JSON.stringify(r.body),/private path/);
+});
+
+test("stemless verify-only relink accepts a matching upload after original bytes recover without attaching stems",async t=>{
+ const runtime=await startTestServer(t);
+ const originalBytes=studyWav([220]);
+ const old=await uploadFixture(runtime,"old.wav",originalBytes);
+ const target=await uploadFixture(runtime,"new.wav",originalBytes);
+ const different=await uploadFixture(runtime,"different.wav",studyWav([440]));
+ const storage=runtime.storage,oldPath=storage.resolveMedia(old.id).path;
+ const content_sha256=require("node:crypto").createHash("sha256").update(originalBytes).digest("hex");
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{...old,content_sha256},chart:{bars:[{start:0,chord:"C"}]}});
+ fs.writeFileSync(oldPath,studyWav([440]));
+ const reopened=await fetch(runtime.url+"/api/sessions/"+saved.id).then(r=>r.json());
+ assert.equal(reopened.session.audio.exists,false);
+ fs.writeFileSync(oldPath,originalBytes);
+ const route="/api/sessions/"+saved.id+"/relink-stems";
+ assert.equal((await postJson(runtime,route,{mediaId:target.id,verifyOnly:true})).status,200);
+ assert.notEqual((await postJson(runtime,route,{mediaId:different.id,verifyOnly:true})).status,200);
+ assert.notEqual((await postJson(runtime,route,{mediaId:target.id})).status,200);
+ assert.throws(()=>storage.resolveStudySources(target.id,["bass"]),/unavailable/);
+});
+
+for(const route of ["/api/exports/chart","/api/exports/audio","/api/preview"])test("disconnected "+route+" does not retain unpublished generated media",async t=>{
+ let release,notify;
+ const gated=(path, result)=>new Promise(resolve=>{release=()=>{fs.writeFileSync(path,"generated bytes");resolve(result);};notify();});
+ const runtime=await startTestServer(t,{services:{
+  exportChart:({outputPath})=>gated(outputPath,{ok:true}),
+  exportAudioTrack:({outputPath})=>gated(outputPath,{ok:true}),
+  processAudioPreview:()=>{const generated=path.join(runtime.root,"disposable-preview.wav");return gated(generated,{path:generated,tempoRate:1});}
+ }});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const dir=path.join(runtime.root,"data","generated");
+ const input=fs.readFileSync(runtime.storage.resolveMedia(source.id).path);
+ // Preexisting published generated item must survive.
+ const priorPath=path.join(runtime.root,"prior.wav");fs.writeFileSync(priorPath,"prior");
+ const prior=await runtime.storage.registerExisting({sourcePath:priorPath,kind:"export",originalName:"prior.wav"});
+ const priorEntries=fs.readdirSync(dir).sort();
+ const payload=route.endsWith("/chart")?{format:"txt",chart:{title:"test",bars:[]}}:route.endsWith("/audio")?{format:"wav",mediaId:source.id}:{mediaId:source.id,semitones:2};
+ {
+  const body=Buffer.from(JSON.stringify(payload)),started=new Promise(resolve=>notify=resolve);
+  const req=http.request(runtime.url+route,{method:"POST",headers:{"Content-Type":"application/json","Content-Length":body.length}});
+  const ended=new Promise(resolve=>{req.on("error",resolve);req.on("close",resolve);});
+  req.end(body);await started;req.destroy();await ended;
+  await new Promise(resolve=>setTimeout(resolve,30));release();
+  for(let i=0;i<50 && runtime.queue.state().active;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  await new Promise(resolve=>setTimeout(resolve,30));assert.deepEqual(fs.readdirSync(dir).sort(),priorEntries,route);
+  assert.equal(fs.existsSync(path.join(runtime.root,"disposable-preview.wav")),false);
+ }
+ assert.deepEqual(fs.readFileSync(runtime.storage.resolveMedia(source.id).path),input);
+ assert.ok(runtime.storage.resolveMedia(prior.id));
+});
+
+test("disconnect after export or preview registration rolls back only the new unpublished receipt",async t=>{
+ const runtime=await startTestServer(t,{services:{
+  async exportChart({outputPath}){fs.writeFileSync(outputPath,"chart data");return {ok:true};},
+  async processAudioPreview(){const generated=path.join(runtime.root,"preview.wav");fs.writeFileSync(generated,"preview data");return {path:generated};}
+ }});
+ const source=await uploadFixture(runtime,"source.wav",studyWav([220]));
+ const dir=path.join(runtime.root,"data","generated");
+ for(const [route,method,payload] of [["/api/exports/chart","registerExisting",{format:"txt",chart:{title:"test",bars:[]}}],["/api/preview","normalizeMedia",{mediaId:source.id}]]){
+  const original=runtime.storage[method];let release,notify;
+  const ready=new Promise(resolve=>notify=resolve);
+  runtime.storage[method]=async(...args)=>{const result=await original(...args);await new Promise(resolve=>{release=resolve;notify();});return result;};
+  const body=Buffer.from(JSON.stringify(payload));
+  const req=http.request(runtime.url+route,{method:"POST",headers:{"Content-Type":"application/json","Content-Length":body.length}});
+  const ended=new Promise(resolve=>{req.on("error",resolve);req.on("close",resolve);});
+  req.end(body);await ready;
+  assert.equal(fs.readdirSync(dir).length,2);
+  req.destroy();await ended;await new Promise(resolve=>setTimeout(resolve,30));release();
+  for(let i=0;i<40 && fs.readdirSync(dir).length;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(fs.readdirSync(dir),[]);
+  runtime.storage[method]=original;
+ }
+ assert.ok(runtime.storage.resolveMedia(source.id));
+});

@@ -1,12 +1,13 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {loadScript}=require('./helpers/load-script');
+const {savedAudioFingerprint,isOriginalSourceUnverified}=loadScript('src/renderer/actions.js',['savedAudioFingerprint','isOriginalSourceUnverified']);
 const {preserveTrackReviews}=loadScript('src/renderer/transcription-review.js',['preserveTrackReviews']);
 
 function setup(analyzeDrums){
   const state={audio:{path:'song'},chart:{bars:[{chord:'C/E',lyrics:'edited'}],stems:{ok:true,stems:[{name:'drums',path:'stem'}]},drums:{ok:true,events:[]}}};
   const noop=()=>{};
-  const ctx={state,StemManifest:require("../../src/renderer/stem-manifest"),elements:{},window:{chordPilot:{analyzeDrums}},hasChart:()=>true,setStatus:noop,appendLog:noop,addJob:noop,finishJob:noop,
+  const ctx={state,savedAudioFingerprint,isOriginalSourceUnverified,StemManifest:require("../../src/renderer/stem-manifest"),elements:{},window:{chordPilot:{analyzeDrums}},hasChart:()=>true,setStatus:noop,appendLog:noop,addJob:noop,finishJob:noop,
     setAnalysisActive:active=>{state.isAnalyzing=active;},updateButtons:noop,renderBars:noop,renderStems:noop,renderHome:noop,showErrorDialog:noop};
   return {state,...loadScript('src/renderer/drum-actions.js',['analyzeDrums','hasDrumStem'],ctx)};
 }
@@ -67,4 +68,10 @@ test("full/chord reanalysis preserves drum reviews with exact bounds and archive
  assert.equal(changed.drums.stale,true);
  assert.deepEqual(JSON.parse(JSON.stringify(changed.drums.previous_reviews)),[{start:0,end:2,review:entry}]);
  assert.equal(changed.bars[0].transcription_review,undefined);
+});
+
+test("late drum result cannot apply after source is invalidated without a project switch",async()=>{
+ let finish; const app=setup(()=>new Promise(resolve=>finish=resolve)),old=app.state.chart.drums;
+ const job=app.analyzeDrums();app.state.audio.exists=false;finish({ok:true,events:[{time:0,instrument:"snare"}]});await job;
+ assert.equal(app.state.chart.drums,old);
 });

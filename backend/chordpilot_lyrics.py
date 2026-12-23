@@ -184,10 +184,15 @@ def apply_lyrics_to_bars(bars: list[dict[str, Any]], lines: list[dict[str, Any]]
 
     groups: list[list[str]] = [[] for _bar in bars]
     for line in lines:
-        text = clean_lyric_text(line.get("text", ""))
-        if not text:
+        if not isinstance(line, dict):
             continue
-        midpoint = (float(line.get("start", 0.0)) + float(line.get("end", line.get("start", 0.0)))) / 2.0
+        text = clean_lyric_text(line.get("text", ""))
+        start, end = line.get("start"), line.get("end")
+        if (not text or not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                and math.isfinite(value) for value in (start, end))
+                or end < start):
+            continue
+        midpoint = (start + end) / 2.0
         index = bar_index_at_time(bars, midpoint, duration)
         if index is not None:
             groups[index].append(text)
@@ -206,7 +211,9 @@ def bar_index_at_time(bars: list[dict[str, Any]], seconds: float, duration: floa
         end = float(bars[index + 1].get("start", duration) or duration) if index + 1 < len(bars) else duration
         if seconds >= start and seconds < max(start, end):
             return index
-    return len(bars) - 1 if bars else None
+    # The exact recording endpoint belongs to the last measure; a line
+    # outside the analyzed chart must not be forced into an unrelated bar.
+    return len(bars) - 1 if bars and seconds == duration and seconds >= float(bars[-1].get("start", 0.0)) else None
 
 
 def lyrics_unavailable(error: str) -> dict[str, Any]:

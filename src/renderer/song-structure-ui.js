@@ -8,8 +8,9 @@ async function refreshSongStructure() {
   const basis=JSON.stringify(grid);
   setAnalysisActive(true,'Detecting song structure…');renderSongStructureControls();
   try {
-    const result=await window.chordPilot.analyzeStructure({audioPath:audio.path,grid});
-    if(state.chart!==chart || state.audio!==audio)return;
+    const expectedSourceHash=savedAudioFingerprint(audio,chart);
+    const result=await window.chordPilot.analyzeStructure({audioPath:audio.path,grid,...(expectedSourceHash?{expectedSourceHash}:{})});
+    if(state.chart!==chart || state.audio!==audio || audio.exists===false)return;
     if(basis!==JSON.stringify(currentGrid())){
       setStatus('Bar timing changed during structure analysis. Run it again on the current grid.');return;
     }
@@ -23,7 +24,7 @@ async function refreshSongStructure() {
     SongStructure.project(chart);renderBars();
     setStatus(`Detected ${result.analysis.segments.length} sections · experimental${chart.structure.manual_segments ? ' · your section edits remain active' : ''}`);
   } catch(error) {
-    if(state.chart===chart && state.audio===audio){setStatus(error.message);appendLog(`structure: ${error.message}`);}
+    if(state.chart===chart && state.audio===audio){if(isOriginalSourceUnverified(error))markOriginalSourceUnverified();setStatus(error.message);appendLog(`structure: ${error.message}`);}
   } finally {
     setAnalysisActive(false);renderSongStructureControls();
   }

@@ -263,6 +263,20 @@ function finishChartLayout(preview=elements.chartPreview,registerPlayback=true) 
   if(registerPlayback)registerChartPlayback();
 }
 
+// A printed form control shows only the text inside its scroll viewport.
+// Mirror live values as wrapping text without changing the editor or chart.
+function setTablePrintValues(printing) {
+  if (!printing) {
+    for (const cell of elements.barsBody.querySelectorAll("[data-print-value]")) delete cell.dataset.printValue;
+    return;
+  }
+  if (state.chartRenderer !== "table") return;
+  for (const cell of elements.barsBody.querySelectorAll("td")) {
+    const fields = cell.querySelectorAll("input, textarea");
+    if (fields.length) cell.dataset.printValue = Array.from(fields, field => field.value).filter(Boolean).join("\n");
+  }
+}
+
 async function prepareChartPrint(stillCurrent = () => true) {
   if (!hasChart() || !stillCurrent()) return;
   if (state.chartRenderer !== 'table' && elements.chartPreview?.clientWidth === 0) {
@@ -286,13 +300,15 @@ async function prepareChartPrint(stillCurrent = () => true) {
     // ChordPro is a text chart. Wrap the long lines at measure boundaries for
     // ordinary A4 paper instead of enlarging the printing surface indefinitely.
     if(state.chartRenderer==='chordpro')preview.style.setProperty('--chart-paper-width','700px');
-    const width = Math.max(700, parseFloat(preview.style.getPropertyValue('--chart-paper-width')) || 700);
+    // The nine table columns need landscape paper, independent of the previous score.
+    const width = state.chartRenderer === 'table' ? 1000
+      : Math.max(700, parseFloat(preview.style.getPropertyValue('--chart-paper-width')) || 700);
     let style = document.getElementById('chartPageSize');
     if (!style) { style = document.createElement('style'); style.id = 'chartPageSize'; document.head.append(style); }
     const required=Math.ceil(width*25.4/96+24);
     const paper=required<=210 ? [210,297] : required<=297 ? [297,210] : required<=420 ? [420,297] : [required,297];
     const margins=Number.isFinite(alphaWidth)||state.chartRenderer==='ireal'?'10mm 12mm':'12mm';
-    style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; }`;
+    style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; background: white; }`;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   } catch (error) {
     if (stillCurrent() && typeof setCompactChartPrinting === 'function') setCompactChartPrinting(false);

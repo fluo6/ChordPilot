@@ -8,6 +8,7 @@ function createSessionFiles({ dialog, getWindow, getServices, preferencesPath, f
     { name: "JSON", extensions: ["json"] }
   ];
   let lastFolder;
+  let openRequest = 0;
   try { lastFolder = JSON.parse(fs.readFileSync(preferencesPath, "utf8")).lastSessionFolder; } catch (_) {}
 
   function folder() {
@@ -43,17 +44,25 @@ function createSessionFiles({ dialog, getWindow, getServices, preferencesPath, f
   }
 
   async function open() {
+    const request = ++openRequest;
     const result = await dialog.showOpenDialog(getWindow(), {
       title: "Open ChordPilot Session",
       defaultPath: folder(),
       properties: ["openFile"],
       filters: [...filters, { name: "All Files", extensions: ["*"] }]
     });
-    return result.canceled || !result.filePaths?.length ? null : openPath(result.filePaths[0]);
+    return result.canceled || !result.filePaths?.length || request !== openRequest
+      ? null : readCurrent(result.filePaths[0], request);
   }
 
-  async function openPath(file) {
-    return getServices().readSessionFile(file);
+  async function readCurrent(file, request) {
+    const current = () => request === openRequest;
+    const result = await getServices().readSessionFile(file, { shouldCommit: current });
+    return current() ? result : null;
+  }
+
+  function openPath(file) {
+    return readCurrent(file, ++openRequest);
   }
 
   return { save, open, openPath };

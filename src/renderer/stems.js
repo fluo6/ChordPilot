@@ -67,9 +67,11 @@ function stemMixSnapshot() {
   const live = state.stemPlayers.length > 0;
   const players = new Map(memory?.players || []);
   const laneModes = new Map(memory?.laneModes || []);
+  const laneParents = new Map(memory?.laneParents || []);
   for (const player of state.stemPlayers) {
     players.set(player.stem.name, { muted: player.muted, volume: player.volume });
     laneModes.set(player.stem.name, player.lane?.mode || (player.isExtra ? "solo" : "base"));
+    if (player.lane?.mode === "component" && player.lane.parent) laneParents.set(player.stem.name, player.lane.parent);
   }
   // A transformed set can omit an optional audition lane. Remember the choice
   // for the original while playing only the media available in this preview.
@@ -78,12 +80,16 @@ function stemMixSnapshot() {
   return {
     soloStem: (live ? state.soloStem || unavailableSolo : memory?.soloStem) || null,
     active: Boolean(live ? state.useStemMixPlayback : memory?.active),
-    players, laneModes
+    players, laneModes, laneParents
   };
 }
 
 function stemLaneModes(stemsResult) {
   return new Map((StemManifest.withStemManifest(stemsResult)?.manifest?.lanes || []).map(lane => [lane.id, lane.mode]));
+}
+function stemLaneParents(stemsResult) {
+  return new Map((StemManifest.withStemManifest(stemsResult)?.manifest?.lanes || [])
+    .filter(lane => lane.mode === "component" && lane.parent).map(lane => [lane.id, lane.parent]));
 }
 
 // A lane can be absent from a newly prepared manifest. A syntactically
@@ -103,7 +109,8 @@ function stemMixerSettings(stemsResult) {
     // Only an explicit missing-lane restriction needs to survive an omitted
     // bundle. Keep its previous mode without inventing a playback lane.
     if (!known && (!current.active || !validSoloId(id) || !restrictedStemSetting(mode, pref))) continue;
-    lanes.push({ id, ...(!known ? { mode } : {}), ...(mode === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
+    const parent = mode === "component" ? current.laneParents.get(id) : null;
+    lanes.push({ id, ...(!known ? { mode, ...(validSoloId(parent) ? { parent } : {}) } : {}), ...(mode === "solo" ? {} : { muted: Boolean(pref.muted) }), volume: Math.min(1, Math.max(0, pref.volume)) });
   }
   return { version: 1, active: current.active, solo: allowed.has(current.soloStem) || (current.active && validSoloId(current.soloStem)) ? current.soloStem : null, lanes };
 }
@@ -112,16 +119,25 @@ function restoreStemMixer(value, stemsResult) {
   state.stemMixMemory = null;
   if (value?.version !== 1) return;
   const allowed = stemLaneModes(stemsResult);
+  const laneParents = stemLaneParents(stemsResult);
   const players = new Map();
   for (const row of Array.isArray(value.lanes) ? value.lanes : []) {
     if (!validSoloId(row?.id) || !Number.isFinite(row.volume)) continue;
     const mode = allowed.get(row.id) || (["base","component"].includes(row.mode) ? row.mode : null);
     if (!mode || (mode !== "solo" && typeof row.muted !== "boolean")) continue;
     if (!allowed.has(row.id) && (value.active !== true || !restrictedStemSetting(mode, row))) continue;
+    if (mode === "component" && !laneParents.has(row.id)) {
+      // Version-one saves written before parent persistence omitted the
+      // canonical decomposition parent. Do not guess for unknown parts.
+      const inferred = ["piano","guitar","other_residual"].includes(row.id) ? "other"
+        : ["vocals_lead","vocals_backing"].includes(row.id) ? "vocals" : null;
+      const parent = validSoloId(row.parent) && row.parent !== row.id ? row.parent : inferred;
+      if (parent) laneParents.set(row.id, parent);
+    }
     allowed.set(row.id, mode);
     players.set(row.id, { muted: mode !== "solo" && row.muted, volume: Math.max(0, Math.min(1, row.volume)) });
   }
-  state.stemMixMemory = { soloStem: allowed.has(value.solo) || (value.active === true && validSoloId(value.solo)) ? value.solo : null, active: value.active === true, players, laneModes: allowed };
+  state.stemMixMemory = { soloStem: allowed.has(value.solo) || (value.active === true && validSoloId(value.solo)) ? value.solo : null, active: value.active === true, players, laneModes: allowed, laneParents };
 }
 
 function isSourcePlaybackMode() {
@@ -168,6 +184,7 @@ function clearMissingMixRestriction(name) {
   if (!missingRestrictedMixLanes().includes(name)) return false;
   state.stemMixMemory?.players.delete(name);
   state.stemMixMemory?.laneModes?.delete(name);
+  state.stemMixMemory?.laneParents?.delete(name);
   applyStemMix();
   return true;
 }
@@ -231,7 +248,8 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   const lanes = new Map((StemManifest.withStemManifest(stemsResult).manifest?.lanes || [])
     .map(lane => [lane.id, lane]));
   state.stemMixMemory = { ...previousMix, previewOmittedSolo: false,
-    laneModes: new Map([...(previousMix.laneModes || []), ...[...lanes].map(([name,lane])=>[name,lane.mode])]) };
+    laneModes: new Map([...(previousMix.laneModes || []), ...[...lanes].map(([name,lane])=>[name,lane.mode])]),
+    laneParents: new Map([...(previousMix.laneParents || []), ...stemLaneParents(stemsResult)]) };
   state.useStemMixPlayback = Boolean(previousMix.active);
   const stems = StemManifest.preferredRows(stemsResult.stems);
   const previewStems = previewStemByName();
@@ -399,8 +417,24 @@ function setStemVolume(player, value) {
   return applyStemMix();
 }
 
+function audibleStemPlayers(solo = state.soloStem) {
+  // An active missing component is still a restriction. Its combined parent
+  // would put the muted sibling back into the mix after a timeline rebuild.
+  const missingParents = new Set(!solo && state.useStemMixPlayback
+    ? [...(state.stemMixMemory?.players || [])].filter(([name, setting]) =>
+      !state.stemPlayers.some(player => player.stem.name === name) &&
+      !(state.stemMixMemory?.previewOmittedSolo && state.stemMixMemory.soloStem === name) &&
+      state.stemMixMemory?.laneModes?.get(name) === "component" && !setting.muted)
+      .map(([name]) => state.stemMixMemory?.laneParents?.get(name)) : []);
+  // A legacy custom component with no known parent cannot safely fall back
+  // to any combined lane. Keep the explicit restriction until cleared.
+  if (missingParents.has(undefined)) return [];
+  return StemManifest.mixStemPlayers(state.stemPlayers, solo)
+    .filter(player => !missingParents.has(player.stem.name));
+}
+
 function isStemAudible(player) {
-  return StemManifest.mixStemPlayers(state.stemPlayers, state.soloStem).includes(player);
+  return audibleStemPlayers().includes(player);
 }
 
 function updateStemControlState(player, solo) {
@@ -426,7 +460,7 @@ function applyStemMix() {
     return;
   }
 
-  const audiblePlayers = StemManifest.mixStemPlayers(state.stemPlayers, solo);
+  const audiblePlayers = audibleStemPlayers(solo);
   // The full recording cannot honor explicit mix mutes, changed lane gains, or a selected component.
   // Only an unrestricted normal mix may fall back to that recording.
   const restrictedMix = state.stemPlayers.some(player =>

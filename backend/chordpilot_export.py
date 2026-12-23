@@ -113,8 +113,10 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
     """Map original seconds to quarter-note offsets, following beat_times when available."""
     denominator = beat_type or parse_time_signature(chart.get("time_signature", "4/4"))[1]
     beat_scale = 4.0 / denominator
-    beats = sorted({float(value) for value in chart.get("beat_times", [])
-                    if isinstance(value, (int, float)) and math.isfinite(float(value))})
+    raw_beats = chart.get("beat_times")
+    beats = sorted({float(value) for value in raw_beats
+                    if isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and math.isfinite(float(value))}) if isinstance(raw_beats, (list, tuple)) else []
     if (bar_end is not None and measure_beats in (6, 9, 12) and denominator == 8
             and beats and any(abs(t - bar_start) <= .04 for t in beats)
             and any(abs(t - bar_end) <= .04 for t in beats)):
@@ -313,7 +315,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
 
 def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, contour) -> None:
     if format_key == "txt":
-        destination.write_text(render_txt(chart), encoding="utf8")
+        destination.write_text(render_txt(chart), encoding="utf8", errors="backslashreplace")
     elif format_key == "csv":
         write_csv(chart, destination)
     elif format_key == "json":
@@ -376,7 +378,7 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
     if has_timed_events:
         fields.append("end")
     fields.extend(["repeat_start", "repeat_end", "notes", "confidence"])
-    with destination.open("w", newline="", encoding="utf8") as handle:
+    with destination.open("w", newline="", encoding="utf8", errors="backslashreplace") as handle:
         writer = csv.DictWriter(
             handle,
             fieldnames=fields,

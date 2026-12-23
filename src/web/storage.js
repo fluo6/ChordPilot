@@ -582,6 +582,20 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
   }
 
+  // Roll back only records created by an upload whose ID was never returned.
+  // This is an internal receipt, not a client-facing delete endpoint.
+  function discardUnpublishedMedia(media) {
+    const id = assertUuid(media.id, "media");
+    const directoryKey = directoryKeyForKind(media.kind);
+    const directory = ensureDirectory(directoryKey);
+    const extension = normalizeExtension(media.extension);
+    const filename = extension === "json" ? `${id}.data.json` : `${id}.${extension}`;
+    const file = path.join(directory, filename);
+    if (media.path && path.resolve(media.path) !== file) throw new StorageError("INVALID_MEDIA_FILE", "Stored media is unavailable.");
+    removeOwnedFile(directoryKey, file);
+    removeOwnedFile(directoryKey, path.join(directory, `${id}.json`));
+  }
+
   async function registerExisting({ sourcePath, originalName, kind = "generated", copy = true } = {}) {
     if (!readableMediaFile(sourcePath)) {
       throw new StorageError("SOURCE_FILE_MISSING", "The source media file is unavailable.");
@@ -840,7 +854,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return { id, createdAt: record.createdAt, session: publicValue };
   }
 
-  async function relinkSavedStems(sessionId, mediaId) {
+  async function relinkSavedStems(sessionId, mediaId, { verifyOnly = false } = {}) {
     const saved = readStoredSession(sessionId);
     if (!saved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
     const expected = savedSourceHash(saved.session);
@@ -866,7 +880,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       }
     }
     const original = sessionMediaRecord(saved.session.audio, "source");
-    if (original) {
+    if (original && !verifyOnly) {
       let originalMatches = !expected;
       if (expected) {
         try { originalMatches = await audioContentHash(original.path) === expected; }
@@ -884,6 +898,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
     const latestSaved = readStoredSession(sessionId);
     if (!latestSaved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
+    if (verifyOnly) return;
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
       throw new StorageError("STEM_TAKE_EXISTS", "The chosen recording already has a prepared take.");
@@ -994,6 +1009,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     createTempPath,
     createGeneratedPath,
     commitMedia,
+    discardUnpublishedMedia,
     registerExisting,
     resolveMedia,
     publicMedia,

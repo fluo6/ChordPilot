@@ -3481,9 +3481,26 @@ table {
   #chartPreview > .chordpro-chart { line-height: 1.22; padding: 6px; }
   #chartPreview .measure-grid-row:nth-last-of-type(2),
   #chartPreview .chordpro-system:nth-last-child(2) { break-after: avoid; page-break-after: avoid; }
-  #barsTable { min-width: 0; width: 100%; color: #171717; }
-  #barsTable tr { break-inside: avoid; }
-  #barsTable input, #barsTable button { color: #171717 !important; background: white !important; }
+  #barsTable { table-layout: fixed; min-width: 0; width: 100%; color: #171717; }
+  #barsTable tr { break-inside: avoid; background: white; outline: none; }
+  #barsTable th, #barsTable td {
+    display: table-cell; min-width: 0; padding: 4px 5px; vertical-align: top;
+    color: #171717; border-bottom: 1px solid #ccd2d6; font-size: 9pt;
+    line-height: 1.3; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  #barsTable th { position: static; background: #e6edef; }
+  #barsTable th:nth-child(1) { width: 5%; }
+  #barsTable th:nth-child(2) { width: 12%; }
+  #barsTable th:nth-child(3) { width: 19%; }
+  #barsTable th:nth-child(4), #barsTable th:nth-child(5), #barsTable th:nth-child(6) { width: 7%; }
+  #barsTable th:nth-child(7) { width: 19%; }
+  #barsTable [data-print-value] :is(input, textarea) { display: none; }
+  #barsTable [data-print-value]::before { content: attr(data-print-value); }
+  #barsTable td:nth-child(3)::before { font-weight: bold; }
+  #barsTable .bar-chord-event {
+    color: #374858; border: 0; background: none; min-height: 0; padding: 0 4px 0 0;
+    font: inherit; font-size: 8pt; white-space: normal; overflow-wrap: anywhere;
+  }
 }
 
 .chordpro-chart {

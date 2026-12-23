@@ -67,3 +67,26 @@ test("full and targeted song analysis wait for an active Passage Lab request",as
   await pending;assert.equal(launched,undefined);
  }
 });
+
+test("full and targeted reanalysis forward the saved recording fingerprint",async()=>{
+ for(const fresh of [true,false]){
+  const f=fixture(fresh),hash="a".repeat(64);f.state.audio.content_sha256=hash;
+  let args;
+  f.api.context.window.chordPilot.analyze=async(...x)=>{args=x;throw Error("decoder");};
+  if(fresh)await f.api.analyzeAudio();else await f.api.runAnalysisWithOptions({}, "Working","Refresh");
+  assert.equal(args[3],hash);
+ }
+});
+
+test("full and targeted analysis cannot commit after the same source becomes unverified",async()=>{
+ for(const targeted of [true,false]){
+  const f=fixture(false),chart=f.state.chart;
+  const pending=targeted?f.api.runAnalysisWithOptions({}, "Working","Refresh"):f.api.analyzeAudio();
+  f.state.audio.exists=false;
+  f.finish().resolve({bars:[],title:"wrong result"});
+  const result=await pending;
+  assert.equal(f.state.chart,chart);assert.equal(f.state.audio.exists,false);
+  if(targeted)assert.equal(result,null);
+  assert.equal(f.state.isAnalyzing,false);
+ }
+});

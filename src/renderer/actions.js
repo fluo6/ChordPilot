@@ -35,6 +35,32 @@ function savedAudioFingerprint(audio, chart) {
     .find(value => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value));
 }
 
+function isOriginalSourceUnverified(error) {
+  return error?.code === "SOURCE_UNVERIFIED" || /The original recording changed or is unavailable\. Relink the original recording\./i.test(String(error?.message || ""));
+}
+
+// Preserve saved music and source-clock position while disconnecting the
+// recording that just failed verification. Do not clear the saved stem mix.
+function markOriginalSourceUnverified() {
+  if (!state.audio || state.audio.exists === false) return;
+  state.unlinkedSourceTime ??= (Number(elements.audioPlayer.currentTime) || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+  const wasPreview = Boolean(state.audioPreview);
+  state.audio.exists = false;
+  state.audioPreview = null;
+  elements.audioPlayer.pause();
+  if (typeof pauseStems === "function") pauseStems();
+  if (typeof stopStudyPlayback === "function") stopStudyPlayback();
+  if (typeof stopTranscriptionListen === "function") stopTranscriptionListen();
+  if (typeof stopMetronome === "function") stopMetronome();
+  elements.audioPlayer.removeAttribute("src");
+  elements.audioPlayer.load?.();
+  if (wasPreview) renderStems(state.chart?.stems);
+  elements.analyzeBtn.disabled = true;
+  updateProjectIdentity("Original recording unverified; relink audio.");
+  updateAudioPreviewState();
+  if (typeof updateButtons === "function") updateButtons();
+}
+
 function captureProjectScope() {
   if (typeof state === "undefined") return () => true;
   const { audio, chart, sessionPath } = state;
@@ -147,9 +173,9 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   }
   // In the browser a new upload has a new server-owned ID. A saved session
   // can carry live stems even when its original source file is missing.
-  if (state.sessionPath && state.chart?.stems?.ok && window.chordPilot.relinkSavedStems) {
+  if (state.sessionPath && (state.chart?.stems?.ok || expectedHash) && window.chordPilot.relinkSavedStems) {
     try {
-      await window.chordPilot.relinkSavedStems(state.sessionPath, audio.path);
+      await window.chordPilot.relinkSavedStems(state.sessionPath, audio.path, { verifyOnly: !state.chart?.stems?.ok });
     } catch (error) {
       if (!stillCurrent()) return false;
       if (/does not match the saved recording fingerprint/i.test(error.message)) {
@@ -214,9 +240,12 @@ async function applyAudioPreview(options = {}) {
   const identity = rows => JSON.stringify(rows.map(row=>[row.name,StemManifest.takeIdentity(row)]).sort((a,b)=>a[0].localeCompare(b[0])));
   const inputs = identity(inputStems);
   const sameProject = () => request === audioPreviewRequest && state.audio === audio && state.chart === chart;
-  const current = () => sameProject() && (Number(chart.key_offset) || 0) === chartSemitones
+  const sameInputs = () => sameProject() && (Number(chart.key_offset) || 0) === chartSemitones
     && (Number(chart.key_offset) || 0) + tuningSemitones() === semitones && audioTempoRate() === tempoRate
     && identity(audioPreviewStemSources(chart)) === inputs;
+  // Another source-dependent job can invalidate the original while the
+  // encoder is finishing derived lanes. A verified relink is required.
+  const current = () => sameInputs() && (sourceMissing || audio.exists !== false);
   const finishLoading = beginLoading("Rendering audio preview...");
   state.audioPreviewBusy = true;
   updateAudioPreviewState();
@@ -224,7 +253,7 @@ async function applyAudioPreview(options = {}) {
 
   try {
     if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
-    const result = await processAudioPreviewBundle(audio.path, inputStems, semitones, tempoRate, current);
+    const result = await processAudioPreviewBundle(audio.path, inputStems, semitones, tempoRate, current, savedAudioFingerprint(audio, chart));
     if (!current()) {
       if (sameProject()) setStatus("Preview inputs changed while encoding. Apply the preview again.");
       return;
@@ -263,6 +292,7 @@ async function applyAudioPreview(options = {}) {
     setStatus(`Audio preview applied: ${chartSemitones > 0 ? "+" : ""}${chartSemitones} semitones, ${tuningText}, ${tempoRate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}x tempo`);
   } catch (error) {
     if (!current()) return;
+    if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
     if (options.silentMissingSource && isMissingAudioPreviewSourceError(error)) {
       setStatus("Chart transposed; source audio is unavailable for preview.");
       return;
@@ -270,9 +300,9 @@ async function applyAudioPreview(options = {}) {
     if (!options.relinkAttempted && isMissingAudioPreviewSourceError(error)) {
       let linkedAudio;
       try {
-        linkedAudio = await relinkAudioSourceForPreview(current);
+        linkedAudio = await relinkAudioSourceForPreview(sameInputs);
       } catch (chooserError) {
-        if (current()) {
+        if (sameInputs()) {
           setStatus(chooserError.message);
           showErrorDialog("Audio Preview Error", chooserError.message);
         }
@@ -301,9 +331,9 @@ function audioPreviewStemSources(chart = state.chart) {
   ]).filter(stem => stem.path && StemManifest.usable(stem)).map(stem => ({ ...stem }));
 }
 
-async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate, stillCurrent = () => true) {
+async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate, stillCurrent = () => true, expectedSourceHash) {
   const previewInputs = Array.isArray(stems) ? stems.filter((stem) => stem?.path) : [];
-  const mixResult = await window.chordPilot.processAudio({ audioPath, semitones, tempoRate });
+  const mixResult = await window.chordPilot.processAudio({ audioPath, semitones, tempoRate, expectedSourceHash });
   if (!stillCurrent()) return mixResult;
   async function renderPreviewStem(stem) {
     try {
@@ -372,7 +402,7 @@ function resetAudioPreview() {
 
 function isMissingAudioPreviewSourceError(error) {
   const message = String(error?.message || error || "");
-  return error?.code === "MEDIA_NOT_FOUND" || /Choose an audio file before applying audio preview/i.test(message);
+  return error?.code === "MEDIA_NOT_FOUND" || isOriginalSourceUnverified(error) || /Choose an audio file before applying audio preview/i.test(message);
 }
 
 function changeKeyWithAudioPreview(changeKey, previewAudio = applyAudioPreview) {
@@ -471,8 +501,8 @@ async function analyzeAudio(settings = {}) {
     const options = collectAnalysisOptions();
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
-    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
-    if (state.audio !== sourceAudio || state.chart !== previousChart) {
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart));
+    if (state.audio !== sourceAudio || state.chart !== previousChart || sourceAudio.exists === false) {
       finishJob(job, `Analysis finished for the previous session: ${sourceAudio.name}`);
       return;
     }
@@ -516,6 +546,7 @@ async function analyzeAudio(settings = {}) {
     appendLog(`error: ${error.message}`);
     finishJob(job, `Analysis failed: ${error.message}`, "error");
     if (state.audio === sourceAudio && (state.chart === previousChart || state.chart === committedChart)) {
+      if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
       setStatus(error.message);
       showErrorDialog("Analysis Error", error.message);
     }
@@ -562,8 +593,8 @@ async function runAnalysisWithOptions(options, loadingText, jobText, validateRes
   const job = addJob(jobText, "running");
   setAnalysisActive(true, loadingText || jobText || "Analyzing...");
   try {
-    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options);
-    if (state.audio !== sourceAudio || state.chart !== sourceChart) {
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart));
+    if (state.audio !== sourceAudio || state.chart !== sourceChart || sourceAudio.exists === false) {
       finishJob(job, `${jobText} finished for the previous session`);
       return null;
     }
@@ -574,6 +605,7 @@ async function runAnalysisWithOptions(options, loadingText, jobText, validateRes
     appendLog(`error: ${error.message}`);
     finishJob(job, `${jobText} failed: ${error.message}`, "error");
     if (state.audio === sourceAudio && state.chart === sourceChart) {
+      if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
       setStatus(error.message);
       showErrorDialog(`${jobText} Error`, error.message);
     }
@@ -652,13 +684,18 @@ function applyLyricsReferenceToCurrentChart(lyricsResult) {
 
   const lines = Array.isArray(lyricsResult?.lines) ? lyricsResult.lines : [];
   lines.forEach((line) => {
-    const midpoint = ((Number(line.start) || 0) + (Number(line.end) || Number(line.start) || 0)) / 2;
-    const index = findActiveBarIndex(midpoint);
+    if (!line || !Number.isFinite(line.start) || !Number.isFinite(line.end) || line.end < line.start) return;
+    const midpoint = (line.start + line.end) / 2;
+    const duration = Number.isFinite(state.chart.duration) ? state.chart.duration : Infinity;
+    // Playhead highlighting has a 30 ms snap tolerance. Lyric ownership is
+    // exact on the source clock, like the backend's initial chart.
+    if (midpoint > duration) return;
+    const index = state.chart.bars.findLastIndex(bar => Number.isFinite(bar.start) && bar.start <= midpoint);
     const bar = state.chart.bars[index];
     if (!bar || bar.lyrics_source === "manual") {
       return;
     }
-    const text = String(line.text || "").trim();
+    const text = String(line.text || "").replace(/\s+/g, " ").trim();
     if (!text) {
       return;
     }
@@ -682,6 +719,7 @@ async function reanalyzeSection(section) {
   syncMetaToState();
   clearLog();
   const options = collectAnalysisOptions();
+  const current = captureProjectScope();
 
   if (section === "lyrics") {
     options.lyrics_enabled = true;
@@ -689,7 +727,7 @@ async function reanalyzeSection(section) {
     const result = await runAnalysisWithOptions(options, "Reanalysing lyrics...", "Reanalysing lyrics", result => {
       if (!result?.lyrics?.ok) throw Error(`Lyrics unavailable: ${result?.lyrics?.error || "no transcription backend"}. Previous lyrics were retained.`);
     });
-    if (!result) {
+    if (!result || !current() || state.audio.exists === false) {
       return;
     }
     applyLyricsReferenceToCurrentChart(result.lyrics);
@@ -714,7 +752,7 @@ async function reanalyzeSection(section) {
       }
       copyExistingLyricsToBars(candidate, previousChart);
     });
-    if (!result) {
+    if (!result || !current() || state.audio.exists === false) {
       return;
     }
     result.title = previousChart?.title || result.title;
@@ -1241,6 +1279,10 @@ async function exportAudioTrack(source) {
   }
 
   const current = captureProjectScope();
+  if (typeof state !== "undefined" && (source.sourcePath || source.path) === state.audio?.path) {
+    const expectedSourceHash = savedAudioFingerprint(state.audio, state.chart);
+    if (expectedSourceHash) source = {...source, expectedSourceHash};
+  }
   const protectedPaths = window.chordPilot.isWebRuntime ? [] : captureProjectExportPaths();
   if (protectedPaths.length) source = { ...source, protectedPaths };
   if (window.chordPilot.isWebRuntime) {
@@ -1257,6 +1299,7 @@ async function exportAudioTrack(source) {
     setStatus(result ? `Exported ${source.label || "audio"} as ${String(result.format || "audio").toUpperCase()}` : "Audio export cancelled");
   } catch (error) {
     if (!current()) return;
+    if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
     setStatus(error.message);
     showErrorDialog("Audio Export Error", error.message);
   } finally {
