@@ -88,3 +88,14 @@ test("late playback startup cannot begin an obsolete source, but unchanged sourc
   second.tick();
   assert.equal(second.isStudyPlaying(), true);
 });
+
+test("desktop study playback detects a changed local path even when an imported id stays the same", async () => {
+  const env = setup();
+  env.setSources({ other: { id: "imported-id", path: "take-a.wav", url: "file:///take-a.wav" } });
+  await env.playStudySelection({ loop: true });
+  env.setSources({ other: { id: "imported-id", path: "take-b.wav", url: "file:///take-b.wav" } });
+  env.players[0].events.timeupdate();
+  assert.equal(env.players[0].paused, true);
+  assert.equal(env.isStudyPlaying(), false);
+  assert.match(env.messages.at(-1), /source|take/i);
+});

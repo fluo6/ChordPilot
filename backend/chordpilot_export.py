@@ -406,9 +406,10 @@ def render_musicxml(chart: dict[str, Any]) -> str:
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")
 
 def _musicxml_symbol(symbol: str) -> str:
-    clean = (symbol or "").replace("♭", "b").replace("♯", "#").replace("−", "-")
+    clean = (symbol or "").strip().replace("♭", "b").replace("♯", "#").replace("−", "-").replace("–", "-")
     # The half-diminished sign already contains the seventh quality.
-    return re.sub(r"ø7(?=/|$)", "ø", clean)
+    clean = re.sub(r"ø7(?=/|$)", "ø", clean)
+    return re.sub(r"^([A-Ga-g][#b]?\s*)-(?=M[79](?:/|$))", r"\1m", clean)
 
 
 def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:

@@ -236,6 +236,9 @@ class ExportTests(unittest.TestCase):
             "Cø7": ("C", None, "half-diminished", None, None),
             "B♭Δ7": ("B", "-1", "major-seventh", None, None),
             "F♯7/A♯": ("F", "1", "dominant", "A", "1"),
+            "Cø7 ": ("C", None, "half-diminished", None, None),
+            "C–7": ("C", None, "minor-seventh", None, None),
+            "C-M7": ("C", None, "major-minor", None, None),
         }
         for symbol, expected in cases.items():
             with self.subTest(symbol=symbol):

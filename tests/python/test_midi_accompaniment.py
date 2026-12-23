@@ -66,11 +66,15 @@ class AccompanimentTests(unittest.TestCase):
         aliases = {"C-":"Cm", "C-7":"Cm7", "Cmin9":"Cm9", "Co":"Cdim",
                    "C°7":"Cdim7", "Cø":"Cm7b5", "C7(sus4)":"C7sus4",
                    "Cma7":"Cmaj7", "C7+5":"C7#5", "Abminor7/Eb":"Abm7/Eb",
-                   "Cm(maj7)":"Cmmaj7", "C−7":"Cm7", "Cø7":"Cm7b5"}
+                   "Cm(maj7)":"Cmmaj7", "C−7":"Cm7", "Cø7":"Cm7b5",
+                   "C-7b5":"Cm7b5", "C-7(b5)":"Cm7b5", "C−7♭5":"Cm7b5",
+                   "Cmin7b5":"Cm7b5", "CM7#11":"Cmaj7#11", "C-6/9":"Cm6/9",
+                   "C-add9":"Cmadd9", "C-maj7":"Cmmaj7", "C-M7":"Cmmaj7",
+                   "Cmi7":"Cm7", "C7(+5)":"C7#5", "C–7":"Cm7"}
         for alias, canonical in aliases.items():
             with self.subTest(alias=alias):
                 self.assertEqual(midi(alias), midi(canonical))
-        for unknown in ["C7oops", "Cmaj7garbage", "C-7garbage", "C6/9/F#garbage"]:
+        for unknown in ["C7oops", "Cmaj7garbage", "C-7garbage", "C6/9/F#garbage", "C-(foo)"]:
             with self.subTest(unknown=unknown):
                 with self.assertRaisesRegex(ValueError, "No supported chart chords"):
                     midi(unknown)

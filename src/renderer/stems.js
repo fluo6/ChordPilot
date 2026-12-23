@@ -148,10 +148,14 @@ function restrictedStemSetting(mode, setting) {
 // An unselected audition-only lane can use the existing fallback, but any
 // selected solo, mixed component, base mute or custom gain cannot use a full mix.
 function missingRestrictedPreviewStem(bundle, preview) {
-  if (!bundle?.ok) return null;
+  const mix = stemMixSnapshot();
+  if (!bundle?.ok) {
+    const activeSolo = state.soloStem || (mix.active ? mix.soloStem : null);
+    return validSoloId(activeSolo) ? activeSolo : null;
+  }
   const matches = new Map((preview?.stems?.stems || []).map(row => [row.name, row]));
   const baseRows = StemManifest.preferredRows(bundle.stems).filter(StemManifest.usable);
-  const mix = stemMixSnapshot(), modes = stemLaneModes(bundle);
+  const modes = stemLaneModes(bundle);
   const activeSolo = state.soloStem || mix.soloStem;
   const soloMode = modes.get(activeSolo);
   // Any selected or restored solo must stay intact: require a usable bundle

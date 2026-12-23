@@ -31,6 +31,7 @@ function sourceNeedsRelink() {
 }
 
 function captureProjectScope() {
+  if (typeof state === "undefined") return () => true;
   const { audio, chart, sessionPath } = state;
   return () => state.audio === audio && state.chart === chart && state.sessionPath === sessionPath;
 }
@@ -1132,8 +1133,10 @@ async function exportAudioTrack(source) {
     return;
   }
 
+  const current = captureProjectScope();
   if (window.chordPilot.isWebRuntime) {
     const format = await chooseWebAudioExportFormat(source.label);
+    if (!current()) return;
     if (!format) { setStatus("Audio export cancelled"); return; }
     source = { ...source, format };
   }
@@ -1141,8 +1144,10 @@ async function exportAudioTrack(source) {
   setStatus(`Exporting ${source.label || "audio"}...`);
   try {
     const result = await window.chordPilot.exportAudioTrack(source);
+    if (!current()) return;
     setStatus(result ? `Exported ${source.label || "audio"} as ${String(result.format || "audio").toUpperCase()}` : "Audio export cancelled");
   } catch (error) {
+    if (!current()) return;
     setStatus(error.message);
     showErrorDialog("Audio Export Error", error.message);
   } finally {

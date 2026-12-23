@@ -171,21 +171,18 @@ def _accompaniment(events):
     def voicing(symbol):
         if not isinstance(symbol, str):
             return ()
-        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj").replace("−", "-")
+        clean = re.sub(r"\s+", "", symbol).replace("♭", "b").replace("♯", "#").replace("Δ", "maj").replace("−", "-").replace("–", "-")
         parts = re.fullmatch(r"([A-Ga-g][#b]?)(.*?)(?:/([A-Ga-g][#b]?))?", clean)
         if not parts:
             return ()
         _, suffix, _ = parts.groups()
         # The recognition parser intentionally simplifies some unknown qualities.
         # Gate it on named formulas and exact aliases, never a guess.
-        suffix = re.sub(r"\(([#b]\d+)\)$", r"\1", suffix)
-        suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13",
-                  "maj": "", "min": "m", "sus": "sus4",
+        suffix = re.sub(r"\(([#b+]\d+)\)$", r"\1", suffix)
+        suffix = re.sub(r"^(?:minor|min|mi|-)(?=$|\d|add|maj|M|\()", "m", suffix)
+        suffix = {"M7": "maj7", "M9": "maj9", "M13": "maj13", "M7#11": "maj7#11",
+                  "maj": "", "major": "", "sus": "sus4",
                   "69": "6/9", "m69": "m6/9", "6add9": "6/9", "m6add9": "m6/9",
-                  "major": "", "minor": "m", "mi": "m", "-": "m",
-                  "-6": "m6", "-7": "m7", "-9": "m9", "-11": "m11",
-                  "min6": "m6", "min7": "m7", "min9": "m9", "min11": "m11",
-                  "minor6": "m6", "minor7": "m7", "minor9": "m9", "minor11": "m11",
                   "dom7": "7", "dominant7": "7", "ma7": "maj7",
                   "o": "dim", "o7": "dim7", "°": "dim", "°7": "dim7", "ø": "m7b5", "ø7": "m7b5",
                   "+": "aug", "7+5": "7#5", "7(sus4)": "7sus4", "9(sus4)": "9sus4",
