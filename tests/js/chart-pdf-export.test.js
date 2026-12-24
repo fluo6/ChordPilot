@@ -76,15 +76,16 @@ test('audio track export ignores late web format selection or completion after s
 });
 
 test('a second PDF request supersedes the first and owns printing cleanup',async()=>{
- const state={chart:{title:'Same project'},chartRenderer:'ireal'},wait=[],calls=[];
+ const state={chart:{title:'Same project'},chartRenderer:'table'},wait=[],calls=[],mirrors=[];
  const window={chordPilot:{isWebRuntime:false,exportChart:async(_,format,token)=>{calls.push(['native',token,window.chordPilotPrintScope?.(token)]);return {ok:true}}}};
  const {exportChart}=loadScript('src/renderer/actions.js',['exportChart'],{state,hasChart:()=>true,syncMetaToState(){},
    prepareChartPrint:()=>new Promise(resolve=>wait.push(resolve)),beginLoading:()=>()=>{},setStatus(){},showErrorDialog(){},
-   setCompactChartPrinting:v=>calls.push(['printing',v]),window});
+   setCompactChartPrinting:v=>calls.push(['printing',v]),setTablePrintValues:v=>mirrors.push(v),window});
  const first=exportChart('pdf'),second=exportChart('pdf');
- wait[0]();await first;assert.deepEqual(calls,[]);
+ wait[0]();await first;assert.deepEqual(calls,[]);assert.deepEqual(mirrors,[]);
  wait[1]();await second;assert.equal(calls.length,2);assert.equal(calls[0][0],'native');assert.equal(typeof calls[0][1],'string');assert.equal(calls[0][2],true);assert.deepEqual(calls[1],['printing',false]);
  assert.equal(window.chordPilotPrintScope?.(calls[0][1])??false,false);
+ assert.deepEqual(mirrors,[false]);
 });
 
 test('late native afterprint cannot reset a superseding export layout',()=>{
@@ -94,7 +95,7 @@ test('late native afterprint cannot reset a superseding export layout',()=>{
   const window={addEventListener:(name,fn)=>{handlers[name]=fn;}};
   let mirrorsCleared=0;
   const api=loadScript('src/renderer/chart-workspace.js',['setCompactChartPrinting','chartWorkspace'],{
-    state:{chartRenderer:'ireal',selectedIndex:0},
+    state:{chartRenderer:'table',selectedIndex:0},
     elements:{chartPreview:fakeEl(),editorView:fakeEl()},
     window,document:{querySelectorAll:()=>[],getElementById:()=>fakeEl()},
     localStorage:{getItem:()=>null},renderChartReasonPane(){},
@@ -108,10 +109,12 @@ test('late native afterprint cannot reset a superseding export layout',()=>{
   handlers.afterprint();
   assert.equal(api.chartWorkspace.printing,true);
   assert.equal(rafs.length,0);
-  assert.equal(mirrorsCleared,1);
+  assert.equal(mirrorsCleared,0);
   // B's own finally releases managed printing once it finishes/cancels.
   delete window.chordPilotPrintScope;
   api.setCompactChartPrinting(false);
   assert.equal(api.chartWorkspace.printing,false);
   assert.equal(rafs.length,1);
+  handlers.afterprint();
+  assert.equal(mirrorsCleared,1);
 });

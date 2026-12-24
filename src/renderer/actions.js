@@ -1255,6 +1255,7 @@ async function exportChart(format) {
   } finally {
     if (printSequence !== null && printSequence === pdfExportSequence) {
       delete window.chordPilotPrintScope;
+      if (typeof setTablePrintValues === 'function') setTablePrintValues(false);
       if (typeof setCompactChartPrinting==='function') setCompactChartPrinting(false);
     }
     finishLoading();
