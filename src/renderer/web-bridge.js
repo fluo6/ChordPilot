@@ -31,6 +31,13 @@
     const id = mediaId(value);
     const cover = value.cover && typeof value.cover === "object" ? browserMedia(value.cover) : value.cover;
     const result = id ? { ...value, id, path: id } : { ...value };
+    // Keep the opaque ID for API calls. The separate playback URL pins a
+    // known displayed receipt, so another tab cannot silently stream a new
+    // in-place replacement. Legacy media without a receipt is unchanged.
+    if (result.url === `/api/media/${id}` && typeof result.content_sha256 === "string" &&
+        /^[a-f0-9]{64}$/i.test(result.content_sha256)) {
+      result.url += `?sha256=${result.content_sha256.toLowerCase()}`;
+    }
     if (cover) {
       result.cover = cover;
       result.coverUrl = result.coverUrl || cover.url || "";
@@ -169,12 +176,12 @@
     },
 
     async analyzeDrums(payload = {}) {
-      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds,expectedSourceHash:payload.expectedSourceHash});
+      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash});
       return result.result;
     },
 
     async analyzeMelody(payload = {}) {
-      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,expectedSourceHash:payload.expectedSourceHash,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
+      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
       return result;
     },
     async prepareStems(audioPath, options, expectedSourceHash) {
@@ -193,7 +200,7 @@
     async analyzeRange(payload = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,
-        expectedStemIds: payload.expectedStemIds, expectedSourceHash: payload.expectedSourceHash,
+        expectedStemIds: payload.expectedStemIds, requestedTakeHashes: payload.requestedTakeHashes, expectedSourceHash: payload.expectedSourceHash,
         start: payload.start, end: payload.end, options: payload.options || {}
       });
       return result.result;
@@ -233,7 +240,7 @@
         mediaId: mediaId(payload.audioPath),
         semitones: payload.semitones,
         tempoRate: payload.tempoRate,
-        expectedSourceHash: payload.expectedSourceHash
+        expectedSourceHash: payload.expectedSourceHash, expectedTrackHash:payload.expectedTrackHash
       });
       return browserMedia(result.preview);
     },
@@ -243,7 +250,7 @@
         mediaId: mediaId(payload.sourcePath || payload.path),
         filename: payload.label,
         format: payload.format || "wav",
-        expectedSourceHash: payload.expectedSourceHash
+        expectedSourceHash: payload.expectedSourceHash, expectedTrackHash:payload.expectedTrackHash
       });
       await downloadFrom(result.downloadUrl, result.filename);
       return { path: mediaIdFromUrl(result.downloadUrl), format: result.format };

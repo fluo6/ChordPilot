@@ -305,3 +305,25 @@ def resolve_torch_device(probe_mb: int = 64) -> str:
                 return "cpu"
             raise
     return "cuda"
+
+
+def unavailable_saved_review_component(chart, name):
+    """Reject explicit invalid or unavailable receipts; historical legacy
+    records may lack a receipt and still export exact saved evidence."""
+    bundle = chart.get("stems")
+    if not isinstance(bundle, dict):
+        return False
+    for key in ("stems", "extra_stems"):
+        rows = bundle.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get("name") != name:
+                continue
+            value = row.get("content_sha256")
+            if value is not None and (
+                not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", value)
+                or row.get("exists") is False
+            ):
+                return True
+    return False

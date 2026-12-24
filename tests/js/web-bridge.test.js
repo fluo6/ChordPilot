@@ -135,12 +135,13 @@ test("range analysis sends semantic sources and opaque media IDs without local p
     assert.equal(url, "/api/analyze-range"); body = JSON.parse(init.body);
     return response({ result: { chord: "C/E" } });
   } });
-  const result = await runtime.bridge.analyzeRange({ audioPath: "source-id", sources: ["bass", "other"], start: .2, end: .8, options: { song_key: "C" }, expectedStemIds: { bass: "a", other: "b" }, sourcePaths: { bass: "/untrusted.wav" } });
+  const result = await runtime.bridge.analyzeRange({ audioPath: "source-id", sources: ["bass", "other"], start: .2, end: .8, options: { song_key: "C" }, expectedStemIds: { bass: "a", other: "b" }, requestedTakeHashes:{bass:"a".repeat(64)}, sourcePaths: { bass: "/untrusted.wav" } });
   assert.equal(result.chord, "C/E");
   assert.equal(body.mediaId, "source-id");
   assert.deepEqual(body.sources, ["bass", "other"]);
   assert.equal(body.sourcePaths, undefined);
   assert.deepEqual(body.expectedStemIds, { bass: "a", other: "b" });
+  assert.deepEqual(body.requestedTakeHashes,{bass:"a".repeat(64)});
 });
 
 test("onBackendLog closes EventSource when unsubscribed", () => {
@@ -611,10 +612,10 @@ test("web preview keeps the structured missing-media error for the relink flow",
 
 test("transcription bridge forwards expected opaque take IDs, not source paths", async () => {
   const runtime=bridgeEnvironment({fetch:async(url,init)=>{runtime.calls.push([url,init]);return response({result:{ok:true,events:[]}});}});
-  await runtime.bridge.analyzeDrums({audioPath:"song",expectedStemIds:{drums:"take-a"},sourcePaths:{drums:"private.wav"}});
-  await runtime.bridge.analyzeMelody({audioPath:"song",melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"},sourcePaths:{vocals:"private.wav"}});
-  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"song",force:false,expectedStemIds:{drums:"take-a"}});
-  assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:"song",force:false,melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"}});
+  await runtime.bridge.analyzeDrums({audioPath:"song",expectedStemIds:{drums:"take-a"},requestedTakeHashes:{drums:"a".repeat(64)},sourcePaths:{drums:"private.wav"}});
+  await runtime.bridge.analyzeMelody({audioPath:"song",melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"},requestedTakeHashes:{vocals:"b".repeat(64)},sourcePaths:{vocals:"private.wav"}});
+  assert.deepEqual(JSON.parse(runtime.calls[0][1].body),{mediaId:"song",force:false,expectedStemIds:{drums:"take-a"},requestedTakeHashes:{drums:"a".repeat(64)}});
+  assert.deepEqual(JSON.parse(runtime.calls[1][1].body),{mediaId:"song",force:false,melodySource:"vocals_lead",expectedStemIds:{vocals:"v",vocals_lead:"l"},requestedTakeHashes:{vocals:"b".repeat(64)}});
 });
 
 test("large pretty native session imports by compacting whitespace without changing values", async () => {
@@ -751,4 +752,14 @@ test("all source-dependent browser operations forward an expected fingerprint",a
  await runtime.bridge.analyzeDrums(p);
  await runtime.bridge.analyzeMelody(p);
  assert.deepEqual(runtime.calls.map(([,request])=>JSON.parse(request.body).expectedSourceHash),Array(5).fill(hash));
+});
+
+test("browser playback URL pins displayed source, stem and preview receipts without replacing opaque IDs",async()=>{
+ const hash="a".repeat(64), other="b".repeat(64);
+ const runtime=bridgeEnvironment({fetch:async()=>response({session:{audio:{id:"source-id",url:"/api/media/source-id",content_sha256:hash},chart:{stems:{ok:true,stems:[{name:"drums",id:"drum-id",url:"/api/media/drum-id",content_sha256:other},{name:"bass",id:"legacy",url:"/api/media/legacy"}]}},audioPreview:{id:"preview-id",url:"/api/media/preview-id",content_sha256:hash}}})});
+ const result=await runtime.bridge.openSessionPath("session-id"),s=result.session;
+ assert.equal(s.audio.path,"source-id");assert.equal(s.audio.url,"/api/media/source-id?sha256="+hash);
+ assert.equal(s.chart.stems.stems[0].path,"drum-id");assert.equal(s.chart.stems.stems[0].url,"/api/media/drum-id?sha256="+other);
+ assert.equal(s.chart.stems.stems[1].url,"/api/media/legacy");
+ assert.equal(s.audioPreview.url,"/api/media/preview-id?sha256="+hash);
 });

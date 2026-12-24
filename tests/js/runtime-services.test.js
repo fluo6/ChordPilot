@@ -1521,3 +1521,140 @@ test("native analysis cannot publish an old registered take replaced by a differ
   assert.equal(services.resolveStudySourcePaths(original,["bass"]).bass,fresh);
  }
 });
+
+test("reopening a fingerprinted component rejects same-name same-size replacement without losing saved reviews",async t=>{
+ const {root,services}=makeServices(t), song=path.join(root,"song.wav"), drums=path.join(root,"drums.wav"), vocals=path.join(root,"vocals.wav"), saved=path.join(root,"saved.json");
+ for(const [file,contents] of [[song,"original"],[drums,"take-one"],[vocals,"voiceone"]])fs.writeFileSync(file,contents);
+ const hash=text=>require("node:crypto").createHash("sha256").update(text).digest("hex");
+ const review={basis:"historic",events:[{time:.2,instrument:"snare"}]};
+ const payload={app:"ChordPilot",version:1,audio:{path:song,content_sha256:hash("original")},chart:{bars:[{start:0,transcription_review:{drums:review}}],stems:{ok:true,stems:[{name:"drums",path:drums,content_sha256:hash("take-one")},{name:"vocals",path:vocals,content_sha256:hash("voiceone")}]},drums:{ok:true,fingerprint:"saved",events:[]},melody:{ok:true,source:"vocals",events:[]}}};
+ fs.writeFileSync(saved,JSON.stringify(payload));const original=fs.readFileSync(saved);
+ const stamp=fs.statSync(drums);fs.writeFileSync(drums,"take-two");fs.utimesSync(drums,stamp.atime,stamp.mtime);
+ const chart=(await services.readSessionFile(saved)).session.chart;
+ assert.equal(chart.stems.stems[0].exists,false);assert.equal(chart.stems.stems[0].url,"");
+ assert.equal(chart.stems.stems[0].content_sha256,hash("take-one"));assert.equal(chart.drums.stale,true);
+ assert.equal(chart.stems.stems[1].exists,true);assert.notEqual(chart.melody.stale,true);
+ assert.deepEqual(chart.bars[0].transcription_review.drums,review);
+ assert.throws(()=>services.resolveStudySourcePaths(song,["drums"]),/unavailable/i);
+ assert.deepEqual(fs.readFileSync(saved),original);
+ fs.writeFileSync(drums,"take-one");
+ const retry=(await services.readSessionFile(saved)).session.chart;
+ assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
+ assert.equal(services.resolveStudySourcePaths(song,["drums"]).drums,drums);
+});
+
+test("registered component digest remains authoritative after open and before inference",async t=>{
+ let spawns=0;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){spawns++;return fakeChild({stdout:JSON.stringify({ok:true,events:[]})});}});
+ const song=path.join(root,"song.wav"), take=path.join(root,"take.wav"), save=path.join(root,"saved.json");
+ const hash=value=>require("node:crypto").createHash("sha256").update(value).digest("hex");
+ fs.writeFileSync(song,"song");fs.writeFileSync(take,"take-one");
+ fs.writeFileSync(save,JSON.stringify({audio:{path:song},chart:{stems:{ok:true,stems:["bass","drums","vocals"].map(name=>({name,path:take,content_sha256:hash("take-one")}))}}}));
+ await services.readSessionFile(save);const before=spawns;
+ const stat=fs.statSync(take);fs.writeFileSync(take,"take-two");fs.utimesSync(take,stat.atime,stat.mtime);
+ const calls=[
+   ()=>services.analyzeRange({audioPath:song,sourcePaths:{bass:take},start:0,end:1,verifyRegisteredSources:true}),
+   ()=>services.analyzeDrums({audioPath:song}),
+   ()=>services.analyzeMelody({audioPath:song})
+ ];
+ for(const invoke of calls)await assert.rejects(invoke(),/take changed/i);
+ assert.equal(spawns,before);
+ fs.writeFileSync(take,"take-one");
+ for(const invoke of calls)await invoke();
+ assert.equal(spawns,before+3);
+});
+
+test("stale tab receipt cannot authorize an already re-registered same-path take",async t=>{
+ let spawns=0;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){spawns++;return fakeChild({stdout:JSON.stringify({ok:true,events:[]})});}});
+ const song=path.join(root,"song.wav"), take=path.join(root,"take.wav"), save=path.join(root,"saved.json");
+ const hash=value=>require("node:crypto").createHash("sha256").update(value).digest("hex");
+ fs.writeFileSync(song,"song");
+ const register=async text=>{fs.writeFileSync(take,text);fs.writeFileSync(save,JSON.stringify({audio:{path:song},chart:{stems:{ok:true,stems:["bass","drums","vocals"].map(name=>({name,path:take,content_sha256:hash(text)}))}}}));await services.readSessionFile(save)};
+ await register("take-one"); await register("take-two");
+ function requests(receipt){return [
+   ()=>services.analyzeRange({audioPath:song,sourcePaths:{bass:take},start:0,end:1,verifyRegisteredSources:true,requestedTakeHashes:{bass:receipt}}),
+   ()=>services.analyzeDrums({audioPath:song,expectedStemPaths:{drums:take},requestedTakeHashes:{drums:receipt}}),
+   ()=>services.analyzeMelody({audioPath:song,expectedStemPaths:{vocals:take},requestedTakeHashes:{vocals:receipt}})
+ ]};
+ const before=spawns;
+ for(const invoke of requests(hash("take-one")))await assert.rejects(invoke(),/take changed/i);
+ assert.equal(spawns,before);
+ for(const invoke of requests(hash("take-two")))await invoke();
+ assert.equal(spawns,before+3);
+});
+
+test("derived track receipt rejects changed bytes before preview or export without invalidating original",async t=>{
+ let spawns=0;
+ const {root,services}=makeServices(t,{spawnImpl(_cmd,args){spawns++;return fakeChild({onSpawn(){fs.writeFileSync(args.at(-1),previewWav());}});}});
+ const take=path.join(root,"take.wav"), output=path.join(root,"output.wav");
+ const expectedTrackHash=require("node:crypto").createHash("sha256").update("take-one").digest("hex");
+ const calls=[()=>services.processAudioPreview({audioPath:take,expectedTrackHash}),()=>services.exportAudioTrack({sourcePath:take,outputPath:output,format:"wav",expectedTrackHash})];
+ fs.writeFileSync(take,"take-two");
+ for(const call of calls)await assert.rejects(call(),e=>e.code==="MEDIA_CHANGED");
+ assert.equal(spawns,0);
+ fs.writeFileSync(take,"take-one");
+ const preview=await calls[0]();
+ assert.equal(preview.content_sha256,require("node:crypto").createHash("sha256").update(fs.readFileSync(preview.path)).digest("hex"));
+ await calls[1]();
+ assert.equal(spawns,2);
+});
+
+test("a take replaced while hashing the generated preview cannot publish stale audio", async t => {
+  let rendered;
+  const {root, services} = makeServices(t, {spawnImpl(_cmd, args) {
+    rendered = args.at(-1);
+    return fakeChild({onSpawn() {fs.writeFileSync(rendered, previewWav());}});
+  }});
+  const input = path.join(root, "input.wav");
+  fs.writeFileSync(input, "take-one");
+  const read = fs.createReadStream;
+  let swapped = false;
+  t.mock.method(fs, "createReadStream", function(file, ...args) {
+    const stream = read.call(this, file, ...args);
+    if (file === rendered && !swapped) stream.once("end", () => {
+      swapped = true;
+      fs.writeFileSync(input, "take-two");
+    });
+    return stream;
+  });
+  await assert.rejects(services.processAudioPreview({audioPath:input}), {code:"MEDIA_CHANGED"});
+  assert.equal(swapped, true);
+  assert.equal(fs.existsSync(rendered), false);
+  fs.writeFileSync(input, "take-one");
+  assert.equal((await services.processAudioPreview({audioPath:input})).path, rendered);
+});
+
+test("malformed explicit saved component receipt is not a current historical drum or vocal review",async t=>{
+ const {root,services}=makeServices(t);
+ const song=path.join(root,"original.wav"), take=path.join(root,"component.wav"), saved=path.join(root,"saved.json");
+ fs.writeFileSync(song,"opaque-original");fs.writeFileSync(take,"opaque-take");
+ const review={ok:true,fingerprint:"saved-review",events:[]};
+ fs.writeFileSync(saved,JSON.stringify({audio:{path:song},chart:{stems:{ok:true,stems:[
+   {name:"drums",path:take,content_sha256:"malformed"},
+   {name:"vocals",path:take,content_sha256:123}
+ ]},drums:review,melody:{...review,source:"vocals"}}}));
+ const initial=fs.readFileSync(saved);
+ const chart=(await services.readSessionFile(saved)).session.chart;
+ assert.deepEqual(chart.stems.stems.map(r=>r.exists),[false,false]);assert.equal(chart.drums.stale,true);assert.equal(chart.melody.stale,true);
+ assert.deepEqual(fs.readFileSync(saved),initial);
+});
+
+test("cold reopen quarantines a known component rewritten during final original verification",async t=>{
+ const {root,services}=makeServices(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ const song=path.join(root,"song.wav"), drums=path.join(root,"drums.wav"), vocals=path.join(root,"voice.wav"), saved=path.join(root,"saved.json");
+ for(const [file,bytes] of [[song,"master"],[drums,"take-one"],[vocals,"voiceone"]])fs.writeFileSync(file,bytes);
+ fs.writeFileSync(saved,JSON.stringify({audio:{path:song,content_sha256:sha("master")},chart:{stems:{ok:true,stems:[{name:"drums",path:drums,content_sha256:sha("take-one")},{name:"vocals",path:vocals,content_sha256:sha("voiceone")}]},drums:{ok:true,fingerprint:"historic",events:[]},melody:{ok:true,source:"vocals",events:[]}}}));
+ const original=fs.readFileSync(saved),read=fs.createReadStream;
+ let changed=false;
+ t.mock.method(fs,"createReadStream",function(file,...args){const stream=read.call(this,file,...args);if(file===song&&!changed)stream.once("end",()=>{changed=true;const stat=fs.statSync(drums);fs.writeFileSync(drums,"take-two");fs.utimesSync(drums,stat.atime,stat.mtime)});return stream;});
+ const session=(await services.readSessionFile(saved)).session;
+ assert.equal(changed,true);assert.equal(session.audio.exists,true);
+ assert.equal(session.chart.stems.stems[0].exists,false);assert.equal(session.chart.stems.stems[0].url,"");assert.equal(session.chart.drums.stale,true);
+ assert.equal(session.chart.stems.stems[1].exists,true);assert.notEqual(session.chart.melody.stale,true);
+ assert.throws(()=>services.resolveStudySourcePaths(song,["drums"]),/unavailable/i);
+ assert.deepEqual(fs.readFileSync(saved),original);
+ fs.writeFileSync(drums,"take-one");
+ const retry=(await services.readSessionFile(saved)).session.chart;
+ assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
+});

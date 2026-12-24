@@ -47,7 +47,7 @@ class ProcessedStemModelCacheTests(unittest.TestCase):
                  patch.object(stems, "ensure_demucs_available"), \
                  patch.object(stems, "separate_with_audio_separator", side_effect=separate), \
                  patch.object(stems, "run_demucs_internal", side_effect=fake_demucs), \
-                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path), "content_sha256": stems.file_fingerprint(path)["sha256"]}):
                 first = run("voice-A.ckpt", "dry-A.ckpt")
                 voice_changed = run("voice-B.ckpt", "dry-A.ckpt")
                 dry_changed = run("voice-B.ckpt", "dry-B.ckpt")
@@ -84,7 +84,7 @@ class ProcessedStemModelCacheTests(unittest.TestCase):
 
             with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
                  patch.object(stems, "ensure_demucs_available", side_effect=RuntimeError("fresh request")), \
-                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path), "content_sha256": stems.file_fingerprint(path)["sha256"]}):
                 with self.assertRaisesRegex(RuntimeError, "fresh request"):
                     stems.run_demucs(root / "song.wav", {"vocal_separator": "roformer"})
             self.assertEqual((legacy / "vocals.wav").read_text(), "different-model")

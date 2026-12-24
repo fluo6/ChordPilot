@@ -80,3 +80,16 @@ class ReviewedVelocityTests(unittest.TestCase):
             self.assertNotEqual(again.returncode,0)
             self.assertEqual(output.read_bytes(),before)
             self.assertEqual(source.read_bytes(),self.saved)
+
+    def test_review_templates_refuse_corrupt_explicit_saved_component_receipt(self):
+        from chordpilot_drum_velocity import make_drum_velocity_template, match_reviewed_drums
+        for receipt in ({"content_sha256":"broken"}, {"content_sha256":"a"*64,"exists":False}):
+            self.chart["stems"]={"ok":True,"stems":[{"name":"drums",**receipt}]}
+            raw=json.dumps({"chart":self.chart}).encode()
+            with self.assertRaisesRegex(ValueError,"current drum"):
+                make_drum_velocity_template(raw)
+            with self.assertRaisesRegex(ValueError,"current drum"):
+                match_reviewed_drums(raw,{**self.doc,"session_sha256":hashlib.sha256(raw).hexdigest()})
+        self.chart["stems"]={"ok":True,"stems":[{"name":"drums"}]}
+        raw=json.dumps({"chart":self.chart}).encode()
+        self.assertTrue(make_drum_velocity_template(raw)["hits"])

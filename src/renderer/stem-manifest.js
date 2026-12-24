@@ -29,7 +29,27 @@ const StemManifest = (() => {
   }
 
   function takeIdentity(stem) {
-    return usable(stem) ? JSON.stringify([stem.id, stem.path, stem.url]) : null;
+    return usable(stem) ? JSON.stringify([stem.id, stem.path, stem.url, stem.content_sha256]) : null;
+  }
+
+  const contentHash = stem => usable(stem) && typeof stem.content_sha256 === "string" &&
+    /^[a-f0-9]{64}$/i.test(stem.content_sha256) ? stem.content_sha256.toLowerCase() : null;
+
+  // Analysis can survive a cache relocation if its audio bytes are identical;
+  // transport ownership still uses the path/id-sensitive takeIdentity.
+  function sameAnalysisTake(before, after, requireDigest = false) {
+    if (!usable(before) || !usable(after)) return false;
+    const left = contentHash(before), right = contentHash(after);
+    if (left || right || requireDigest) return Boolean(left && left === right);
+    return takeIdentity(before) === takeIdentity(after);
+  }
+
+  function updatePreparedTrackReviews(chart, before, after) {
+    const vocal = chart.melody?.source === "vocals_lead" ? isolatedLeadLane : combinedVocalLane;
+    for (const [kind, lane] of [["drums", drumLane], ["melody", vocal]]) {
+      if (chart[kind]) chart[kind] = {...chart[kind],
+        stale: Boolean(chart[kind].stale || !sameAnalysisTake(lane(before), lane(after), true))};
+    }
   }
 
   function combinedVocalLane(bundle) {
@@ -104,6 +124,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity };
+  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, updatePreparedTrackReviews };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

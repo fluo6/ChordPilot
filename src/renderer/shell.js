@@ -873,6 +873,9 @@ function applyMasterVolume() {
   elements.arrangementMasterVolumeText.textContent = `${Math.round(state.masterVolume * 100)}%`;
   elements.audioPlayer.volume = state.masterVolume;
   if (typeof applyTranscriptionListenSettings === "function") applyTranscriptionListenSettings();
+  if (typeof applyStudyPlaybackSettings === "function") applyStudyPlaybackSettings();
+  const studyVolume=typeof studyElement==="function" && studyElement("studyVolumeInput");
+  if(studyVolume)studyVolume.value=String(state.masterVolume);
   state.stemPlayers.forEach((player) => {
     player.audio.volume = Math.max(0, Math.min(1, (Number(player.volume) || 0) * state.masterVolume));
   });
@@ -907,6 +910,9 @@ function applyPlaybackRate() {
   elements.arrangementPlaybackRateInput.title = `Playback speed ${rate}x`;
   setMediaPlaybackRate(elements.audioPlayer, rate);
   if (typeof applyTranscriptionListenSettings === "function") applyTranscriptionListenSettings();
+  if (typeof applyStudyPlaybackSettings === "function") applyStudyPlaybackSettings();
+  const studyRate=typeof studyElement==="function" && studyElement("studySpeedInput");
+  if(studyRate)studyRate.value=String(rate);
   state.stemPlayers.forEach((player) => setMediaPlaybackRate(player.audio, rate));
   if (typeof resetMetronomeSchedule === "function") {
     resetMetronomeSchedule();

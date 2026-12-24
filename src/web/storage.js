@@ -1,7 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { savedSourceHash, audioContentHash } = require("../runtime/source-identity");
+const { savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, verifyStemContent } = require("../runtime/source-identity");
 const { approvedOnlineCover } = require("../runtime/cover-art");
 const { sessionSchemaError } = require("../runtime/session-schema");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
@@ -459,7 +459,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const metadataPath = path.join(ensureDirectory("media"), `${source.id}.json`);
     const record = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
     // Rebuild from the backend manifest so removed lanes lose their associations.
-    const associations = {};
+    const associations = {}, hashes = {};
+    const remember = (name, stem) => {
+      associations[name] = stem.id;
+      if (savedStemHash(stem)) hashes[name] = savedStemHash(stem);
+    };
     const available = [];
     for (const stem of stems || []) {
       if (!["bass", "other", "vocals", "drums"].includes(stem?.name)) {
@@ -474,16 +478,33 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       available.push(stem);
     }
     for (const stem of preferredRows(available)) {
-      if (stem.name !== "vocals") associations[stem.name] = stem.id;
+      if (stem.name !== "vocals") remember(stem.name, stem);
     }
     const combined = combinedVocalLane({ stems: available });
-    if (combined) associations.vocals = combined.id;
+    if (combined) remember("vocals", combined);
     const lead = isolatedLeadLane({ ok: true, extra_stems: extraStems });
     if (lead?.id) {
       const media = readMedia(lead.id);
-      if (media?.kind === 'stem' && media.size > 0 && media.id !== associations.vocals) associations.vocals_lead = media.id;
+      if (media?.kind === 'stem' && media.size > 0 && media.id !== associations.vocals) remember("vocals_lead", lead);
     }
-    writeMetadata("media", { ...record, study_stems: associations });
+    writeMetadata("media", { ...record, study_stems: associations, study_stem_hashes: hashes });
+  }
+
+  function registeredStudyTakeHashes(mediaId, paths) {
+    const source = readMedia(mediaId);
+    if (!source || source.kind !== "source") throw new StorageError("INVALID_STUDY", "Original audio is unavailable.");
+    const record = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${source.id}.json`), "utf8"));
+    const result = {};
+    for (const [name, file] of Object.entries(paths)) {
+      if (name === "full_mix") continue;
+      const registered = record.study_stems?.[name] && readMedia(record.study_stems[name]);
+      if (!registered || registered.kind !== "stem" || registered.path !== file) {
+        throw new StorageError("INVALID_STUDY", `The ${name} take has changed. Prepare stems again.`);
+      }
+      const hash = record.study_stem_hashes?.[name];
+      if (hash) result[name] = hash;
+    }
+    return result;
   }
 
   function resolveMelodySources(mediaId, requested, expectedStemIds) {
@@ -684,6 +705,12 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         return { ...safeStem, exists: false };
       }
       if (!media) return safeStem;
+      if (stem?.content_sha256 != null) {
+        const stored = sessionMediaRecord(media, "stem");
+        if (!stored || !await verifyStemContent(stem, stored.path)) {
+          throw new StorageError("MEDIA_CHANGED", "Source stem changed while registering the take. Prepare the current take again.");
+        }
+      }
       const result = { ...safeStem, ...media, ...(stem?.name ? { name: stem.name } : {}) };
       return Object.hasOwn(media, "path") ? privatePath(result, media.path) : result;
     }));
@@ -920,8 +947,18 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
     // Only references held by the stored session may be associated. A relink
     // may have no local stems (e.g. a desktop import); those stay unavailable.
-    const bundle = hydrateSession(latestSaved.session).chart?.stems;
+    const bundle = (await verifySavedComponents(hydrateSession(latestSaved.session))).chart?.stems;
     if (!bundle?.ok) return;
+    if (!shouldCommit()) return;
+    if (!readStoredSession(sessionId)) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
+    try {
+      const latestTarget = sessionMediaRecord({id:mediaId}, "source");
+      if (!latestTarget || latestTarget.path !== target.path || identity(latestTarget.path) !== targetIdentity) throw Error("changed");
+    } catch (_) {
+      throw new StorageError("INVALID_STUDY", "The chosen recording changed while verifying. Relink again.");
+    }
+    const currentMetadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
+    if (Object.keys(currentMetadata.study_stems || {}).length) throw new StorageError("STEM_TAKE_EXISTS", "The chosen recording already has a prepared take.");
     const bases = (bundle.stems || []).filter(stem =>
       ["bass", "other", "drums", "vocals"].includes(stem?.name) && stem.id && stem.exists === true);
     const extras = (bundle.extra_stems || []).filter(stem => stem?.id && stem.exists === true);
@@ -952,8 +989,28 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       .sort((left, right) => String(right.createdAt || "").localeCompare(String(left.createdAt || "")));
   }
 
+  async function verifySavedComponents(session) {
+    const verifyComponents = captureComponentRevisions(session.chart, row => sessionMediaRecord(row, "stem")?.path);
+    const bundle = session.chart?.stems;
+    for (const rows of [bundle?.stems, bundle?.extra_stems]) {
+      if (!Array.isArray(rows)) continue;
+      await Promise.all(rows.map(async row => {
+        if (!row || row.content_sha256 == null) return;
+        const media = sessionMediaRecord(row, "stem");
+        if (!media || !await verifyStemContent(row, media.path)) {
+          row.exists = false;
+          delete row.url;
+        }
+      }));
+    }
+    verifyComponents(session.chart);
+    return session;
+  }
+
   async function verifiedPublicSession(saved) {
     const session = publicSession(saved);
+    const verifyComponents = captureComponentRevisions(session.chart, row => sessionMediaRecord(row, "stem")?.path);
+    await verifySavedComponents(session);
     const expected = savedSourceHash(saved);
     if (expected && session.audio?.id && session.audio.exists) {
       let matches = false, sourceMismatch = false;
@@ -961,12 +1018,17 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         const media = sessionMediaRecord(session.audio, "source");
         if (media) { matches = await audioContentHash(media.path) === expected; sourceMismatch = !matches; }
       } catch (_) { /* Moved or locked while opening. Retain the chart. */ }
-      if (!matches) {
+      if (matches) {
+        // Older sessions pin the original only in structure.analysis.
+        // Carry that verified hash into the browser's guarded media URL.
+        session.audio.content_sha256 = expected;
+      } else {
         session.audio.exists = false;
         session.audio.sourceMismatch = sourceMismatch;
         delete session.audio.url;
       }
     }
+    verifyComponents(session.chart);
     return session;
   }
 
@@ -1032,6 +1094,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     relinkSavedStems,
     resolveStudySources,
     resolveMelodySources,
+    registeredStudyTakeHashes,
     normalizeMedia,
     normalizeChart,
     normalizeSessionForStorage,

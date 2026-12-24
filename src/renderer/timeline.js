@@ -462,12 +462,14 @@ function audioExportSourceForLane(name, player) {
   if (player?.stem?.path) {
     return {
       path: player.stem.path,
+      ...(player.stem.content_sha256 ? {expectedTrackHash:player.stem.content_sha256} : {}),
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - ${player.stem.name}`
     };
   }
   if (name === "Full Mix") {
     const source = state.audioPreview?.path ? {
       path: state.audioPreview.path,
+      ...(state.audioPreview.content_sha256 ? {expectedTrackHash:state.audioPreview.content_sha256} : {}),
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - preview mix`
     } : state.audio?.exists === false ? null : {
       path: state.audio?.path,

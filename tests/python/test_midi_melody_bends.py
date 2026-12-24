@@ -233,3 +233,11 @@ class MelodyBendsTests(unittest.TestCase):
             self.assertIn('different saved session',stale.stdout+stale.stderr)
             self.assertFalse(result.exists())
             self.assertTrue(old_result.startswith(b'MThd'))
+
+    def test_contour_refuses_corrupt_explicit_saved_vocal_component_receipt(self):
+        for receipt in ({"content_sha256":"broken"}, {"content_sha256":"a"*64,"exists":False}):
+            self.chart["stems"]={"ok":True,"stems":[{"name":"vocals",**receipt}]}
+            self.raw=json.dumps({"chart":self.chart}).encode()
+            self.contour["session_sha256"]=hashlib.sha256(self.raw).hexdigest()
+            with self.assertRaisesRegex(ValueError,"current saved vocal"):
+                self.export()

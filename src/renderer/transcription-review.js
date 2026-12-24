@@ -299,8 +299,7 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   stopTranscriptionListen();
   if (state.chart !== chart) return;
   const row = transcriptionAudioRow(chart, source);
-  const ref = value => value?.url && value.exists !== false && value.status !== 'missing'
-    ? JSON.stringify([value.id, value.path, value.url]) : null;
+  const ref = value => value?.url ? StemManifest.takeIdentity(value) : null;
   const take = ref(row);
   if (!take) {setStatus('This audio source is unavailable.');return;}
   if (!Number.isFinite(bar.start) || !Number.isFinite(end) || bar.start < 0 || end <= bar.start) {
@@ -315,18 +314,25 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
     if (state.chart === chart && ref(transcriptionAudioRow(chart, source)) === take) return true;
     stopTranscriptionListen();setStatus('The reviewed source take changed. Listen again.');return false;
   };
-  const seek=()=>{
-    if (!current()) return;
+  const coversBar=()=>{
+    if (!current()) return false;
     if (Number.isFinite(player.duration) && (player.duration <= bar.start || player.duration + 0.05 < end)) {
-      stopTranscriptionListen();setStatus('This source does not cover the reviewed bar.');return;
+      stopTranscriptionListen();setStatus('This source does not cover the reviewed bar.');return false;
     }
-    player.currentTime=bar.start;
+    return true;
   };
+  const seek=()=>{if(coversBar())player.currentTime=bar.start;};
+  player.addEventListener('durationchange',coversBar);
   player.addEventListener('loadedmetadata',seek,{once:true});seek();
   if (!current()) return;
   const checkBoundary=()=>{if(current() && player.currentTime>=end)stopTranscriptionListen();};
   player.addEventListener('timeupdate',checkBoundary);
-  player.addEventListener('ended',()=>{if(reviewPlayer===player)stopTranscriptionListen();});
+  player.addEventListener('ended',()=>{
+    if(!current())return;
+    const early=player.currentTime+.05<end;
+    stopTranscriptionListen();
+    if(early)setStatus('This source ended before the reviewed bar finished.');
+  });
   player.addEventListener('error',()=>{if(current()){stopTranscriptionListen();setStatus('Review audio could not be played.');}});
   try {
     await player.play();

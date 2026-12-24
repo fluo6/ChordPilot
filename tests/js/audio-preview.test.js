@@ -622,3 +622,13 @@ test('a delayed Reset action cannot reconnect an invalidated original recording'
  assert.equal(state.audio.url,"");
  assert.equal(state.unlinkedSourceTime,10);
 });
+
+test("transformed stem stores the original source receipt and its own media identity",async()=>{
+ const old="a".repeat(64),next="b".repeat(64);
+ const api=loadScript("src/renderer/actions.js",["processAudioPreviewBundle"],{window:{chordPilot:{async processAudio({audioPath}){return {id:"preview-"+audioPath,path:"preview-"+audioPath,url:"/p/"+audioPath,content_sha256:next};}}}});
+ const result=await api.processAudioPreviewBundle("mix",[{name:"bass",id:"original-id",path:"original-path",content_sha256:old}],2,1);
+ const row=result.stems.stems[0];
+ assert.equal(row.id,"preview-original-path");
+ assert.equal(row.source_content_sha256,old);assert.equal(row.content_sha256,next);
+ assert.equal(row.source_path,"original-path");
+});

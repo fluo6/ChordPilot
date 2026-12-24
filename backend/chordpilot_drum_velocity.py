@@ -3,6 +3,7 @@ from collections import Counter
 import hashlib
 import json
 
+from chordpilot_common import unavailable_saved_review_component
 from chordpilot_midi import GM_DRUMS, _clock, _events, _number, render_midi
 
 
@@ -11,6 +12,8 @@ def _saved_drum_review_context(raw_session):
     chart = session.get("chart") if isinstance(session, dict) else None
     if not isinstance(chart, dict):
         raise ValueError("A saved ChordPilot session with a chart is required.")
+    if unavailable_saved_review_component(chart, "drums"):
+        raise ValueError("A saved session with current drum analysis is required.")
     if chart.get("midi_track", "all") not in ("all", "drums"):
         raise ValueError("Reviewed drum velocities require the drum track.")
     drums = _events(chart.get("drums"))

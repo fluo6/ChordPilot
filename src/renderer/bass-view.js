@@ -105,7 +105,7 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
     // Preserve an explicitly edited rest, even when the display grid cannot draw it.
     const joinTolerance=previous?.reviewed_end || note.reviewed_start ? 0 : .005;
     if(previous?.midi===note.midi && note.start<=previous.end+joinTolerance
-      && (note.attack_start===undefined || note.attack_start===previous.attack_start)) {
+      && (!Array.isArray(bassEvents) || note.attack_start===previous.attack_start)) {
       if(note.end>previous.end){previous.end=note.end;previous.reviewed_end=note.reviewed_end;}
       else if(note.end===previous.end && note.reviewed_end)previous.reviewed_end=true;
       if(note.manual || previous.manual) {previous.manual=true;delete previous.confidence;}
@@ -141,7 +141,7 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   }
   const merged=merge(notes);
   if(Array.isArray(bassEvents)) for(const note of merged) {
-    const sameAttack=other=>note.attack_start===undefined || note.attack_start===other.attack_start;
+    const sameAttack=other=>note.attack_start===other.attack_start;
     if(note.start===bar.start && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.start<bar.start && other.end>=bar.start-(other.reviewed_end || note.reviewed_start ? 0 : .005))) note.continuesFromPrevious=true;
     if(note.end===barEnd && bassEvents.some(other=>sameAttack(other) && other.midi===note.midi && other.end>barEnd && other.start<=barEnd+(note.reviewed_end || other.reviewed_start ? 0 : .005))) note.continuesToNext=true;
   }
@@ -150,6 +150,24 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
 
 function activeBassNote(notes, time) {
   return notes.find(note => time >= note.start && time < note.end) || null;
+}
+
+function bassWithLegacyFallback(covered,fallback){
+  if(!covered.length)return fallback;
+  // Sparse imported sessions can store an entire sustain in its attack bar.
+  // Keep that measured tail, using legacy cell evidence only in uncovered time.
+  const uncovered=fallback.flatMap(note=>{
+    let cursor=note.start;const fragments=[];
+    for(const known of covered){
+      if(known.end<=cursor)continue;
+      if(known.start>=note.end)break;
+      if(known.start>cursor)fragments.push({...note,start:cursor,end:known.start});
+      cursor=Math.max(cursor,known.end);
+    }
+    if(cursor<note.end)fragments.push({...note,start:cursor});
+    return fragments;
+  });
+  return [...covered,...uncovered].sort((a,b)=>a.start-b.start);
 }
 
 function bassChartNotes(chart, strings = 4) {
@@ -165,12 +183,15 @@ function bassChartNotes(chart, strings = 4) {
   const track = typeof reviewedBassTrack==='function' ? reviewedBassTrack(chart) : bars.flatMap(bar => bar.bass_events || []);
   // Plan the complete phrase once so adjacent measures keep the same fingering.
   const measured = transpose(bassBarNotes({start:bars[0]?.start}, end(bars.length - 1), strings, track));
-  return bars.map((bar, index) => (typeof hasReviewedBassEvents==='function' ? hasReviewedBassEvents(chart,bar,end(index)) : Array.isArray(bar.bass_events))
-    ? measured.filter(note => note.end > bar.start && note.start < end(index)).map(note => ({...note,
-      start:Math.max(bar.start, note.start), end:Math.min(end(index), note.end),
-      continuesFromPrevious:Boolean(note.continuesFromPrevious || note.start < bar.start),
-      continuesToNext:Boolean(note.continuesToNext || note.end > end(index))}))
-    : transpose(bassBarNotes(bar, end(index), strings)));
+  return bars.map((bar, index) => {
+    const stop=end(index),covered=measured.filter(note=>note.end>bar.start && note.start<stop).map(note=>({...note,
+      start:Math.max(bar.start,note.start),end:Math.min(stop,note.end),
+      continuesFromPrevious:Boolean(note.continuesFromPrevious || note.start<bar.start),
+      continuesToNext:Boolean(note.continuesToNext || note.end>stop)}));
+    if(typeof hasReviewedBassEvents==='function' ? hasReviewedBassEvents(chart,bar,stop) : Array.isArray(bar.bass_events)) return covered;
+    const fallback=transpose(bassBarNotes(bar,stop,strings));
+    return bassWithLegacyFallback(covered,fallback);
+  });
 }
 
 function bassPitchLabel(midi) {
@@ -228,12 +249,8 @@ function createStringFretboard(notes, names, instrument) {
 }
 
 function bassMeter(bar, chart) {
-  function parse(value) {
-    const match = /^(\d+)\/(2|4|8|16)$/.exec(value || '');
-    const count = Number(match?.[1]);
-    return count >= 1 && count <= 32 ? { fullBeats: count, beatValue: Number(match[2]) } : null;
-  }
-  return parse(bar?.time_signature) || parse(chart?.time_signature) || { fullBeats: 4, beatValue: 4 };
+  const {fullBeats,beatValue}=notationMeter(bar,chart);
+  return {fullBeats,beatValue};
 }
 
 function bassRhythm(notes, bar, barEnd, chart = {}) {
@@ -597,9 +614,16 @@ function bassNotationDiagnostics(items, extraClass = '') {
 let detailBassPlan = null;
 function detailBassNotes(chart, bar, end, strings) {
   const measured = typeof hasReviewedBassEvents === "function" ? hasReviewedBassEvents(chart,bar,end) : Array.isArray(bar?.bass_events);
-  if (!measured || !chart?.bars) {
+  if (!chart?.bars) return bassBarNotes(bar,end,strings);
+  if (!measured) {
     detailBassPlan=null;
-    return bassBarNotes(bar,end,strings);
+    const fallback=bassBarNotes(bar,end,strings);
+    // Most legacy charts have no measured lane at all; avoid planning them.
+    const intersects=chart.bars.some(other=>[other.bass_events,other.transcription_review?.bass?.events]
+      .some(events=>Array.isArray(events)&&events.some(n=>n?.start<end&&n.end>bar.start)));
+    if(!intersects)return fallback;
+    const track=typeof reviewedBassTrack==='function'?reviewedBassTrack(chart):chart.bars.flatMap(owner=>owner.bass_events||[]);
+    return bassWithLegacyFallback(bassBarNotes(bar,end,strings,track),fallback);
   }
   // The cursor can tick several times within one bar. Planning the entire
   // phrase at every tick repeats the same dynamic programming and copies all

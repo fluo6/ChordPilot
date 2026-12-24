@@ -124,3 +124,12 @@ test('capital M in a source key does not turn the staff into a minor key signatu
  assert.equal(notationKeySignature({detected_key:'Cm'}),'Cm');
  assert.equal(notationKeySignature({detected_key:'Eb Major'}),'Eb');
 });
+
+test('transposed staff uses the written key while the source-evidence inspector retains the detected key',()=>{
+ const {notationKeySignature}=notation();
+ for(const [original,display,offset] of [['C','D',2],['Fm','Ebm',-2],['C','C#',1]]){
+   const chart={detected_key:original,native_key:original,key:display,key_offset:offset};
+   assert.equal(notationKeySignature(chart,true,true),display);
+   assert.equal(notationKeySignature(chart),original);assert.equal(notationKeySignature(chart,false,true),'');
+ }
+});

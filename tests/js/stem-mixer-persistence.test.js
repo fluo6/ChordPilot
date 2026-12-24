@@ -576,3 +576,20 @@ test("legacy version-one missing component restrictions recover the known parent
   f.api.clearStems();
  }
 });
+
+test("a same-path component replacement retires the old transformed solo by source receipt",async()=>{
+ const {api,state,elements}=renderer(),oldHash="a".repeat(64),newHash="b".repeat(64),previewHash="c".repeat(64);
+ const original=fixture();
+ original.stems=original.stems.map(s=>({...s,content_sha256:oldHash}));
+ state.audioPreview={stems:{ok:true,stems:original.stems.map(s=>({...s,path:"shifted-"+s.path,url:"shifted-"+s.url,source_path:s.path,source_content_sha256:oldHash,content_sha256:previewHash}))}};
+ api.createStemPlayers(original);state.useStemMixPlayback=true;state.soloStem="bass";elements.audioPlayer.paused=false;
+ await api.applyStemMix();assert.equal(get(state,"bass").audio.paused,false);
+ const replacement={...original,stems:original.stems.map(s=>s.name==="bass"?{...s,content_sha256:newHash}:s)};
+ assert.equal(api.createStemPlayers(replacement),false);
+ await api.applyStemMix();
+ assert.equal(state.soloStem,"bass");assert.equal(elements.audioPlayer.muted,true);
+ assert.ok(state.stemPlayers.every(p=>p.audio.paused||p.audio.muted));
+ state.audioPreview=null;api.createStemPlayers(replacement);await api.applyStemMix();
+ assert.equal(get(state,"bass").stem.content_sha256,newHash);
+ api.clearStems();
+});

@@ -328,6 +328,21 @@ class AudioTests(unittest.TestCase):
 
 
 class StemTests(unittest.TestCase):
+    def test_stem_receipt_binds_metadata_to_exact_bytes(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"stem.wav"
+            path.write_bytes(b"take-one")
+            with patch.object(stems,"audio_duration",return_value=1), patch.object(stems,"waveform_peaks",return_value=[]):
+                receipt = stems.stem_info("drums",path)
+            self.assertEqual(receipt.get("content_sha256"),hashlib.sha256(b"take-one").hexdigest())
+            def replaced(_):
+                path.write_bytes(b"take-two")
+                return []
+            with patch.object(stems,"audio_duration",return_value=1), patch.object(stems,"waveform_peaks",side_effect=replaced):
+                with self.assertRaisesRegex(RuntimeError,"changed"):
+                    stems.stem_info("drums",path)
+
     def test_find_existing_stems_requires_known_names(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -437,7 +452,7 @@ class StemTests(unittest.TestCase):
                 "demucs.pretrained": fake_demucs_pretrained,
             }), patch.object(stems, "resolve_demucs_device", return_value="cuda"), \
                  patch.object(stems, "load_demucs_mix", return_value=np.zeros((2, 8), dtype=np.float32)), \
-                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p), "content_sha256": cache.file_fingerprint(p)["sha256"]}):
                 res = stems.run_demucs_internal(song, root / "stems", "htdemucs")
         self.assertEqual(devices_tried, ["cuda", "cpu"])
         self.assertTrue(res["ok"])
@@ -469,7 +484,7 @@ class StemTests(unittest.TestCase):
                  patch.object(stems, "separate_with_audio_separator", return_value=[rf_voc, rf_inst]) as sep_mock, \
                  patch.object(stems, "run_demucs_internal", side_effect=fake_internal) as dem_mock, \
                  patch.object(stems, "dereverb_audio", return_value=dry_oth) as dry_mock, \
-                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p), "content_sha256": cache.file_fingerprint(p)["sha256"]}):
                 options = {"demucs_model": "htdemucs_6s", "vocal_separator": "roformer", "dereverb": True}
                 res = stems.run_demucs(song, options)
                 cached = stems.run_demucs(song, options)
@@ -528,7 +543,7 @@ class StemTests(unittest.TestCase):
                  patch.object(stems, "ensure_demucs_available"), \
                  patch.object(stems, "run_demucs_internal", side_effect=separate), \
                  patch.object(stems, "dereverb_audio", side_effect=[RuntimeError("model failed"), dry_path]) as dereverb, \
-                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, path: {"name": name, "path": str(path), "content_sha256": cache.file_fingerprint(path)["sha256"]}):
                 options = {"dereverb": True, "vocal_separator": "demucs"}
                 with self.assertRaisesRegex(RuntimeError, "model failed"):
                     stems.run_demucs(root / "song.wav", options)
@@ -561,7 +576,7 @@ class StemTests(unittest.TestCase):
                  patch.object(stems, "resolve_audio_separator_command", return_value=["audio-separator"]), \
                  patch.object(stems, "separate_with_audio_separator", return_value=[rf_voc, rf_inst]) as sep_mock, \
                  patch.object(stems, "run_demucs_internal", side_effect=fake_internal), \
-                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p), "content_sha256": cache.file_fingerprint(p)["sha256"]}):
                 res_auto = stems.run_demucs(song)
             sep_mock.assert_called_once()
             self.assertIn("roformer", res_auto["engine"])
@@ -571,7 +586,7 @@ class StemTests(unittest.TestCase):
                  patch.object(stems, "resolve_audio_separator_command", return_value=None), \
                  patch.object(stems, "separate_with_audio_separator") as sep_none_mock, \
                  patch.object(stems, "run_demucs_internal", side_effect=fake_internal), \
-                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p)}):
+                 patch.object(stems, "stem_info", side_effect=lambda name, p: {"name": name, "path": str(p), "content_sha256": cache.file_fingerprint(p)["sha256"]}):
                 res_fallback = stems.run_demucs(song)
             sep_none_mock.assert_not_called()
             self.assertEqual(res_fallback["engine"], "demucs htdemucs_6s internal")
@@ -921,6 +936,40 @@ class CoherentStemBundlesTests(unittest.TestCase):
                 self.assertNotEqual(first["directory"], repaired["directory"])
                 self.assertEqual(warm["engine"], "demucs cached")
                 self.assertEqual(repaired["stems"], warm["stems"])
+
+    def test_cached_bundle_mutation_during_receipt_handoff_cannot_relabel_a_published_take(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            song = root / "song.wav"
+            song.write_bytes(b"original")
+            opts = {"vocal_separator": "demucs"}
+            real_info = stems.stem_info
+            with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
+                 patch.object(stems, "ensure_demucs_available"), \
+                 patch.object(stems, "run_demucs_internal", side_effect=lambda _, dest, *a, **kw:
+                              self.write_bundle(dest / "song", stems.STEM_NAMES)):
+                first = stems.run_demucs(song, opts)
+                folder = Path(first["directory"])
+                target = folder / "bass.wav"
+                original = target.read_bytes()
+                inventory = (folder / stems.STEM_INVENTORY).read_bytes()
+                def changed(name, path):
+                    row = real_info(name, path)
+                    if name == "bass":
+                        stamp = target.stat()
+                        data = bytearray(original)
+                        data[-1] ^= 1
+                        target.write_bytes(data)
+                        os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                    return row
+                with patch.object(stems, "stem_info", side_effect=changed):
+                    with self.assertRaisesRegex(RuntimeError, "changed"):
+                        stems.run_demucs(song, opts)
+                self.assertEqual((folder / stems.STEM_INVENTORY).read_bytes(), inventory)
+                self.assertNotEqual(target.read_bytes(), original)
+                repaired = stems.run_demucs(song, opts)
+                self.assertNotEqual(repaired["directory"], first["directory"])
+                self.assertEqual(stems.run_demucs(song, opts)["stems"], repaired["stems"])
 
     def test_previous_versioned_cache_has_unknown_original_inventory(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,3 +1,4 @@
+const {assertRequestedStemHashes} = require("../runtime/source-identity");
 const express = require("express");
 const multer = require("multer");
 const fs = require("node:fs");
@@ -221,11 +222,24 @@ function createWebApp({
   }
 
   async function normalizePreview(payload) {
-    const media = await storage.normalizeMedia(payload, "preview", { copy: false });
-    return {
-      ...withoutMediaPaths(payload || {}),
-      ...media
-    };
+    let created;
+    try {
+      const media = await storage.normalizeMedia(payload, "preview", { copy: false, onRegister: row => { created = row; } });
+      if (payload?.content_sha256 != null) {
+        let matches = false;
+        try {
+          const stored = await storage.resolveMedia(media.id);
+          matches = stored?.kind === "preview" &&
+            typeof payload.content_sha256 === "string" && /^[a-f0-9]{64}$/i.test(payload.content_sha256) &&
+            await audioContentHash(stored.path) === payload.content_sha256.toLowerCase();
+        } catch (_) { /* Do not publish a mismatched receipt. */ }
+        if (!matches) throw new HttpError(409, "MEDIA_CHANGED", "The generated preview changed before publication. Render the preview again.");
+      }
+      return { ...withoutMediaPaths(payload || {}), ...media };
+    } catch (error) {
+      if (created) { try { storage.discardUnpublishedMedia(created); } catch (_) { /* Keep the actual error. */ } }
+      throw error;
+    }
   }
 
   function sessionResponse(saved) {
@@ -254,7 +268,7 @@ function createWebApp({
     }
   }
 
-  async function beginPublicationGuard(media, expected) {
+  async function beginPublicationGuard(media, expected, expectedTrackHash) {
     const sourceError = () => media.kind === "source"
       ? new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.")
       : new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
@@ -268,11 +282,13 @@ function createWebApp({
       } catch (_) { throw sourceError(); }
     };
     const before = await sourceHash();
+    if (expectedTrackHash != null && (typeof expectedTrackHash !== "string" || before !== expectedTrackHash.toLowerCase())) throw new HttpError(409,"MEDIA_CHANGED","The selected audio track changed. Choose the current source and try again.");
     // Pass explicit expectations through to the runtime's input guard. For
     // legacy sources, bind that guard to the same bytes as web publication.
     // Derived tracks must not be labelled as the original recording.
     return {
       expectedSourceHash: expected ?? (media.kind === "source" ? before : undefined),
+      ...(expectedTrackHash == null ? {} : {expectedTrackHash:before}),
       async verify() {
         if ((expected != null && before !== String(expected).toLowerCase()) || await sourceHash() !== before) throw sourceError();
       }
@@ -346,6 +362,21 @@ function createWebApp({
 
   app.get("/api/media/:id", asyncRoute(async (req, res) => {
     const media = await resolveMedia(req.params.id);
+    const expected = req.query.sha256;
+    if (expected !== undefined) {
+      if (typeof expected !== "string" || !/^[a-f0-9]{64}$/i.test(expected) ||
+          !["source", "stem", "preview"].includes(media.kind)) {
+        throw new HttpError(400, "INVALID_MEDIA_FINGERPRINT", "Track fingerprint is invalid.");
+      }
+      // A digest in a playback URL is a mismatch veto, not ownership or
+      // access authority. Hash every guarded request, including byte ranges.
+      let matches = false;
+      try { matches = await audioContentHash(media.path) === expected.toLowerCase(); }
+      catch (_) { /* A changed or unavailable file cannot satisfy the receipt. */ }
+      if (!matches) throw new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
+      res.set("Cache-Control", "no-store");
+      if (req.aborted || res.destroyed) return;
+    }
     if (media.extension && media.extension !== "bin") {
       res.type(media.extension);
     }
@@ -436,14 +467,14 @@ function createWebApp({
       preview = await queue.enqueue("preview", async () => {
         if (req.aborted || res.destroyed) return;
         const current = await resolveMedia(media.id);
-        const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+        const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash, req.body?.expectedTrackHash);
         if (req.aborted || res.destroyed) return;
         try {
           generated = await services.processAudioPreview({
             audioPath: current.path,
             semitones: req.body?.semitones,
             tempoRate: req.body?.tempoRate,
-            expectedSourceHash: guard.expectedSourceHash
+            expectedSourceHash: guard.expectedSourceHash, ...(guard.expectedTrackHash ? {expectedTrackHash:guard.expectedTrackHash} : {})
         });
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
@@ -467,6 +498,23 @@ function createWebApp({
     }
   }));
 
+  // Capture server-owned component receipts alongside resolved paths. Verify
+  // the association again after the async backend returns.
+  function studyTakeRequest(mediaId, resolve, requestedTakeHashes) {
+    const sourcePaths = resolve();
+    const expectedTakeHashes = storage.registeredStudyTakeHashes(mediaId, sourcePaths);
+    try { assertRequestedStemHashes(requestedTakeHashes, expectedTakeHashes, Object.keys(sourcePaths).filter(name => name !== "full_mix")); }
+    catch (error) { throw new HttpError(409,"STALE_TAKE",error.message); }
+    const verify = () => {
+      const current = resolve();
+      const hashes = storage.registeredStudyTakeHashes(mediaId, current);
+      if (JSON.stringify([sourcePaths, expectedTakeHashes]) !== JSON.stringify([current, hashes])) {
+        throw Error("The selected take changed during analysis. Prepare stems again.");
+      }
+    };
+    return {sourcePaths, ...(Object.keys(expectedTakeHashes).length ? {expectedTakeHashes} : {}), verify};
+  }
+
   app.post("/api/analyze-range", asyncRoute(async (req, res) => {
     const { mediaId, sources, expectedStemIds, expectedSourceHash, start, end, options = {} } = req.body || {};
     try { validateStudyInputs(sources, start, end); } catch (error) { throw new HttpError(400, "INVALID_STUDY", error.message); }
@@ -477,10 +525,11 @@ function createWebApp({
     const result = await queue.enqueue("Local Study", async () => {
       if (req.aborted || res.destroyed) return;
       const media = await resolveMedia(mediaId);
-      const sourcePaths = storage.resolveStudySources(mediaId, sources, expectedStemIds);
+      const {verify, ...take} = studyTakeRequest(mediaId, () => storage.resolveStudySources(mediaId, sources, expectedStemIds), req.body?.requestedTakeHashes);
       logBroker.publish("study: started");
       try {
-        return await services.analyzeRange({ audioPath: media.path, sourcePaths, start, end, options, ...(expectedSourceHash === undefined ? {} : { expectedSourceHash }) });
+        const result = await services.analyzeRange({ audioPath: media.path, ...take, start, end, options, ...(expectedSourceHash === undefined ? {} : { expectedSourceHash }) });
+        verify(); return result;
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
@@ -531,9 +580,10 @@ function createWebApp({
     const result = await queue.enqueue('Drum transcription', async () => {
       if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
-      const sourcePaths = storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
+      const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds),req.body?.requestedTakeHashes);
       try {
-        return await services.analyzeDrums({audioPath:current.path,sourcePaths,force:req.body?.force === true,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
+        const result = await services.analyzeDrums({audioPath:current.path,...take,force:req.body?.force === true,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
+        verify(); return result;
       } catch (error) {
         if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
@@ -549,8 +599,8 @@ function createWebApp({
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
       if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
-      const sourcePaths=storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
-      try{return await services.analyzeMelody({audioPath:current.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
+      const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds),req.body?.requestedTakeHashes);
+      try{const result=await services.analyzeMelody({audioPath:current.path,...take,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});verify();return result;}
       catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });
     if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
@@ -746,10 +796,10 @@ function createWebApp({
         if (req.aborted || res.destroyed) return;
         try {
           const current = await resolveMedia(source.id);
-          const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+          const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash, req.body?.expectedTrackHash);
           if (req.aborted || res.destroyed) return;
           await services.exportAudioTrack({ sourcePath: current.path, outputPath, format,
-            ...(guard.expectedSourceHash === undefined ? {} : {expectedSourceHash:guard.expectedSourceHash}) });
+            ...(guard.expectedSourceHash === undefined ? {} : {expectedSourceHash:guard.expectedSourceHash}), ...(guard.expectedTrackHash ? {expectedTrackHash:guard.expectedTrackHash} : {}) });
           if (req.aborted || res.destroyed) return;
           exported = await registerExport({ outputPath, filename, format });
           if (!req.aborted && !res.destroyed) await guard.verify();

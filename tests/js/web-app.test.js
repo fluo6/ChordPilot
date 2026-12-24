@@ -2358,3 +2358,104 @@ test("publication rejects a changed source media registration even when replacem
  assert.equal(result.status,409,JSON.stringify(result.body));
  assert.equal(result.body.error.code,'SOURCE_UNVERIFIED');
 });
+
+test("web analysis uses server-owned component receipt after same-ID replacement",async t=>{
+ let calls=0;
+ const services=createChordPilotServices({appRoot:path.resolve(__dirname,"../.."),pythonCandidates:[{command:"python"}],spawnImpl(){
+   calls++;const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
+   queueMicrotask(()=>{child.stdout.emit("data",Buffer.from(JSON.stringify({ok:true,events:[]})));child.emit("close",0);});return child;
+ }});
+ const runtime=await startTestServer(t,{services});
+ const song=await uploadFixture(runtime,"original.wav",Buffer.from("original"));
+ const file=path.join(runtime.root,"take.wav");fs.writeFileSync(file,"take-one");
+ const take=await runtime.storage.registerExisting({sourcePath:file,originalName:"take.wav",kind:"stem"});
+ const hash=require("node:crypto").createHash("sha256").update("take-one").digest("hex");
+ runtime.storage.associateStudyStems(song.id,["bass","drums","vocals"].map(name=>({...take,name,content_sha256:hash})));
+ const stored=runtime.storage.resolveMedia(take.id).path, stat=fs.statSync(stored);
+ fs.writeFileSync(stored,"take-two");fs.utimesSync(stored,stat.atime,stat.mtime);
+ const routes=[["/api/analyze-range",{sources:["bass"],start:0,end:1}],["/api/analyze-drums",{}],["/api/analyze-melody",{}]];
+ for(const [route,payload] of routes){
+  const response=await postJson(runtime,route,{...payload,mediaId:song.id,expectedTakeHashes:{}});
+  assert.equal(response.status,422,JSON.stringify(response.body));
+  assert.match(response.body.error.message,/take changed/i);
+ }
+ assert.equal(calls,0);
+ fs.writeFileSync(stored,"take-one");
+ for(const [route,payload] of routes)assert.equal((await postJson(runtime,route,{...payload,mediaId:song.id})).status,200);
+ assert.equal(calls,3);
+ // Another tab publishes a fresh receipt for exactly the same ID/path.
+ const newHash=require("node:crypto").createHash("sha256").update("take-two").digest("hex");
+ fs.writeFileSync(stored,"take-two");
+ runtime.storage.associateStudyStems(song.id,["bass","drums","vocals"].map(name=>({...take,name,content_sha256:newHash})));
+ for(const [route,payload] of routes) {
+   const name=route.endsWith("range")?"bass":route.endsWith("drums")?"drums":"vocals";
+   const request={...payload,mediaId:song.id,expectedStemIds:{[name]:take.id}};
+   const stale=await postJson(runtime,route,{...request,requestedTakeHashes:{[name]:hash}});
+   assert.equal(stale.status,409,JSON.stringify(stale.body));
+   assert.match(stale.body.error.message,/take changed/i);
+   assert.equal((await postJson(runtime,route,{...request,requestedTakeHashes:{[name]:newHash}})).status,200);
+ }
+ assert.equal(calls,6);
+});
+
+test("web derived preview and export reject mismatched displayed receipt before encoding",async t=>{
+ let runtime, calls=0;
+ runtime=await startTestServer(t,{services:{
+   async processAudioPreview(){calls++;const output=path.join(runtime.root,"derived-preview.wav");fs.writeFileSync(output,"generated");return {path:output};},
+   async exportAudioTrack({outputPath}){calls++;fs.writeFileSync(outputPath,"generated");return {ok:true};}
+ }});
+ const file=path.join(runtime.root,"take.wav");fs.writeFileSync(file,"take-one");
+ const take=await runtime.storage.registerExisting({sourcePath:file,originalName:"take.wav",kind:"stem"});
+ const stored=runtime.storage.resolveMedia(take.id).path;fs.writeFileSync(stored,"take-two");
+ const hash=text=>require("node:crypto").createHash("sha256").update(text).digest("hex");
+ for(const route of ["/api/preview","/api/exports/audio"]){
+   const stale=await postJson(runtime,route,{mediaId:take.id,format:"wav",expectedTrackHash:hash("take-one")});
+   assert.equal(stale.status,409,JSON.stringify(stale.body));assert.equal(stale.body.error.code,"MEDIA_CHANGED");
+ }
+ assert.equal(calls,0);
+ for(const route of ["/api/preview","/api/exports/audio"])assert.equal((await postJson(runtime,route,{mediaId:take.id,format:"wav",expectedTrackHash:hash("take-two")})).status,200);
+ assert.equal(calls,2);
+});
+
+test("fingerprinted media URL cannot stream a same-ID replacement to an old tab",async t=>{
+ const runtime=await startTestServer(t);
+ const song=await uploadFixture(runtime,"track.wav",Buffer.from("original"));
+ const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+ const file=runtime.storage.resolveMedia(song.id).path,url=runtime.url+"/api/media/"+song.id;
+ const range={headers:{Range:"bytes=0-3"}};
+ const old=url+"?sha256="+hash("original");
+ const good=await fetch(old,range);assert.equal(good.status,206);assert.equal(await good.text(),"orig");
+ const stamp=fs.statSync(file);fs.writeFileSync(file,"replaced");fs.utimesSync(file,stamp.atime,stamp.mtime);
+ const stale=await fetch(old,range);assert.equal(stale.status,409);assert.equal((await stale.json()).error.code,"MEDIA_CHANGED");
+ const accepted=await fetch(url+"?sha256="+hash("replaced"),range);assert.equal(accepted.status,206);assert.equal(await accepted.text(),"repl");
+ const malformed=await fetch(url+"?sha256=broken",range);assert.equal(malformed.status,400);
+ fs.writeFileSync(file,"original");assert.equal((await fetch(old,range)).status,206);
+});
+
+test("preview publication rejects altered generated bytes and rolls back the unpublished receipt",async t=>{
+ let runtime;const hash=require("node:crypto").createHash("sha256").update("expected").digest("hex");
+ runtime=await startTestServer(t,{services:{async processAudioPreview(){
+   const file=path.join(runtime.root,"derived.wav");fs.writeFileSync(file,"replaced");
+   return {path:file,content_sha256:hash};
+ }}});
+ const song=await uploadFixture(runtime,"song.wav",Buffer.from("original"));
+ const before=runtime.storage.summary();
+ const rejected=await postJson(runtime,"/api/preview",{mediaId:song.id});
+ assert.equal(rejected.status,409,JSON.stringify(rejected.body));assert.equal(rejected.body.error.code,"MEDIA_CHANGED");
+ assert.deepEqual(runtime.storage.summary(),before);
+ assert.equal(await fetch(runtime.url+"/api/media/"+song.id).then(r=>r.text()),"original");
+});
+
+test("guarded conditional byte range verifies receipt even with matching prior ETag and mtime",async t=>{
+ const runtime=await startTestServer(t);
+ const song=await uploadFixture(runtime,"track.wav",Buffer.from("original"));
+ const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+ const file=runtime.storage.resolveMedia(song.id).path,url=runtime.url+"/api/media/"+song.id,old=url+"?sha256="+hash("original");
+ const prior=await fetch(old);assert.equal(prior.status,200);assert.match(prior.headers.get("cache-control"),/no-store/);assert.ok(prior.headers.get("etag"));
+ const etag=prior.headers.get("etag");await prior.text();
+ const stamp=fs.statSync(file);fs.writeFileSync(file,"replaced");fs.utimesSync(file,stamp.atime,stamp.mtime);
+ const stale=await fetch(old,{headers:{"If-None-Match":etag,Range:"bytes=0-3"}});
+ assert.equal(stale.status,409);assert.equal((await stale.json()).error.code,"MEDIA_CHANGED");
+ const legacy=await fetch(url,{headers:{Range:"bytes=0-3"}});
+ assert.equal(legacy.status,206);assert.equal(await legacy.text(),"repl");
+});

@@ -18,10 +18,22 @@ from chordpilot_chords import (
 from chordpilot_analysis import estimate_bass_reference, chord_reference_for_segment, accompaniment_reference_for_evidence, fading_root_for_crop
 from chordpilot_spectrum import spectrum_for_crop, spectral_power_for_crop, spectrum_from_power, reduce_sustain_tail, apply_tail_to_chroma, detected_pitches_for_crop, attenuate_detected_pitches, apply_overtone_weighting, voicing_frames_for_crop
 
-STUDY_ALGORITHM_VERSION = "local-study-v28"
+STUDY_ALGORITHM_VERSION = "local-study-v29"
 SOURCE_NAMES = {"full_mix", "bass", "other", "vocals", "drums"}
 
 
+
+
+def _sample_boundary(time: float, sr: int, *, ceiling: bool) -> int:
+    # UI millisecond timestamps and exact PCM sample times describe a fixed
+    # source slice, not the rounding error of their binary representation.
+    ms = round(time * 1000)
+    if time == ms / 1000:
+        return (ms * sr + (999 if ceiling else 0)) // 1000
+    nearest = round(time * sr)
+    if time == nearest / sr:
+        return nearest
+    return math.ceil(time * sr) if ceiling else math.floor(time * sr)
 
 
 def validate_range(start: float, end: float, duration: float) -> tuple[float, float]:
@@ -76,7 +88,7 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
         except ValueError:
             raise ValueError(f"Selected source {name} does not cover this interval.") from None
         # Crop first: feature helpers may pad FFT windows but cannot read outside this range.
-        crop = np.ascontiguousarray(audio[math.ceil(start * sr):math.floor(end * sr)], dtype=np.float32)
+        crop = np.ascontiguousarray(audio[_sample_boundary(start, sr, ceiling=True):_sample_boundary(end, sr, ceiling=False)], dtype=np.float32)
         crops[name] = (crop, sr)
         chromas[name] = chroma_for_segment(crop, sr, 0, len(crop) / sr, np, settings)
         evidence[name] = chord_evidence(chromas[name], start, end, name, np)
@@ -86,8 +98,17 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
         recognition_power = power
         context_crop = None
         if settings['tail_reduction'] > 0 and (name != 'bass' or len(source_paths) == 1):
-            context_start = max(0., start - (end - start))
-            context_crop = np.ascontiguousarray(audio[math.ceil(context_start * sr):math.floor(start * sr)], dtype=np.float32)
+            start_ms, end_ms = round(start * 1000), round(end * 1000)
+            start_sample, end_sample = round(start * sr), round(end * sr)
+            if start == start_ms / 1000 and end == end_ms / 1000:
+                context_start = max(0, 2 * start_ms - end_ms) / 1000
+            elif start == start_sample / sr and end == end_sample / sr:
+                # Direct API callers can select exact sample times off the
+                # millisecond grid. Derive pre-roll in the same sample domain.
+                context_start = max(0, 2 * start_sample - end_sample) / sr
+            else:
+                context_start = max(0., start - (end - start))
+            context_crop = np.ascontiguousarray(audio[_sample_boundary(context_start, sr, ceiling=True):_sample_boundary(start, sr, ceiling=False)], dtype=np.float32)
             previous = spectral_power_for_crop(context_crop, sr, np) if len(context_crop) >= 3 else None
             elapsed = (end - context_start) / 2
             reduced, info = reduce_sustain_tail(power, previous, elapsed, settings, np)

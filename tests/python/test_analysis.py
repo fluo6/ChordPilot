@@ -188,6 +188,68 @@ if __name__ == "__main__":
     unittest.main()
 
 class HighQualityCacheIdentityTests(unittest.TestCase):
+    def test_pre_receipt_hq_cache_restores_only_verified_component_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "mix.wav"
+            source.write_bytes(b"master")
+            rows = []
+            for name in [*analysis.STEM_NAMES, "piano"]:
+                file = root / (name + ".wav")
+                file.write_bytes(name.encode())
+                rows.append({"name": name, "path": str(file)})
+            stems = {"ok": True, "stems": rows[:-1], "extra_stems": rows[-1:]}
+            identities = analysis.analysis_stem_fingerprints(stems)
+            cached = {"stems": stems, "_cache_stem_fingerprints": identities}
+            with patch.object(analysis, "read_analysis_cache", return_value=cached), \
+                 patch.object(analysis, "append_history"), patch.object(analysis, "run_demucs") as prepare:
+                chart = analysis.analyze(str(source), "hq")
+                prepare.assert_not_called()
+                self.assertNotIn("_cache_stem_fingerprints", chart)
+                bundle = chart["stems"]
+                self.assertEqual([r.get("content_sha256") for r in bundle["stems"] + bundle["extra_stems"]],
+                                 [item["identity"]["sha256"] for item in identities])
+
+    def test_hq_rejects_replacement_between_preparation_and_estimation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "mix.wav"
+            source.write_bytes(b"master")
+            rows = []
+            for name in analysis.STEM_NAMES:
+                file = root / (name + ".wav")
+                file.write_bytes(b"take-one")
+                rows.append({"name": name, "path": str(file),
+                             "content_sha256": analysis.file_fingerprint(file)["sha256"]})
+            (root / "bass.wav").write_bytes(b"take-two")
+            with patch.object(analysis, "run_demucs", return_value={"ok": True, "stems": rows}), \
+                 patch.object(analysis, "estimate_high_quality_from_stems", side_effect=AssertionError("stale input")) as estimate:
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    analysis.analyze(str(source), "hq", {"require_stems": True, "use_cache": False})
+                estimate.assert_not_called()
+
+    def test_pre_roll_correction_does_not_reuse_the_old_sample_clock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "mix.wav"
+            source.write_bytes(b"master")
+            opts = {"analysis_start": .14, "structure_enabled": False, "known_key": "C"}
+            def legacy_key(options):
+                suffix = analysis.options_cache_suffix(analysis.normalize_analysis_options(options))
+                return (f"fast-{suffix}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1"
+                        f"-low-reference-v2-bass-f0-v2-rhythm-v2-opening-v1-structure-{analysis.STRUCTURE_VERSION}")
+            with patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}), \
+                 patch.object(analysis, "waveform_peaks", return_value=[]), \
+                 patch.object(analysis, "estimate_builtin", return_value={
+                     "duration": 2, "tempo": 120, "bars": [{"number": 1, "start": .14, "chord": "N.C."}]
+                 }) as estimate:
+                for settings in (opts, {}):
+                    analysis.write_analysis_cache(source, {"analysis_engine": {}, "old_clock": True}, legacy_key(settings))
+                self.assertTrue(analysis.analyze(str(source), "fast")["old_clock"])
+                first = analysis.analyze(str(source), "fast", opts)
+                self.assertNotIn("old_clock", first)
+                self.assertEqual(analysis.analyze(str(source), "fast", opts)["bars"], first["bars"])
+                estimate.assert_called_once()
+
     def test_stem_replacement_invalidates_cached_hq_even_without_require_stems(self):
         import os
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):

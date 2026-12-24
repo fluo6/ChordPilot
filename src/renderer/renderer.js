@@ -279,7 +279,7 @@ elements.detailChordEditBtn.addEventListener("click", () => setDetailChordEditin
 elements.detailKeySignatureInput.addEventListener("change", () => {
   state.notationUseKeySignature = elements.detailKeySignatureInput.checked;
   updateDetailPane();
-  if (state.chartRenderer === "bass") renderChartPreview();
+  if (["bass", "melody"].includes(state.chartRenderer)) renderChartPreview();
 });
 elements.detailChordInput.addEventListener("blur", () => setDetailChordEditing(false));
 elements.detailChordInput.addEventListener("keydown", (event) => {

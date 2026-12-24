@@ -9,7 +9,12 @@
   function normalizeStringCount(value){const count=Number(value);return configs[count]?count:4;}
   function recommendedStringCount(notes){
     const pitches=(Array.isArray(notes)?notes:[]).map(note=>note?.midi).filter(midi=>Number.isInteger(midi));
-    return pitches.some(midi=>midi<28)?5:4;
+    // Choose the smallest standard tuning that covers the playable pitches.
+    // Out-of-range imported pitches still appear in notation, never as fake TAB.
+    const low=Math.min(...configs[6].midi),high=Math.max(...configs[6].midi)+24;
+    const playable=pitches.filter(midi=>midi>=low && midi<=high);
+    return [4,5,6].find(count=>playable.every(midi=>
+      midi>=Math.min(...configs[count].midi) && midi<=Math.max(...configs[count].midi)+24)) || 4;
   }
   function configFor(value){const count=normalizeStringCount(value),config=configs[count];return {count,strings:[...config.strings],midi:[...config.midi],label:config.label};}
   function positions(midi,value,maxFret=24){

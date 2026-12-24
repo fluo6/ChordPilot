@@ -14,4 +14,14 @@ function compoundPulseAnchors(start, end, beats, beatValue, times) {
   }
   return result;
 }
-if (typeof module !== "undefined") module.exports = {compoundPulseAnchors};
+// A malformed per-bar override must fall back to the stored song meter.
+function notationMeter(bar, chart, denominators=[2,4,8,16]) {
+  const parse=value=>{
+    const m=/^(\d+)\/(\d+)$/.exec(String(value??'').trim());
+    return m && +m[1]>=1 && +m[1]<=32 && denominators.includes(+m[2]) ? {fullBeats:+m[1],beatValue:+m[2]} : null;
+  };
+  const meter=parse(bar?.time_signature)||parse(chart?.time_signature)||{fullBeats:4,beatValue:4};
+  const p=bar?.pickup_beats;
+  return {...meter,beats:Number.isInteger(p)&&p>0&&p<meter.fullBeats?p:meter.fullBeats};
+}
+if (typeof module !== "undefined") module.exports = {compoundPulseAnchors,notationMeter};
