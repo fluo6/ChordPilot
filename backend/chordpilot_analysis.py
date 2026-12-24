@@ -803,6 +803,11 @@ def analysis_stem_fingerprints(stems_result: dict[str, Any] | None):
             fingerprint = file_fingerprint(Path(row["path"]))
             if fingerprint["size"] <= 0:
                 return None
+            # The file can change after the separator verified its bundle
+            # but before analysis starts. Never rebind a known take.
+            expected = row.get("content_sha256")
+            if expected is not None and (not isinstance(expected, str) or expected.lower() != fingerprint["sha256"]):
+                return None
             fingerprints.append({"name": row["name"], "identity": fingerprint})
         return fingerprints
     except (OSError, RuntimeError, TypeError, ValueError):
@@ -824,6 +829,8 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     cache_mode += f'-structure-{STRUCTURE_VERSION}'
     if options['rhythm_engine'] == 'beat_this_steady':
         cache_mode += '-steady-v2'
+    if options.get("analysis_start"):
+        cache_mode += "-sample-start-v2"
     log(f"analyze: {path}")
     log(f"mode: {normalized_mode}")
     log(f"options: {json.dumps(options, sort_keys=True)}")
@@ -852,6 +859,13 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
                 log("cache: cached lyrics missing or failed; recomputing analysis")
             else:
                 verify_source_cache_key(path, source_key)
+                # Older HQ caches have private per-file fingerprints but
+                # no public lane digests. Expose only the hashes that just
+                # matched the entire saved inventory, without rewriting it.
+                if isinstance(cached_stems, dict) and cached_stems.get("ok"):
+                    rows = [*cached_stems["stems"], *cached_stems.get("extra_stems", [])]
+                    for row, saved in zip(rows, cached_stem_identity):
+                        row["content_sha256"] = saved["identity"]["sha256"]
                 append_history(cached)
                 return cached
 
@@ -868,7 +882,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
                 stems_result = run_demucs(path, options)
                 stem_identity = analysis_stem_fingerprints(stems_result)
                 if not stem_identity:
-                    raise RuntimeError("Stem files are missing or unavailable.")
+                    raise RuntimeError("Stem files changed or are unavailable. Prepare the current take again.")
                 builtin_result = estimate_high_quality_from_stems(path, stems_result, options)
             except AnalysisStartError:
                 raise
