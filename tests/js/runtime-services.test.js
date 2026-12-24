@@ -1452,3 +1452,72 @@ test("neutral relink clears both active and quarantined prior associations for t
  services.relinkStudySources(old,newPath);
  assert.throws(()=>services.resolveStudySourcePaths(newPath,["bass"]),/unavailable/);
 });
+
+test("audio chooser refuses a recording replaced while reading its metadata", async t => {
+ let song, replaced=false;
+ const {root,services}=makeServices(t,{spawnImpl(_cmd,args){
+  if(args.includes("ffmetadata"))return fakeChild({stdout:"title=Old take\n",onSpawn(){
+   if(!replaced){const stat=fs.statSync(song);fs.writeFileSync(song,"new bytes");fs.utimesSync(song,stat.atime,stat.mtime);replaced=true;}
+  }});
+  return fakeChild({code:1});
+ }});
+ song=path.join(root,"song.wav");fs.writeFileSync(song,"old bytes");
+ await assert.rejects(services.buildAudioPayload(song),/changed|unverified|choose/i);
+ assert.equal(replaced,true);
+ const retry=await services.buildAudioPayload(song);
+ assert.equal(retry.content_sha256,require("node:crypto").createHash("sha256").update("new bytes").digest("hex"));
+});
+
+test("cover cache does not reuse artwork for a same-size replacement with preserved mtime", async t => {
+ let song,coverCalls=0;
+ const {root,services}=makeServices(t,{spawnImpl(_cmd,args){
+  if(args.includes("-frames:v"))return fakeChild({onSpawn(){coverCalls++;fs.writeFileSync(args.at(-1),fs.readFileSync(song));}});
+  return fakeChild();
+ }});
+ song=path.join(root,"song.wav");fs.writeFileSync(song,"art-one");
+ const date=new Date("2026-01-01T00:00:00Z");fs.utimesSync(song,date,date);
+ const first=await services.buildAudioPayload(song);
+ fs.writeFileSync(song,"art-two");fs.utimesSync(song,date,date);
+ const second=await services.buildAudioPayload(song);
+ assert.notEqual(second.coverPath,first.coverPath);
+ assert.equal(coverCalls,2);
+ assert.equal(fs.readFileSync(first.coverPath,"utf8"),"art-one");
+ assert.equal(fs.readFileSync(second.coverPath,"utf8"),"art-two");
+});
+
+test("native verified relink rejects source changed after chooser and preserves newer association", async t=>{
+ const {root,services}=makeServices(t);
+ const source=path.join(root,"old.wav"),target=path.join(root,"new.wav"),oldBass=path.join(root,"oldbass.wav"),freshBass=path.join(root,"newbass.wav"),saved=path.join(root,"session.json");
+ fs.writeFileSync(source,"same bytes");fs.writeFileSync(target,"same bytes");fs.writeFileSync(oldBass,"old bass");fs.writeFileSync(freshBass,"new bass");
+ const hash=require("node:crypto").createHash("sha256").update("same bytes").digest("hex");
+ const open=async(file,bass)=>{fs.writeFileSync(saved,JSON.stringify({audio:{path:file,content_sha256:hash},chart:{stems:{ok:true,stems:[{name:"bass",path:bass}]}}}));await services.readSessionFile(saved);};
+ await open(source,oldBass);await open(target,freshBass);
+ fs.writeFileSync(target,"evil bytes");
+ await assert.rejects(async()=>services.verifyRelinkStudySources(source,target,hash),/changed|unavailable/);
+ assert.equal(services.resolveStudySourcePaths(target,["bass"]).bass,freshBass);
+ fs.writeFileSync(target,"same bytes");
+ assert.equal(await services.verifyRelinkStudySources(source,target,hash),true);
+ assert.equal(services.resolveStudySourcePaths(target,["bass"]).bass,oldBass);
+});
+
+test("native analysis cannot publish an old registered take replaced by a different saved session during inference",async t=>{
+ let release,entered;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){
+   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
+   release=()=>{child.stdout.emit("data",Buffer.from(JSON.stringify({ok:true,events:[],chord:"N.C."})));child.emit("close",0);};entered();return child;
+ }});
+ const original=path.join(root,"original.wav"),old=path.join(root,"old.wav"),fresh=path.join(root,"new.wav"),save=path.join(root,"saved.json");
+ for(const p of [original,old,fresh])fs.writeFileSync(p,path.basename(p));
+ const open=async stem=>{fs.writeFileSync(save,JSON.stringify({audio:{path:original},chart:{stems:{ok:true,stems:["bass","drums","vocals"].map(name=>({name,path:stem}))}}}));await services.readSessionFile(save);};
+ for(const call of [
+  ()=>services.analyzeRange({audioPath:original,sourcePaths:{bass:old},start:0,end:1,verifyRegisteredSources:true}),
+  ()=>services.analyzeDrums({audioPath:original,expectedStemPaths:{drums:old}}),
+  ()=>services.analyzeMelody({audioPath:original,expectedStemPaths:{vocals:old}})
+ ]){
+  await open(old);
+  const ready=new Promise(resolve=>entered=resolve);
+  const job=call();const rejection=assert.rejects(job,/take changed/i);
+  await ready;await open(fresh);release();await rejection;
+  assert.equal(services.resolveStudySourcePaths(original,["bass"]).bass,fresh);
+ }
+});

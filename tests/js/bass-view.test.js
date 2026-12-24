@@ -222,3 +222,32 @@ test('held bass dyad prefers an open-string alternative over avoidable wide fret
  assert.notEqual(notes[0].position.string,notes[1].position.string);
  assert.ok(notes.some(n=>n.position.fret===0)||Math.abs(notes[0].position.fret-notes[1].position.fret)<=4);
 });
+
+test('saved MIDI pitches beyond detector range remain visible and are playable only on matching tuning',()=>{
+  const {bassChartNotes}=bass();
+  // A valid imported high-register event: a six-string bass has a C string.
+  // The four- and five-string views must flag it, not silently omit evidence.
+  const chart={duration:2,bars:[{start:0,bass_events:[
+    {start:0,end:1.5,midi:70,attack_start:0}
+  ]},{start:1,bass_events:[]}]};
+  const snapshot=JSON.stringify(chart);
+  for(const strings of [4,5,6]){
+    const notes=bassChartNotes(chart,strings);
+    assert.deepEqual(plain(notes).flat().map(n=>[n.start,n.end,n.midi]),[[0,1,70],[1,1.5,70]]);
+    assert.equal(notes[0][0].continuesToNext,true);
+    assert.equal(notes[1][0].continuesFromPrevious,true);
+    assert.deepEqual(plain(notes[0][0].position),strings===6?{string:1,fret:22}:null);
+    assert.deepEqual(plain(notes[1][0].position),plain(notes[0][0].position));
+  }
+  assert.equal(JSON.stringify(chart),snapshot);
+});
+
+test('transposing an imported bass note beyond valid MIDI fails without changing evidence',()=>{
+  const {bassChartNotes}=bass();
+  for(const [midi,key_offset] of [[0,-1],[127,1]]) {
+    const chart={duration:2,key_offset,bars:[{start:0,bass_events:[{start:0,end:1,midi}]}]};
+    const snapshot=JSON.stringify(chart);
+    assert.throws(()=>bassChartNotes(chart,4),/outside the notation range/);
+    assert.equal(JSON.stringify(chart),snapshot);
+  }
+});

@@ -576,6 +576,18 @@ class Post76ExportKeyTests(unittest.TestCase):
         self.assertEqual(root.findall(".//harmony")[1].findtext("offset"),"144")
         self.assertIn("3: G",render_txt(chart))
 
+    def test_three_eighth_pickup_matches_written_grid_not_one_coarse_pulse(self):
+        chart = {"tempo": 120, "time_signature": "6/8", "duration": 2.25,
+                 "beat_times": [0, .75, 1.5, 2.25], "bars": [
+            {"start": 0, "pickup_beats": 3, "chord": "C",
+             "chord_events": [{"start": 0, "end": .5, "chord": "C"},
+                              {"start": .5, "end": .75, "chord": "N.C."}]},
+            {"start": .75, "chord": "N.C."}]}
+        pick = ET.fromstring(render_musicxml(chart)).find("./part/measure")
+        self.assertEqual(pick.findtext("note/duration"), "144")
+        self.assertEqual(pick.findall("harmony")[1].findtext("offset"), "96")
+        self.assertIn("2: N.C.", render_txt(chart))
+
     def test_uppercase_M_keys_and_chords_stay_major_never_minor(self):
         from chordpilot_export import _export_key
         from chordpilot_export_symbols import export_candidate

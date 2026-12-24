@@ -82,11 +82,13 @@ class AnalysisUtilityTests(unittest.TestCase):
             stem_rows = []
             for name in analysis.STEM_NAMES:
                 path = root / f"{name}.wav"
-                path.write_bytes(b"")
+                path.write_bytes(b"fixture")
                 stem_rows.append({"name": name, "path": str(path)})
             self.assertTrue(analysis.has_complete_stems({"stems": {"ok": True, "stems": stem_rows}}))
             self.assertFalse(analysis.has_complete_stems({"stems": {"ok": False, "stems": stem_rows}}))
             self.assertFalse(analysis.has_complete_stems({"stems": {"ok": True, "stems": stem_rows[:-1]}}))
+            (root / "vocals.wav").write_bytes(b"")
+            self.assertFalse(analysis.has_complete_stems({"stems": {"ok": True, "stems": stem_rows}}))
             (root / "vocals.wav").unlink()
             self.assertFalse(analysis.has_complete_stems({"stems": {"ok": True, "stems": stem_rows}}))
 
@@ -121,6 +123,20 @@ class AnalysisUtilityTests(unittest.TestCase):
         self.assertEqual(len(result["bars"]), 8)
         self.assertTrue(all(bar["chord"] == "N.C." for bar in result["bars"]))
         self.assertIn("decode failed", result["bars"][0]["notes"])
+
+    def test_corrupt_present_recording_never_becomes_a_guessed_duration_draft(self):
+        import chordpilot_audio as audio
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "present-but-invalid.mp3"
+            source.write_bytes(b"invalid audio")
+            with patch.object(analysis, "estimate_builtin", side_effect=RuntimeError("partial decode rejected")), \
+                 patch.object(analysis, "estimate_with_librosa", return_value={}), \
+                 patch.object(audio, "load_audio", side_effect=RuntimeError("partial decode rejected")), \
+                 patch.object(analysis, "waveform_peaks", return_value=[]), \
+                 patch.object(analysis, "append_history") as history:
+                with self.assertRaisesRegex(RuntimeError, "partial decode"):
+                    analysis.analyze(str(source), "fast", {"known_key": "C", "use_cache": False})
+                history.assert_not_called()
 
     def test_known_key_takes_precedence(self):
         builtin = {"duration": 4, "tempo": 120, "key": "G", "bars": [{"number": 1, "start": 0, "chord": "C"}]}
@@ -170,3 +186,70 @@ class AnalysisUtilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HighQualityCacheIdentityTests(unittest.TestCase):
+    def test_stem_replacement_invalidates_cached_hq_even_without_require_stems(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root = Path(directory); source = root / "original.bin"; source.write_bytes(b"original")
+            rows = []
+            for name in analysis.STEM_NAMES:
+                p = root / (name + ".wav"); p.write_bytes(b"first take"); rows.append({"name":name,"path":str(p)})
+            bundle = {"ok":True,"stems":rows}
+            bass = root / "bass.wav"
+            calls = []
+            def estimate(*args):
+                calls.append(bass.read_bytes())
+                return {"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C.","notes":bass.read_bytes().decode()}]}
+            with patch.object(analysis,"run_demucs",return_value=bundle), patch.object(analysis,"estimate_high_quality_from_stems",side_effect=estimate), patch.object(analysis,"waveform_peaks",return_value=[]):
+                opts={"known_key":"C","structure_enabled":False}
+                first=analysis.analyze(str(source),"hq",opts)
+                warm=analysis.analyze(str(source),"hq",opts)
+                self.assertEqual(first["bars"],warm["bars"])
+                self.assertEqual(len(calls),1)
+                stat=bass.stat();bass.write_bytes(b"other take");os.utime(bass,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                fresh=analysis.analyze(str(source),"hq",opts)
+                self.assertEqual(fresh["bars"][0]["notes"],"other take")
+                self.assertEqual(len(calls),2)
+
+    def test_hq_does_not_publish_when_a_selected_stem_changes_during_estimation(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root=Path(directory);source=root/"original.bin";source.write_bytes(b"original")
+            rows=[]
+            for name in analysis.STEM_NAMES:
+                p=root/(name+".wav");p.write_bytes(b"first take");rows.append({"name":name,"path":str(p)})
+            def estimate(*args):
+                (root/"bass.wav").write_bytes(b"other take")
+                return {"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C."}]}
+            with patch.object(analysis,"run_demucs",return_value={"ok":True,"stems":rows}), patch.object(analysis,"estimate_high_quality_from_stems",side_effect=estimate), patch.object(analysis,"waveform_peaks",return_value=[]):
+                with self.assertRaisesRegex(RuntimeError,"[Ss]tem.*changed"):
+                    analysis.analyze(str(source),"hq",{"known_key":"C","structure_enabled":False})
+                self.assertFalse(list((root/"analysis").glob("*.json")))
+
+class FallbackClockCacheTests(unittest.TestCase):
+    def test_legacy_guessed_clock_cache_does_not_hide_corrupt_present_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/"recording.bin";source.write_bytes(b"bad")
+            cached={"duration":180,"analysis_engine":{"duration":"fallback"},"bars":[]}
+            with patch.object(analysis,"read_analysis_cache",return_value=cached), \
+                 patch.object(analysis,"audio_duration",side_effect=RuntimeError("partial decode rejected")), \
+                 patch.object(analysis,"append_history") as history:
+                with self.assertRaisesRegex(RuntimeError,"partial decode"):
+                    analysis.analyze(str(source),"fast")
+                history.assert_not_called()
+
+    def test_valid_fallback_cache_is_reused_only_when_duration_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/"recording.bin";source.write_bytes(b"fixture")
+            builtin={"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C."}]}
+            for old_duration in [4,180]:
+                cached={"duration":old_duration,"analysis_engine":{"duration":"fallback"},"bars":[]}
+                with patch.object(analysis,"read_analysis_cache",return_value=cached), \
+                     patch.object(analysis,"audio_duration",return_value=4.0), \
+                     patch.object(analysis,"estimate_builtin",return_value=builtin) as estimate, \
+                     patch.object(analysis,"waveform_peaks",return_value=[]), \
+                     patch.object(analysis,"append_history"),patch.object(analysis,"write_analysis_cache"):
+                    result=analysis.analyze(str(source),"fast",{"known_key":"C","structure_enabled":False})
+                self.assertEqual(result["duration"],4)
+                self.assertEqual(estimate.call_count,0 if old_duration == 4 else 1)

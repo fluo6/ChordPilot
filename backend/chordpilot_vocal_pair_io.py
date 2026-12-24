@@ -1,6 +1,7 @@
 """Strict sample clock and source identity for optional offline vocal estimators."""
 import hashlib
 import io
+import warnings
 
 import numpy as np
 from scipy.io import wavfile
@@ -17,11 +18,20 @@ def sha(path):
     return digest.hexdigest()
 
 
+def read_complete_wav(source):
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="Reached EOF prematurely.*", category=wavfile.WavFileWarning)
+            return wavfile.read(source)
+    except wavfile.WavFileWarning as exc:
+        raise ValueError("Prepared vocal WAV is truncated; choose a complete source.") from exc
+
+
 def read_prepared_source(source):
     if not source.is_file() or source.suffix.lower() != ".wav" or source.stat().st_size > LIMIT:
         raise ValueError("Choose a locally prepared combined-vocal WAV, up to eight minutes.")
     raw = source.read_bytes()
-    rate, pcm = wavfile.read(io.BytesIO(raw))
+    rate, pcm = read_complete_wav(io.BytesIO(raw))
     if rate != RATE:
         raise ValueError("Prepared vocals must be 44.1 kHz; no resampling in this experimental command.")
     if pcm.ndim not in (1, 2) or (pcm.ndim == 2 and pcm.shape[1] != 2):

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from chordpilot_common import *
-from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks
-from chordpilot_cache import cache_key, cache_root, stems_cache_dir
+from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks, valid_cached_pcm_wav, publish_decoded_wav
+from chordpilot_cache import cache_key, cache_root, stems_cache_dir, verify_source_cache_key, file_fingerprint
 
 AUX_STEM_NAMES = ["piano", "guitar"]
 STEM_INVENTORY = "stem-inventory.json"
@@ -221,24 +221,30 @@ def _bundle_complete(found: dict[str, Path]) -> bool:
                  or found["other"].with_name("other_residual.wav").is_file()))
 
 
-def _stem_inventory(directory: Path) -> dict[str, int]:
-    sizes = {}
+def _stem_inventory(directory: Path) -> dict[str, dict[str, Any]]:
+    inventory = {}
     for name in (*STEM_NAMES, *AUX_STEM_NAMES, "other_residual"):
         path = directory / f"{name}.wav"
         if path.is_file():
-            sizes[name] = path.stat().st_size
-    return sizes
+            fingerprint = file_fingerprint(path)
+            inventory[name] = {key: fingerprint[key] for key in ("size", "sha256")}
+    return inventory
 
 
 def _find_published_stems(directory: Path) -> dict[str, Path]:
     try:
         expected = json.loads((directory / STEM_INVENTORY).read_text(encoding="utf-8"))
-        if not isinstance(expected, dict) or any(type(size) is not int or size <= 0 for size in expected.values()):
+        if not isinstance(expected, dict) or any(
+            not isinstance(row, dict) or set(row) != {"size", "sha256"}
+            or type(row["size"]) is not int or row["size"] <= 0
+            or not isinstance(row["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
+            for row in expected.values()
+        ):
             return {}
         if (("other_residual" in expected) != any(name in expected for name in AUX_STEM_NAMES)
                 or expected != _stem_inventory(directory)):
             return {}
-    except (OSError, ValueError):  # Missing, unreadable or malformed manifest/files.
+    except (OSError, ValueError, RuntimeError):  # Missing, unreadable, changed or malformed manifest/files.
         return {}
     return {name: directory / f"{name}.wav" for name in expected if name != "other_residual"}
 
@@ -305,7 +311,14 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
         dereverb_model = (os.environ.get("CHORDPILOT_DEREVERB_MODEL") or DEFAULT_DEREVERB_MODEL).strip() or DEFAULT_DEREVERB_MODEL
 
     cache_tag = model_name + ("-roformer" if roformer_model else "") + ("-dry" if dereverb_model else "")
-    cache_dir = stems_cache_dir(path)
+    source_key = cache_key(path) if path.is_file() else None
+    cache_dir = stems_cache_dir(path, source_key=source_key)
+
+    def verified_payload(engine, directory, files, **kwargs):
+        payload = _build_stems_payload(engine, directory, files, **kwargs)
+        verify_source_cache_key(path, source_key)
+        return payload
+
     if roformer_model or dereverb_model:
         # Old processed cache locations cannot identify the weights used. Keep
         # their audio intact, but never adopt them for another requested model.
@@ -320,14 +333,14 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
     stems_dir, existing = _published_stem_slot(published, cache_tag)
     if _bundle_complete(existing):
         log(f"stems: using cached {cache_tag} stems")
-        return _build_stems_payload("demucs cached", stems_dir, existing, model_name=model_name, vocal_model=roformer_model)
+        return verified_payload("demucs cached", stems_dir, existing, model_name=model_name, vocal_model=roformer_model)
 
     if stems_dir == published / cache_tag:
         legacy = cache_dir / cache_tag
         existing = find_existing_stems(legacy, include_aux=True)
         if (set(existing) == set(STEM_NAMES)
                 and not existing["other"].with_name("other_residual.wav").exists()):
-            return _build_stems_payload("demucs cached", legacy, existing, model_name=model_name)
+            return verified_payload("demucs cached", legacy, existing, model_name=model_name)
     # Unversioned six-stem bundles may be ambiguous. Don't modify or guess
     # at them, and don't downgrade a damaged published bundle to legacy four.
     published.mkdir(parents=True, exist_ok=True)
@@ -341,10 +354,13 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
         expected = set(found)
         if any(name in found for name in AUX_STEM_NAMES):
             expected.add("other_residual")
-        if inventory.keys() != expected or any(size <= 0 for size in inventory.values()):
+        if inventory.keys() != expected or any(row["size"] <= 0 for row in inventory.values()):
             raise RuntimeError("Incomplete stem inventory")
         (leaf / STEM_INVENTORY).write_text(json.dumps(inventory, sort_keys=True), encoding="utf-8")
         while True:
+            # The source must still be the one used for this unique staging
+            # directory before it enters the published cache namespace.
+            verify_source_cache_key(path, source_key)
             stems_dir.parent.mkdir(parents=True, exist_ok=True)
             try:
                 # Publish only the selected leaf. Incomplete material remains
@@ -353,7 +369,7 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
             except OSError:
                 next_slot, winner = _published_stem_slot(published, cache_tag)
                 if _bundle_complete(winner):
-                    return _build_stems_payload("demucs cached", next_slot, winner, model_name=model_name, vocal_model=roformer_model)
+                    return verified_payload("demucs cached", next_slot, winner, model_name=model_name, vocal_model=roformer_model)
                 if next_slot == stems_dir:
                     raise  # The destination did not change: this is not a race.
                 stems_dir = next_slot
@@ -362,7 +378,7 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
                 break
 
     log("stems: separation complete")
-    return _build_stems_payload(engine, stems_dir, found, model_name=model_name, vocal_model=roformer_model)
+    return verified_payload(engine, stems_dir, found, model_name=model_name, vocal_model=roformer_model)
 
 
 def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model: str | None,
@@ -397,10 +413,7 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
         if not demucs_command:
             raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
 
-        source = demucs_source_wav_path(demucs_input, 44100)
-        if not source.exists():
-            log("stems: decoding source for Demucs")
-            decode_to_wav(demucs_input, source, 44100, 2)
+        source = demucs_decoded_source(demucs_input, 44100)
 
         device = resolve_demucs_device()
         log(f"stems: running Demucs separation on {device.upper()}")
@@ -460,8 +473,8 @@ def ensure_demucs_available() -> None:
         return
     raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
 
-def demucs_source_wav_path(path: Path, target_sr: int) -> Path:
-    return cache_root() / "decoded" / f"{cache_key(path)}-{target_sr}-stereo.wav"
+def demucs_source_wav_path(path: Path, target_sr: int, *, source_key: str | None = None) -> Path:
+    return cache_root() / "decoded" / f"{source_key or cache_key(path)}-{target_sr}-stereo.wav"
 
 def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> None:
     ffmpeg = resolve_ffmpeg()
@@ -472,6 +485,7 @@ def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> No
         "-y",
         "-v",
         "error",
+        "-xerror", "-abort_on", "empty_output_stream",
         "-i",
         str(path),
         "-ac",
@@ -486,13 +500,19 @@ def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> No
     if completed.returncode != 0:
         raise RuntimeError((completed.stderr or completed.stdout or "ffmpeg decode failed").strip())
 
+def demucs_decoded_source(path: Path, target_sr: int) -> Path:
+    source_key = cache_key(path)
+    source = demucs_source_wav_path(path, target_sr, source_key=source_key)
+    if not valid_cached_pcm_wav(source, target_sr, 2):
+        log(f"demucs: decoding stereo source {source.name}")
+        publish_decoded_wav(path, source, target_sr, 2, source_key, decode_to_wav)
+    return source
+
+
 def load_demucs_mix(path: Path, target_sr: int) -> Any:
     scipy_io = __import__("scipy.io.wavfile", fromlist=["read"])
     np = __import__("numpy")
-    source = demucs_source_wav_path(path, target_sr)
-    if not source.exists():
-        log(f"demucs: decoding stereo source {source.name}")
-        decode_to_wav(path, source, target_sr, 2)
+    source = demucs_decoded_source(path, target_sr)
     sr, data = scipy_io.read(str(source))
     if sr != target_sr:
         raise RuntimeError(f"Demucs source decode returned {sr} Hz, expected {target_sr} Hz")

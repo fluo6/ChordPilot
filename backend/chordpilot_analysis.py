@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from chordpilot_common import *
 from chordpilot_audio import audio_duration, load_audio, waveform_peaks
-from chordpilot_cache import read_analysis_cache, write_analysis_cache, append_history
+from chordpilot_cache import read_analysis_cache, write_analysis_cache, append_history, cache_key, verify_source_cache_key, file_fingerprint
 from chordpilot_chords import *
 from chordpilot_lyrics import generate_lyrics_reference, apply_lyrics_to_bars
 from chordpilot_stems import run_demucs
@@ -781,7 +781,29 @@ def has_complete_stems(payload: dict[str, Any]) -> bool:
         for stem in stems
         if isinstance(stem, dict) and stem.get("name") and stem.get("path")
     }
-    return all(name in paths and paths[name].exists() for name in STEM_NAMES)
+    try:
+        return all(name in paths and paths[name].is_file() and paths[name].stat().st_size > 0 for name in STEM_NAMES)
+    except OSError:
+        return False
+
+
+def analysis_stem_fingerprints(stems_result: dict[str, Any] | None):
+    if not has_complete_stems({"stems": stems_result}):
+        return None
+    try:
+        rows = [*stems_result.get("stems", []), *stems_result.get("extra_stems", [])]
+        fingerprints = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("name") or not row.get("path"):
+                return None
+            fingerprint = file_fingerprint(Path(row["path"]))
+            if fingerprint["size"] <= 0:
+                return None
+            fingerprints.append({"name": row["name"], "identity": fingerprint})
+        return fingerprints
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+
 
 def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | None = None) -> dict[str, Any]:
     path = Path(path_text)
@@ -801,17 +823,31 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     log(f"analyze: {path}")
     log(f"mode: {normalized_mode}")
     log(f"options: {json.dumps(options, sort_keys=True)}")
+    source_key = cache_key(path) if path.exists() and path.is_file() else None
     if not path.exists():
         log("analyze: source file not found; using fallback draft")
     elif options.get("use_cache", True):
-        cached = read_analysis_cache(path, cache_mode)
+        cached = read_analysis_cache(path, cache_mode, source_key=source_key)
         if cached:
             cached_lyrics = cached.get("lyrics") if isinstance(cached.get("lyrics"), dict) else None
-            if options.get("require_stems") and not has_complete_stems(cached):
-                log("cache: required stem files missing; recomputing analysis")
+            cached_stems = cached.get("stems")
+            cached_stem_identity = cached.pop("_cache_stem_fingerprints", None)
+            stale_stems = isinstance(cached_stems, dict) and cached_stems.get("ok") and (
+                not cached_stem_identity or analysis_stem_fingerprints(cached_stems) != cached_stem_identity)
+            # Older fallback charts could have an invented 180s duration after
+            # a failed decode. Revalidate only this exceptional cache type,
+            # keeping legitimate no-chord drafts and ordinary cache hits.
+            cached_engine = cached.get("analysis_engine")
+            stale_clock = (isinstance(cached_engine, dict) and cached_engine.get("duration") == "fallback"
+                           and cached.get("duration") != round(audio_duration(path), 3))
+            if stale_clock:
+                log("cache: fallback duration differs from decoded recording; recomputing analysis")
+            elif stale_stems or (options.get("require_stems") and not has_complete_stems(cached)):
+                log("cache: stem files missing or changed; recomputing analysis")
             elif options.get("lyrics_enabled") and not (cached_lyrics and cached_lyrics.get("ok")):
                 log("cache: cached lyrics missing or failed; recomputing analysis")
             else:
+                verify_source_cache_key(path, source_key)
                 append_history(cached)
                 return cached
 
@@ -820,11 +856,15 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
 
     builtin_result: dict[str, Any] = {}
     stems_result: dict[str, Any] | None = None
+    stem_identity = None
     try:
         if normalized_mode == "high-quality":
             try:
                 log("hq: preparing source separation")
                 stems_result = run_demucs(path, options)
+                stem_identity = analysis_stem_fingerprints(stems_result)
+                if not stem_identity:
+                    raise RuntimeError("Stem files are missing or unavailable.")
                 builtin_result = estimate_high_quality_from_stems(path, stems_result, options)
             except AnalysisStartError:
                 raise
@@ -941,7 +981,12 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         payload["analysis_engine"]["lyrics"] = "disabled"
 
     should_cache = normalized_mode == "fast" or stems_result is None or bool(stems_result.get("ok"))
-    if path.exists() and should_cache and options.get("use_cache", True):
-        write_analysis_cache(path, payload, cache_mode)
+    verify_source_cache_key(path, source_key)
+    if stems_result and stems_result.get("ok") and analysis_stem_fingerprints(stems_result) != stem_identity:
+        raise RuntimeError("Stem files changed during analysis; prepare the current take again.")
+    if source_key is not None and should_cache and options.get("use_cache", True):
+        # Internal cache metadata, not part of the chart/session interchange.
+        cached_payload = {**payload, "_cache_stem_fingerprints": stem_identity} if stem_identity else payload
+        write_analysis_cache(path, cached_payload, cache_mode, source_key=source_key)
     append_history(payload)
     return payload

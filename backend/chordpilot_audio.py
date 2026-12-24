@@ -1,23 +1,67 @@
 from __future__ import annotations
 
+import warnings
+
 from chordpilot_common import *
-from chordpilot_cache import decoded_wav_cache_path
+from chordpilot_cache import decoded_wav_cache_path, cache_key, verify_source_cache_key
 
 def audio_duration(path: Path) -> float:
+    # A missing legacy input can still be an editable draft. A present
+    # recording that fails decoding has no trustworthy source clock.
+    source_present = path.exists()
     if path.suffix.lower() == ".wav":
         try:
             with wave.open(str(path), "rb") as handle:
                 frames = handle.getnframes()
                 rate = handle.getframerate()
-                if rate:
+                if rate and frames:
+                    handle.setpos(frames - 1)
+                    if len(handle.readframes(1)) != handle.getnchannels() * handle.getsampwidth():
+                        raise RuntimeError("The WAV recording is truncated; relink a complete recording.")
                     return frames / float(rate)
+        except RuntimeError:
+            raise
         except Exception:
             pass
     try:
         audio, sr = load_audio(path)
+        if not len(audio) or sr <= 0:
+            raise RuntimeError("The recording contains no decoded audio.")
         return len(audio) / float(sr)
     except Exception:
+        if source_present:
+            raise
         return 180.0
+
+def valid_cached_pcm_wav(path: Path, rate: int, channels: int) -> bool:
+    # Both ffmpeg decode paths emit signed 16-bit PCM. The final frame must
+    # exist; a truncated WAV header alone does not establish a complete cache.
+    try:
+        with wave.open(str(path), "rb") as wav:
+            frames = wav.getnframes()
+            if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (rate, channels, 2) or frames <= 0:
+                return False
+            wav.setpos(frames - 1)
+            return len(wav.readframes(1)) == channels * 2
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
+def publish_decoded_wav(source: Path, destination: Path, rate: int, channels: int, source_key: str, decode) -> None:
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".decode-") as staging:
+        pending = Path(staging) / "audio.wav"
+        decode(source, pending, rate, channels)
+        if not valid_cached_pcm_wav(pending, rate, channels):
+            raise RuntimeError("Audio decoder did not produce a complete PCM WAV.")
+        verify_source_cache_key(source, source_key)
+        try:
+            pending.replace(destination)
+        except OSError:
+            # A concurrent successful writer can win while Windows has the
+            # destination open. Accept only a complete cache in that case.
+            if not valid_cached_pcm_wav(destination, rate, channels):
+                raise
+
 
 def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
     scipy_io = __import__("scipy.io.wavfile", fromlist=["read"])
@@ -26,34 +70,33 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
 
     if path.suffix.lower() == ".wav":
         log(f"audio: loading WAV {path.name}")
-        sr, data = scipy_io.read(str(path))
+        # SciPy can successfully return fewer samples than the WAV header
+        # promised. That is not a valid source clock for a chart or a stem.
+        try:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message="Reached EOF prematurely.*", category=scipy_io.WavFileWarning)
+                sr, data = scipy_io.read(str(path))
+        except scipy_io.WavFileWarning as exc:
+            raise RuntimeError("The WAV recording is truncated; relink a complete recording.") from exc
         audio = pcm_to_float(data, np)
     else:
         ffmpeg = resolve_ffmpeg()
         if not ffmpeg:
             raise RuntimeError("Non-WAV analysis needs bundled ffmpeg or ffmpeg on PATH.")
-        decoded_path = decoded_wav_cache_path(path, target_sr)
-        if not decoded_path.exists():
+        source_key = cache_key(path)
+        decoded_path = decoded_wav_cache_path(path, target_sr, source_key=source_key)
+        if not valid_cached_pcm_wav(decoded_path, target_sr, 1):
             log(f"decode: ffmpeg -> temp WAV ({decoded_path.name})")
-            command = [
-                ffmpeg,
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(path),
-                "-ac",
-                "1",
-                "-ar",
-                str(target_sr),
-                "-sample_fmt",
-                "s16",
-                str(decoded_path),
-            ]
-            completed = subprocess.run(command, capture_output=True, text=True)
-            if completed.returncode != 0:
-                message = (completed.stderr or completed.stdout or "ffmpeg decode failed").strip()
-                raise RuntimeError(message)
+            def decode(source, output, rate, channels):
+                command = [
+                    ffmpeg, "-y", "-v", "error", "-xerror", "-abort_on", "empty_output_stream", "-i", str(source),
+                    "-ac", str(channels), "-ar", str(rate), "-sample_fmt", "s16", str(output),
+                ]
+                completed = subprocess.run(command, capture_output=True, text=True)
+                if completed.returncode != 0:
+                    message = (completed.stderr or completed.stdout or "ffmpeg decode failed").strip()
+                    raise RuntimeError(message)
+            publish_decoded_wav(path, decoded_path, target_sr, 1, source_key, decode)
         else:
             log(f"decode: using cached WAV {decoded_path.name}")
         log("audio: loading decoded WAV")

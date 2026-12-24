@@ -65,7 +65,7 @@ function createSessionFiles({ dialog, getWindow, getServices, preferencesPath, f
     return readCurrent(file, ++openRequest);
   }
 
-  return { save, open, openPath };
+  return { save, open, openPath, supersedeOpen: () => { openRequest += 1; } };
 }
 
 module.exports = { createSessionFiles };

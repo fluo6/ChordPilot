@@ -703,3 +703,22 @@ test('cold reopen refuses a source rewritten during hashing even with preserved 
  fs.writeFileSync(file,'original');
  assert.equal((await storage.openSession(saved.id)).session.audio.exists,true);
 });
+
+test("a stem changed while copying cannot register an ambiguous take or remove the prior receipt",async t=>{
+ const {root,storage}=await makeStorage(t);
+ const source=path.join(root,"stem.wav");fs.writeFileSync(source,"old take");
+ const prior=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"});
+ const before=storage.summary(),copy=fs.copyFileSync;
+ let changed=false;
+ t.mock.method(fs,"copyFileSync",(from,to,...args)=>{
+   copy(from,to,...args);
+   if(from===source&&!changed){changed=true;const stat=fs.statSync(source);fs.writeFileSync(source,"new take");fs.utimesSync(source,stat.atime,stat.mtime);}
+ });
+ await assert.rejects(storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"}),/changed/i);
+ assert.equal(changed,true);assert.deepEqual(storage.summary(),before);
+ assert.deepEqual(fs.readdirSync(path.join(root,"tmp")),[]);
+ assert.equal(fs.readFileSync(storage.resolveMedia(prior.id).path,"utf8"),"old take");
+ assert.equal(fs.readFileSync(source,"utf8"),"new take");
+ const retry=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"});
+ assert.equal(fs.readFileSync(storage.resolveMedia(retry.id).path,"utf8"),"new take");
+});

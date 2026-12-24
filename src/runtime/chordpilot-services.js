@@ -274,14 +274,6 @@ function createChordPilotServices({
     fs.mkdirSync(directory, { recursive: true }),
   );
 
-  function metadataCacheKey(filePath) {
-    const stat = fs.statSync(filePath);
-    return crypto
-      .createHash("sha1")
-      .update(`${filePath}:${stat.size}:${stat.mtimeMs}`)
-      .digest("hex");
-  }
-
   function httpsJson(url) {
     return new Promise((resolve, reject) => {
       const request = get(
@@ -384,12 +376,12 @@ function createChordPilotServices({
     });
   }
 
-  function extractAudioCover(filePath) {
+  function extractAudioCover(filePath, contentHash, verify) {
     if (!ffmpegPath || !readableAudioFile(filePath)) {
       return Promise.resolve(null);
     }
 
-    const coverPath = path.join(coverDir, `${metadataCacheKey(filePath)}.jpg`);
+    const coverPath = path.join(coverDir, `${contentHash}.jpg`);
     if (readableAudioFile(coverPath)) return Promise.resolve(coverPath);
     // Never pass a directory placeholder through as an image or remove it.
     try { if (fs.existsSync(coverPath) && !fs.statSync(coverPath).isFile()) return Promise.resolve(null); }
@@ -397,12 +389,13 @@ function createChordPilotServices({
     const temporary = path.join(coverDir, `cover-${crypto.randomUUID()}.jpg`);
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (code) => {
+      const finish = async (code) => {
         if (settled) return;
         settled = true;
         let result = null;
         try {
           if (code === 0 && readableAudioFile(temporary)) {
+            await verify();
             if (!readableAudioFile(coverPath)) { try { fs.renameSync(temporary, coverPath); } catch (_) {} }
             if (readableAudioFile(coverPath)) result = coverPath;
           }
@@ -427,10 +420,16 @@ function createChordPilotServices({
 
   async function buildAudioPayload(filePath) {
     if (!readableAudioFile(filePath)) throw new Error("Selected audio is unavailable. Choose a non-empty audio file.");
-    const tags = await readAudioTags(filePath);
-    const coverPath = await extractAudioCover(filePath);
-    if (!readableAudioFile(filePath)) throw new Error("Selected audio is unavailable. Choose a non-empty audio file.");
+    const revision = audioRevision(filePath);
     const content_sha256 = await audioContentHash(filePath);
+    const verify = async () => {
+      if (!readableAudioFile(filePath) || await audioContentHash(filePath) !== content_sha256 ||
+          audioRevision(filePath) !== revision) throw new Error("The selected recording changed. Choose the recording again.");
+    };
+    const tags = await readAudioTags(filePath);
+    await verify();
+    const coverPath = await extractAudioCover(filePath, content_sha256, verify);
+    await verify();
     const stat = fs.statSync(filePath);
     const title = tags.title || path.basename(filePath, path.extname(filePath));
     return {
@@ -958,16 +957,33 @@ function createChordPilotServices({
     }
   }
 
-  function relinkStudySources(previousPath, chosenPath) {
-    // Reuse only paths already registered by the desktop runtime. A previous
-    // project at the destination may have associated a different take.
-    const prevKey = typeof previousPath === "string" && previousPath ? path.resolve(previousPath) : null;
-    const sources = prevKey ? (studySourcePaths.get(prevKey) || relinkableStudySourcePaths.get(prevKey)) : null;
-    const target = path.resolve(chosenPath);
-    beginStudySourceUpdate(target)();
+  function registeredRelinkSources(previousPath) {
+    const key = typeof previousPath === "string" && previousPath ? path.resolve(previousPath) : null;
+    return key ? (studySourcePaths.get(key) || relinkableStudySourcePaths.get(key)) : null;
+  }
+  function commitRelinkSources(target, sources) {
     relinkableStudySourcePaths.delete(target);
     if (sources) studySourcePaths.set(target, sources);
     else studySourcePaths.delete(target);
+  }
+  function relinkStudySources(previousPath, chosenPath) {
+    const target = path.resolve(chosenPath);
+    beginStudySourceUpdate(target)();
+    commitRelinkSources(target, registeredRelinkSources(previousPath));
+  }
+
+  async function verifyRelinkStudySources(previousPath, chosenPath, expectedHash, {shouldCommit = () => true} = {}) {
+    const target = path.resolve(chosenPath);
+    const sources = registeredRelinkSources(previousPath);
+    const current = beginStudySourceUpdate(target);
+    let hash;
+    try { hash = await audioContentHash(target); } catch (_) { throw sourceUnverified(); }
+    if (typeof expectedHash !== "string" || hash !== expectedHash.toLowerCase()) throw sourceUnverified();
+    // A newer successful open/preparation or audio chooser wins; the older
+    // initiating renderer will not install its unverified source.
+    if (!shouldCommit() || !current()) return false;
+    commitRelinkSources(target, sources);
+    return true;
   }
 
   // Renderer paths are mismatch vetoes only, never backend input paths.
@@ -1003,6 +1019,17 @@ function createChordPilotServices({
 
   function takeChanged(name) {
     return Error('The selected ' + name + ' take changed during analysis. Prepare stems again or relink the original recording.');
+  }
+
+  // Registered desktop takes can be superseded without modifying the old
+  // file. Compare the relevant registration as well as the input bytes.
+  function assertRegisteredTakes(audioPath, expected, names) {
+    if (!audioPath) return;
+    const current = studySourcePaths.get(path.resolve(audioPath)) || {};
+    const normalized = value => typeof value === "string" && value ? path.resolve(value) : null;
+    for (const name of names) {
+      if (name !== "full_mix" && normalized(current[name]) !== normalized(expected[name])) throw takeChanged(name);
+    }
   }
 
   // Capture every input before the first asynchronous read. A same-size rewrite
@@ -1042,7 +1069,7 @@ function createChordPilotServices({
     return guardAudioInputs(expectedSourceHash == null ? {encoding:file} : {original:file, expectedSourceHash});
   }
 
-  async function analyzeRange({ audioPath, sourcePaths, start, end, options = {}, expectedSourceHash } = {}) {
+  async function analyzeRange({ audioPath, sourcePaths, start, end, options = {}, expectedSourceHash, verifyRegisteredSources = false } = {}) {
     validateStudyInputs(Object.keys(sourcePaths || {}), start, end);
     // The backend loads the original even when only stems are selected.
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
@@ -1051,8 +1078,10 @@ function createChordPilotServices({
     }
     const {full_mix, ...takes} = sourcePaths;
     const verify = await guardAudioInputs({original:audioPath, expectedSourceHash, takes});
+    if (verifyRegisteredSources) assertRegisteredTakes(audioPath, takes, Object.keys(takes));
     const result = await runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
     await verify();
+    if (verifyRegisteredSources) assertRegisteredTakes(audioPath, takes, Object.keys(takes));
     return result;
   }
 
@@ -1081,8 +1110,10 @@ function createChordPilotServices({
     const verify = await guardAudioInputs({
       original:expectedSourceHash == null ? undefined : audioPath, expectedSourceHash, takes:{drums:sources.drums}
     });
+    if (!sourcePaths) assertRegisteredTakes(audioPath, sources, ['drums']);
     const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
     await verify();
+    if (!sourcePaths) assertRegisteredTakes(audioPath, sources, ['drums']);
     if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
     return result;
   }
@@ -1113,9 +1144,12 @@ function createChordPilotServices({
     const file = candidates[source];
     if (!file) throw new Error('Vocal stem is unavailable. Prepare stems first.');
     if (candidates.vocals_lead && candidates.vocals) await verify();
+    const registeredNames = requestLead ? ['vocals', 'vocals_lead'] : ['vocals'];
+    if (!sourcePaths) assertRegisteredTakes(audioPath, registered, registeredNames);
     const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
     const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])]);
     await verify();
+    if (!sourcePaths) assertRegisteredTakes(audioPath, registered, registeredNames);
     if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
     return requestLead?{...result,source,...(!lead?{source_fallback:'vocals_lead'}:{})}:result;
   }
@@ -1259,6 +1293,7 @@ function createChordPilotServices({
     prepareStems,
     resolveStudySourcePaths,
     relinkStudySources,
+    verifyRelinkStudySources,
     exportChart,
     exportReviewedMelodyMidi,
     exportReviewedDrumVelocity,

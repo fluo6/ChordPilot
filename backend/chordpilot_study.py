@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from chordpilot_audio import load_audio
+from chordpilot_cache import file_fingerprint, verify_file_fingerprint
 from chordpilot_bass import bass_noise_floor
 from chordpilot_common import normalize_analysis_options, normalize_known_key, log, PITCH_NAMES
 from chordpilot_chords import (
@@ -50,7 +51,16 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
     settings = {key: normalized[key] for key in (
         "known_key", "chroma_low_hz", "chroma_high_hz", "chord_alternatives", "simplify_chords", "tail_reduction", "tail_half_life", "overtone_weighting")}
     settings["song_key"] = normalize_known_key(raw_options.get("song_key"))
-    original, original_sr = load_audio(Path(audio_path))
+    # The direct CLI is also an entry point: pin every selected file before
+    # loading the first lane. The UI runtime's checks must not be the only
+    # protection against a different recording/take entering one result.
+    original_path = Path(audio_path)
+    for name, filename in source_paths.items():
+        if not Path(filename).is_file():
+            raise FileNotFoundError(f"Selected source {name} is unavailable.")
+    identities = {file: file_fingerprint(file) for file in
+                  dict.fromkeys(Path(p).absolute() for p in [audio_path, *source_paths.values()])}
+    original, original_sr = load_audio(original_path)
     start, end = validate_range(start, end, len(original) / original_sr)
     crops, chromas, evidence, fingerprints = {}, {}, {}, {}
     recording_bass_floor = None
@@ -98,9 +108,9 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
             evidence[name]['voicing_frames'] = [{**frame, 'start': round(start + frame['start'], 4),
                 'end': round(start + frame['end'], 4)} for frame in
                 voicing_frames_for_crop(crop, sr, np, settings, power, recognition_power)]
-        stat = file.stat()
+        stat = identities[file.absolute()]
         digest = hashlib.sha256(str(sr).encode("ascii") + crop.astype("<f4").tobytes()).hexdigest()
-        fingerprints[name] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sample_sha256": digest}
+        fingerprints[name] = {"size": stat["size"], "mtime_ns": stat["mtime_ns"], "sample_sha256": digest}
         if name == 'bass':
             fingerprints[name]['bass_noise_floor'] = recording_bass_floor
             evidence[name]['noise_gate'] = {'threshold_rms': recording_bass_floor,
@@ -191,6 +201,8 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
         if registered:
             combined_evidence['registered_chord'] = registered
     combined_evidence['overtone_weighted'] = any(item.get('overtone_weighting', {}).get('applied') for item in evidence.values())
+    for file, identity in identities.items():
+        verify_file_fingerprint(file, identity)
     log(f"study: analyzed {start:.3f}-{end:.3f}s ({', '.join(source_paths)})")
     return {
         "chord": best["chord"], "chord_confidence": confidence,

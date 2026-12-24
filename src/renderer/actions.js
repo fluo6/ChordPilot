@@ -46,6 +46,7 @@ function markOriginalSourceUnverified() {
   state.unlinkedSourceTime ??= (Number(elements.audioPlayer.currentTime) || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const wasPreview = Boolean(state.audioPreview);
   state.audio.exists = false;
+  state.audio.url = "";
   state.audioPreview = null;
   elements.audioPlayer.pause();
   if (typeof pauseStems === "function") pauseStems();
@@ -193,7 +194,19 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     if (!stillCurrent()) return false;
   }
   // Only an accepted desktop relink should carry this chart's registered stems forward.
-  window.chordPilot.relinkStudySources?.(state.chart?.stems?.ok ? state.audio?.path : null, audio.path);
+  if (window.chordPilot.relinkStudySources) {
+    try {
+      const verified = await window.chordPilot.relinkStudySources(state.chart?.stems?.ok ? state.audio?.path : null, audio.path);
+      if (!stillCurrent()) return false;
+      if (verified === false) {
+        setStatus("Could not safely relink. Choose the original recording again.");
+        return false;
+      }
+    } catch (_error) {
+      if (stillCurrent()) setStatus("Could not safely relink. The selected recording may have changed; choose it again.");
+      return false;
+    }
+  }
   const sourceTime = state.unlinkedSourceTime ??
     (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   state.audio = linkedAudio;
@@ -373,7 +386,7 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate,
 }
 
 function resetAudioPreview() {
-  if (!state.audio?.url) {
+  if (!state.audio?.url || state.audio.exists === false) {
     return;
   }
   const request = ++audioPreviewRequest;

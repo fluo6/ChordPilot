@@ -11,11 +11,30 @@ def cache_root() -> Path:
     return root
 
 def file_fingerprint(path: Path) -> dict[str, Any]:
+    # A recording can be replaced in-place while preserving size and mtime
+    # (notably on Windows). Metadata alone must never select cached audio,
+    # analysis, or stems from different bytes.
+    def revision(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    before = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if revision(opened) != revision(before):
+            raise RuntimeError("Source changed while reading its cache identity.")
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if revision(os.fstat(handle.fileno())) != revision(before):
+            raise RuntimeError("Source changed while reading its cache identity.")
     stat = path.stat()
+    if revision(stat) != revision(before):
+        raise RuntimeError("Source changed while reading its cache identity.")
     return {
         "path": str(path.resolve()),
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,
+        "ctime_ns": stat.st_ctime_ns,
+        "sha256": digest.hexdigest(),
         "version": BACKEND_CACHE_VERSION,
     }
 
@@ -23,15 +42,15 @@ def cache_key(path: Path) -> str:
     payload = json.dumps(file_fingerprint(path), sort_keys=True).encode("utf8")
     return hashlib.sha256(payload).hexdigest()
 
-def decoded_wav_cache_path(path: Path, target_sr: int) -> Path:
-    return cache_root() / "decoded" / f"{cache_key(path)}-{target_sr}.wav"
+def decoded_wav_cache_path(path: Path, target_sr: int, *, source_key: str | None = None) -> Path:
+    return cache_root() / "decoded" / f"{source_key or cache_key(path)}-{target_sr}.wav"
 
-def analysis_cache_path(path: Path, mode: str = "fast") -> Path:
+def analysis_cache_path(path: Path, mode: str = "fast", *, source_key: str | None = None) -> Path:
     revision = hashlib.sha256(mode.encode('utf8')).hexdigest()[:20]
-    return cache_root() / "analysis" / f"{cache_key(path)}-{revision}.json"
+    return cache_root() / "analysis" / f"{source_key or cache_key(path)}-{revision}.json"
 
-def read_analysis_cache(path: Path, mode: str = "fast") -> dict[str, Any] | None:
-    cache_path = analysis_cache_path(path, mode)
+def read_analysis_cache(path: Path, mode: str = "fast", *, source_key: str | None = None) -> dict[str, Any] | None:
+    cache_path = analysis_cache_path(path, mode, source_key=source_key)
     if not cache_path.exists():
         log("cache: analysis miss")
         return None
@@ -44,9 +63,42 @@ def read_analysis_cache(path: Path, mode: str = "fast") -> dict[str, Any] | None
         log("cache: analysis read failed; recomputing")
         return None
 
-def write_analysis_cache(path: Path, payload: dict[str, Any], mode: str = "fast") -> None:
-    cache_path = analysis_cache_path(path, mode)
-    cache_path.write_text(json.dumps(payload, indent=2), encoding="utf8")
+def verify_file_fingerprint(path: Path, expected: dict[str, Any]) -> None:
+    try:
+        unchanged = file_fingerprint(path) == expected
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        raise RuntimeError("Source changed during analysis; reopen the recording and retry.")
+
+
+def verify_source_cache_key(path: Path, expected: str | None) -> None:
+    if expected is None:
+        return
+    try:
+        unchanged = cache_key(path) == expected
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        raise RuntimeError("Source changed during analysis; reopen the recording and retry.")
+
+
+def write_analysis_cache(path: Path, payload: dict[str, Any], mode: str = "fast", *, source_key: str | None = None) -> None:
+    # Freeze the destination before serialization, never publish under a key
+    # derived from a different revision. A failed replace leaves the old cache.
+    cache_path = analysis_cache_path(path, mode, source_key=source_key)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", dir=cache_path.parent, suffix=".tmp", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(payload, output, indent=2)
+        except Exception:
+            output.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(cache_path)
+    finally:
+        temporary.unlink(missing_ok=True)
     log(f"cache: wrote analysis {cache_path.name}")
 
 def append_history(payload: dict[str, Any]) -> None:
@@ -64,7 +116,7 @@ def append_history(payload: dict[str, Any]) -> None:
         handle.write(json.dumps(row) + "\n")
     log("history: appended analysis record")
 
-def stems_cache_dir(path: Path) -> Path:
-    target = cache_root() / "stems" / cache_key(path)
+def stems_cache_dir(path: Path, *, source_key: str | None = None) -> Path:
+    target = cache_root() / "stems" / (source_key or cache_key(path))
     target.mkdir(parents=True, exist_ok=True)
     return target

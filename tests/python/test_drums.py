@@ -39,6 +39,25 @@ class DrumTests(unittest.TestCase):
                 self.assertFalse(drums.analyze_drums(str(stem), force=True)['cached'])
                 self.assertEqual(infer.call_count, 3)
 
+    def test_source_rewrite_during_transcription_cannot_replace_cached_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root = Path(directory)
+            stem = root / "drums.wav"; stem.write_bytes(b"first")
+            weights = root / "weights.pth"; weights.write_bytes(b"weights")
+            with patch.object(drums, "model_weights", return_value=weights):
+                with patch.object(drums, "infer_events", return_value=(1., [])):
+                    first = drums.analyze_drums(str(stem))
+                prior = root / "drums" / (first["fingerprint"] + ".json")
+                before = prior.read_bytes()
+                def replaced(*args):
+                    stem.write_bytes(b"other")
+                    return 2., []
+                with patch.object(drums, "infer_events", side_effect=replaced):
+                    with self.assertRaisesRegex(RuntimeError, "Source changed"):
+                        drums.analyze_drums(str(stem), force=True)
+                self.assertEqual(prior.read_bytes(), before)
+                self.assertEqual(list(prior.parent.glob("*.json")), [prior])
+
     def test_missing_weights_fail_instead_of_using_random_model(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'CHORDPILOT_DRUM_WEIGHTS': str(Path(directory) / 'missing.pth')}):
             with self.assertRaisesRegex(RuntimeError, 'weights'):

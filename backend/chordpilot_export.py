@@ -117,7 +117,7 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
     beats = sorted({float(value) for value in raw_beats
                     if isinstance(value, (int, float)) and not isinstance(value, bool)
                     and math.isfinite(float(value))}) if isinstance(raw_beats, (list, tuple)) else []
-    if (bar_end is not None and measure_beats in (6, 9, 12) and denominator == 8
+    if (bar_end is not None and measure_beats in (3, 6, 9, 12) and denominator == 8
             and beats and any(abs(t - bar_start) <= .04 for t in beats)
             and any(abs(t - bar_end) <= .04 for t in beats)):
         internal = [t for t in beats if bar_start + .04 < t < bar_end - .04]

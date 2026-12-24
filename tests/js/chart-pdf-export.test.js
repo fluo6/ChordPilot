@@ -86,3 +86,32 @@ test('a second PDF request supersedes the first and owns printing cleanup',async
  wait[1]();await second;assert.equal(calls.length,2);assert.equal(calls[0][0],'native');assert.equal(typeof calls[0][1],'string');assert.equal(calls[0][2],true);assert.deepEqual(calls[1],['printing',false]);
  assert.equal(window.chordPilotPrintScope?.(calls[0][1])??false,false);
 });
+
+test('late native afterprint cannot reset a superseding export layout',()=>{
+  const handlers={}, rafs=[];
+  const fakeEl=()=>({value:'',disabled:false,dataset:{},style:{setProperty(){}},
+    children:[],setAttribute(){},removeAttribute(){},addEventListener(){}});
+  const window={addEventListener:(name,fn)=>{handlers[name]=fn;}};
+  let mirrorsCleared=0;
+  const api=loadScript('src/renderer/chart-workspace.js',['setCompactChartPrinting','chartWorkspace'],{
+    state:{chartRenderer:'ireal',selectedIndex:0},
+    elements:{chartPreview:fakeEl(),editorView:fakeEl()},
+    window,document:{querySelectorAll:()=>[],getElementById:()=>fakeEl()},
+    localStorage:{getItem:()=>null},renderChartReasonPane(){},
+    setTablePrintValues:active=>{if(!active)mirrorsCleared++;},
+    requestAnimationFrame:fn=>{rafs.push(fn);return rafs.length;},cancelAnimationFrame(){},
+  });
+  // Export A finishes Chromium's printToPDF after B has taken ownership of
+  // the prepared layout. Its browser afterprint has no request token.
+  api.setCompactChartPrinting(true);
+  window.chordPilotPrintScope=token=>token==='request-B';
+  handlers.afterprint();
+  assert.equal(api.chartWorkspace.printing,true);
+  assert.equal(rafs.length,0);
+  assert.equal(mirrorsCleared,1);
+  // B's own finally releases managed printing once it finishes/cancels.
+  delete window.chordPilotPrintScope;
+  api.setCompactChartPrinting(false);
+  assert.equal(api.chartWorkspace.printing,false);
+  assert.equal(rafs.length,1);
+});

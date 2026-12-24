@@ -142,3 +142,17 @@ test("browser relink verifies a hashed recording even when the current chart has
  assert.equal(calls.length,1);
  assert.equal(calls[0][2]?.verifyOnly,true);
 });
+
+test("desktop relink awaits native verification and preserves the old project on a rejected selection", async()=>{
+ const {api,state,chart,media}=fixture({audio:{path:"old",exists:false}});
+ const bridge=api.context.window.chordPilot;
+ let release,started;
+ const entered=new Promise(resolve=>started=resolve);
+ bridge.relinkStudySources=()=>new Promise(resolve=>{release=resolve;started();});
+ const pending=api.chooseAudio();
+ await entered;
+ // It is still the unlinked session until native validation finishes.
+ assert.equal(state.audio.path,"old");assert.equal(media.src,"");
+ release(false);await pending;
+ assert.equal(state.chart,chart);assert.equal(state.audio.path,"old");assert.equal(state.unlinkedSourceTime,12.5);
+});

@@ -99,3 +99,24 @@ test("desktop study playback detects a changed local path even when an imported 
   assert.equal(env.isStudyPlaying(), false);
   assert.match(env.messages.at(-1), /source|take/i);
 });
+
+test("study stops every selected lane when the secondary decoder ends before the selected interval", async () => {
+ const env=setup();
+ env.state.study.draft.sources=["other","full_mix"];
+ assert.equal(await env.playStudySelection({loop:true}),true);
+ env.players[0].currentTime=2.6;
+ env.players[1].currentTime=2.6;env.players[1].ended=true;
+ env.players[1].events.ended?.();
+ assert.equal(env.isStudyPlaying(),false);
+ assert.ok(env.players.every(p=>p.paused));
+ assert.match(env.messages.at(-1),/full_mix.*interval|full_mix.*ended/i);
+});
+
+test("study does not loop a master decoder that ended before the selected interval", async () => {
+ const env=setup();await env.playStudySelection({loop:true});
+ env.players[0].currentTime=2.6;env.players[0].ended=true;
+ env.players[0].events.ended();
+ assert.equal(env.isStudyPlaying(),false);
+ assert.ok(env.players[0].paused);
+ assert.match(env.messages.at(-1),/other.*interval|other.*ended/i);
+});

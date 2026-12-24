@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from chordpilot_audio import load_audio
-from chordpilot_cache import cache_root, file_fingerprint
+from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint
 from chordpilot_common import log
 
 MODEL_REVISION = 'GAME-1.0-small-code-1.0.3-decoder-1'
@@ -161,11 +161,13 @@ def analyze_melody(stem_path: str, force: bool = False, language: str = 'auto') 
             result = json.loads(cache.read_text(encoding='utf8'))
             validate_events(result['events'], result['duration'])
             if result.get('ok') and result.get('fingerprint') == fingerprint and isinstance(result.get('candidates'), list):
+                verify_file_fingerprint(stem, identity['stem'])
                 log('melody: using cached vocal transcription')
                 return {**result, 'cached': True}
         except (OSError, ValueError, KeyError, TypeError):
             pass
     duration, candidates, events = infer_events(stem, source, weights, language)
+    verify_file_fingerprint(stem, identity['stem'])
     validate_events(events, duration)
     result = {'ok': True, 'schema_version': 1, 'model': MODEL_REVISION, 'fingerprint': fingerprint, 'source': 'vocals',
               'duration': duration, 'language': language, 'candidates': candidates, 'events': events, 'cached': False,

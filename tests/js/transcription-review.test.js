@@ -249,3 +249,25 @@ test('chord reset restores all detector summary fields and clears stale fields',
  a.resetTranscriptionCorrection(chart,bar,2,'chords');
  assert.deepEqual(plain(bar.debug),{original:true});assert.deepEqual(plain(bar.alternatives),[{chord:'Am'}]);assert.equal(bar.bass_reference,undefined);
 });
+
+test('reviewed imported bass notes can retain a valid pitch outside the detector range',()=>{
+  const a=api(),chart=fixture(),bar=chart.bars[0];
+  bar.bass_events=[{start:.1,end:.8,midi:70,attack_start:.1},{start:1,end:1.8,midi:20,attack_start:1}];
+  const raw=JSON.stringify(bar.bass_events);
+  a.setTranscriptionCorrection(chart,bar,2,'bass',[
+    {start:.1,end:.9,midi:70},{start:1,end:1.9,midi:20}
+  ]);
+  const notes=a.effectiveTranscriptionEvents(chart,bar,2,'bass');
+  assert.deepEqual(plain(notes).map(({start,end,midi})=>[start,end,midi]),[[.1,.9,70],[1,1.9,20]]);
+  assert.equal(JSON.stringify(bar.bass_events),raw);
+  for(const midi of [-1,128,70.5,null,true,'',undefined])assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'bass',[{start:0,end:1,midi}]),/Bass pitches/);
+  assert.deepEqual(plain(a.effectiveTranscriptionEvents(chart,bar,2,'bass')),plain(notes));
+});
+
+test('missing or boolean pitch values cannot become MIDI zero or one in vocal reviews',()=>{
+  const a=api(),chart=fixture(),bar=chart.bars[0];
+  chart.melody={ok:true,events:[{start:.2,end:1,midi:60}]};
+  const saved=JSON.stringify(chart);
+  for(const midi of [null,true,false,'',undefined])assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'melody',[{start:.2,end:1,midi}]),/Vocal pitches/);
+  assert.equal(JSON.stringify(chart),saved);
+});

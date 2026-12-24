@@ -8,6 +8,7 @@ const { HttpError, asyncRoute } = require("./http-errors");
 const { validateStudyInputs, normalizeYoutubeUrl } = require("../runtime/chordpilot-services");
 const { sanitizePublicLogText } = require("./work-queue");
 const { approvedOnlineCover } = require("../runtime/cover-art");
+const { audioContentHash } = require("../runtime/source-identity");
 const { redactLocationMetadata } = require("./storage");
 const { getBuildInfo } = require("../runtime/build-info");
 
@@ -36,6 +37,7 @@ function fixOriginalName(name) {
 
 function apiError(error) {
   if (error instanceof HttpError) return error;
+  if (error.code === "MEDIA_CHANGED") return new HttpError(409, error.code, error.message);
   if (error.code === "STEM_TAKE_EXISTS") return new HttpError(409, error.code, error.message);
   if (error.code === "INVALID_STUDY") return new HttpError(400, "INVALID_STUDY", error.message);
   if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
@@ -252,6 +254,49 @@ function createWebApp({
     }
   }
 
+  async function beginPublicationGuard(media, expected) {
+    const sourceError = () => media.kind === "source"
+      ? new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.")
+      : new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
+    const sameRecord = record => record?.id === media.id && record.kind === media.kind && record.path === media.path;
+    const sourceHash = async () => {
+      try {
+        if (!sameRecord(await storage.resolveMedia(media.id))) throw sourceError();
+        const hash = await audioContentHash(media.path);
+        if (!sameRecord(await storage.resolveMedia(media.id))) throw sourceError();
+        return hash;
+      } catch (_) { throw sourceError(); }
+    };
+    const before = await sourceHash();
+    // Pass explicit expectations through to the runtime's input guard. For
+    // legacy sources, bind that guard to the same bytes as web publication.
+    // Derived tracks must not be labelled as the original recording.
+    return {
+      expectedSourceHash: expected ?? (media.kind === "source" ? before : undefined),
+      async verify() {
+        if ((expected != null && before !== String(expected).toLowerCase()) || await sourceHash() !== before) throw sourceError();
+      }
+    };
+  }
+
+  async function publishAnalysisChart(req, res, media, result, verify) {
+    if (req.aborted || res.destroyed) return;
+    const created = [];
+    let committed = false;
+    try {
+      if (req.aborted || res.destroyed) return;
+      const chart = await storage.normalizeChart(result, { copy: true, onRegister: media => created.push(media) });
+      if (req.aborted || res.destroyed) return;
+      await verify();
+      if (req.aborted || res.destroyed) return;
+      if (chart?.stems?.ok) storage.associateStudyStems(media.id, chart.stems.stems, chart.stems.extra_stems);
+      committed = true;
+      return chart;
+    } finally {
+      if (!committed) for (const media of created) discardUnpublished(media, res);
+    }
+  }
+
   app.use("/api", express.json({ limit: "10mb" }));
 
   app.get("/api/health", (_req, res) => {
@@ -391,12 +436,14 @@ function createWebApp({
       preview = await queue.enqueue("preview", async () => {
         if (req.aborted || res.destroyed) return;
         const current = await resolveMedia(media.id);
+        const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+        if (req.aborted || res.destroyed) return;
         try {
           generated = await services.processAudioPreview({
             audioPath: current.path,
             semitones: req.body?.semitones,
             tempoRate: req.body?.tempoRate,
-            expectedSourceHash: req.body?.expectedSourceHash
+            expectedSourceHash: guard.expectedSourceHash
         });
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
@@ -407,7 +454,9 @@ function createWebApp({
           "Could not render the audio preview. Check the recording and audio decoder, then try again.");
       }
       if (req.aborted || res.destroyed) return;
-      return normalizePreview(generated);
+      preview = await normalizePreview(generated);
+      if (!req.aborted && !res.destroyed) await guard.verify();
+      return preview;
       });
       if (preview && !req.aborted && !res.destroyed) res.json({ preview });
     } finally {
@@ -426,6 +475,7 @@ function createWebApp({
     storage.resolveStudySources(mediaId, sources, expectedStemIds);
     logBroker.publish("study: queued");
     const result = await queue.enqueue("Local Study", async () => {
+      if (req.aborted || res.destroyed) return;
       const media = await resolveMedia(mediaId);
       const sourcePaths = storage.resolveStudySources(mediaId, sources, expectedStemIds);
       logBroker.publish("study: started");
@@ -436,44 +486,50 @@ function createWebApp({
         throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
       }
     });
-    res.json({ result: redactLocationMetadata(result) });
-    logBroker.publish("study: complete");
+    if (!req.aborted && !res.destroyed) {
+      res.json({ result: redactLocationMetadata(result) });
+      logBroker.publish("study: complete");
+    }
   }));
 
   app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
     const stems = await queue.enqueue('Prepare stems', async () => {
+      if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
+      const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+      if (req.aborted || res.destroyed) return;
       let result;
       try {
-        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {},...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
+        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {},expectedSourceHash:guard.expectedSourceHash});
       } catch (error) {
         if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
         if (error instanceof HttpError || error?.code === "DEMUCS_UNAVAILABLE") throw error;
         throw new HttpError(422, "STEM_PREPARATION_FAILED", sanitizePublicLogText(error.message || "Stem preparation failed."));
       }
-      const chart = await storage.normalizeChart({stems:result},{copy:true});
-      storage.associateStudyStems(media.id,chart.stems.stems,chart.stems.extra_stems);
-      return chart.stems;
+      const chart = await publishAnalysisChart(req, res, current, {stems:result}, guard.verify);
+      return chart?.stems;
     });
-    res.json({stems});
+    if (!req.aborted && !res.destroyed) res.json({stems});
   }));
 
   app.post('/api/analyze-structure',asyncRoute(async(req,res)=>{
     const media=await resolveMedia(req.body?.mediaId);
     const result=await queue.enqueue('Song structure',async()=>{
+      if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
       try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
       catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
     });
-    res.json({result:redactLocationMetadata(result)});
+    if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
   app.post('/api/analyze-drums', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
     const result = await queue.enqueue('Drum transcription', async () => {
+      if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
       const sourcePaths = storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
       try {
@@ -483,7 +539,7 @@ function createWebApp({
         throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
       }
     });
-    res.json({result:redactLocationMetadata(result)});
+    if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
   app.post('/api/analyze-melody',asyncRoute(async(req,res)=>{
@@ -491,12 +547,13 @@ function createWebApp({
     const melodySource=req.body?.melodySource==='vocals_lead'?'vocals_lead':undefined;
     storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
     const result=await queue.enqueue('Vocal melody transcription',async()=>{
+      if (req.aborted || res.destroyed) return;
       const current = await resolveMedia(media.id);
       const sourcePaths=storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
       try{return await services.analyzeMelody({audioPath:current.path,sourcePaths,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
       catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
     });
-    res.json({result:redactLocationMetadata(result)});
+    if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
   app.post("/api/analyze", asyncRoute(async (req, res) => {
@@ -507,7 +564,10 @@ function createWebApp({
     logBroker.publish("analysis: queued");
     try {
       const chart = await queue.enqueue(`analysis: ${media.name}`, async () => {
+        if (req.aborted || res.destroyed) return;
         const current = await resolveMedia(media.id);
+        const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+        if (req.aborted || res.destroyed) return;
         startedAt = Date.now();
         logBroker.publish("analysis: started");
         const progressTimer = setInterval(() => {
@@ -520,19 +580,18 @@ function createWebApp({
             audioPath: current.path,
             mode: req.body?.mode || "fast",
             options: req.body?.options || {},
-            ...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})
+            expectedSourceHash: guard.expectedSourceHash
           });
           // The backend derives a title from its input filename. Uploaded
           // media use private UUID filenames; restore only that fallback title.
           if (result?.title === path.parse(media.path).name) result.title = path.parse(media.name).name || "Untitled";
-          const normalizedChart = await storage.normalizeChart(result, { copy: true });
-          if (normalizedChart?.stems?.ok) storage.associateStudyStems(media.id, normalizedChart.stems.stems, normalizedChart.stems.extra_stems);
-          return normalizedChart;
+          return await publishAnalysisChart(req, res, current, result, guard.verify);
         } finally {
           clearInterval(progressTimer);
         }
       });
       const elapsedSeconds = (Date.now() - (startedAt || queuedAt)) / 1000;
+      if (req.aborted || res.destroyed) return;
       res.json({ chart });
       logBroker.publish(`analysis: complete (${elapsedSeconds.toFixed(1)}s)`);
     } catch (error) {
@@ -569,8 +628,9 @@ function createWebApp({
   }));
 
   app.post("/api/sessions/:id/relink-stems", asyncRoute(async (req, res) => {
-    await storage.relinkSavedStems(req.params.id, req.body?.mediaId, { verifyOnly: req.body?.verifyOnly === true });
-    res.json({ linked: true });
+    await storage.relinkSavedStems(req.params.id, req.body?.mediaId, { verifyOnly: req.body?.verifyOnly === true,
+      shouldCommit: () => !req.aborted && !res.destroyed });
+    if (!req.aborted && !res.destroyed) res.json({ linked: true });
   }));
 
   app.delete("/api/sessions/:id", asyncRoute(async (req, res) => {
@@ -686,9 +746,14 @@ function createWebApp({
         if (req.aborted || res.destroyed) return;
         try {
           const current = await resolveMedia(source.id);
-          await services.exportAudioTrack({ sourcePath: current.path, outputPath, format, ...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash}) });
+          const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
           if (req.aborted || res.destroyed) return;
-          return await registerExport({ outputPath, filename, format });
+          await services.exportAudioTrack({ sourcePath: current.path, outputPath, format,
+            ...(guard.expectedSourceHash === undefined ? {} : {expectedSourceHash:guard.expectedSourceHash}) });
+          if (req.aborted || res.destroyed) return;
+          exported = await registerExport({ outputPath, filename, format });
+          if (!req.aborted && !res.destroyed) await guard.verify();
+          return exported;
         } catch (error) {
           removeTempFile(outputPath);
           if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");

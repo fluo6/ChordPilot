@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("chordPilot", {
   exportSavedClick: (grouping) => ipcRenderer.invoke("chart:exportSavedClick", grouping),
   chooseAudio: () => ipcRenderer.invoke("audio:choose"),
-  relinkStudySources: (previousPath, chosenPath) => ipcRenderer.send("audio:relinkStudySources", previousPath, chosenPath),
+  relinkStudySources: (previousPath, chosenPath) => ipcRenderer.invoke("audio:relinkStudySources", previousPath, chosenPath),
   downloadYoutubeAudio: (url) => ipcRenderer.invoke("audio:downloadYoutube", url),
   lookupMetadata: (audio) => ipcRenderer.invoke("audio:lookupMetadata", audio),
   processAudio: (payload) => ipcRenderer.invoke("audio:process", payload),

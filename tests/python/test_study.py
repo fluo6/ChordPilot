@@ -237,6 +237,20 @@ class StudyTests(unittest.TestCase):
         two = study.analyze_range(mix, {"other": mix, "vocals": silent}, .2, 1.2)
         self.assertEqual(one["evidence"]["detected_notes"], two["evidence"]["detected_notes"])
 
+    def test_direct_passage_analysis_rejects_a_source_replaced_while_loading_another_lane(self):
+        from unittest.mock import patch
+        import os
+        original=self.root/"identity-source.bin"; stem=self.root/"identity-stem.bin"
+        original.write_bytes(b"original"); stem.write_bytes(b"old stem")
+        def decode(file):
+            if file == original:
+                stamp=stem.stat(); stem.write_bytes(b"new stem"); os.utime(stem,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+            return np.zeros(self.sr*2,dtype=np.float32), self.sr
+        with patch.object(study,"load_audio",side_effect=decode):
+            with self.assertRaisesRegex(RuntimeError,"Source.*changed|[Tt]ake.*changed"):
+                study.analyze_range(str(original),{"bass":str(stem)},.2,.8)
+        self.assertEqual(original.read_bytes(),b"original")
+
     def test_cli_real_signal_and_error_json(self):
         mix = self.wav("mix.wav", [261.63, 329.63, 392])
         command = [sys.executable, str(Path(study.__file__).with_name("chordpilot.py")), "analyze-range", mix, "--sources", json.dumps({"full_mix": mix}), "--start", ".2", "--end", "1.2"]

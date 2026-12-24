@@ -8,7 +8,7 @@ import numpy as np
 from scipy import fft
 from scipy.io import wavfile
 
-from chordpilot_vocal_pair_io import RATE, read_prepared_source, sha
+from chordpilot_vocal_pair_io import RATE, read_prepared_source, read_complete_wav, sha
 FFT_SIZE, HOP, FRAMES, BINS = 5120, 1024, 256, 2048
 TRIM = FFT_SIZE // 2
 CHUNK = HOP * (FRAMES - 1)
@@ -124,7 +124,7 @@ def prepare_pair(source, model, out, *, cancel_check=None):
                 cancel_check()
             file = stage / f"{name}.wav"
             write_wave(file, RATE, signal)
-            rate, reopened = wavfile.read(file)
+            rate, reopened = read_complete_wav(file)
             if rate != RATE or reopened.dtype != np.float32 or not np.array_equal(reopened, signal):
                 raise ValueError("Staged WAV failed exact read-back.")
             assets[name] = {"file": file.name, "sha256": sha(file)}
@@ -139,6 +139,8 @@ def prepare_pair(source, model, out, *, cancel_check=None):
         (stage / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         if cancel_check is not None:
             cancel_check()
+        if sha(source) != orig_digest:
+            raise ValueError("The vocal source changed during estimation; no stems published.")
         stage.rename(out / "stems")
     except BaseException:
         shutil.rmtree(out)

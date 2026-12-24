@@ -97,6 +97,31 @@ class OfflineVocalPairTests(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertEqual(source.read_bytes(),latest)
 
+    def test_truncated_prepared_vocals_rejected_before_separation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); source=root/"voice.wav"; out=root/"output"
+            wavfile.write(source,44100,np.linspace(-.2,.1,6000,dtype=np.float32))
+            source.write_bytes(source.read_bytes()[:-400])
+            with patch.object(vocal_pair,"separate_backing",side_effect=lambda x,*_,**kw:(x*.25,"fixture")) as separation:
+                with self.assertRaisesRegex(ValueError,"truncated|incomplete"):
+                    vocal_pair.prepare_pair(source,root/"unused",out)
+                separation.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_source_replaced_after_manifest_write_is_not_published(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); source=root/"voice.wav"; out=root/"output"
+            signal=np.linspace(-.2,.1,5000,dtype=np.float32)
+            wavfile.write(source,44100,signal)
+            def change_before_publish():
+                if (out/".partial"/"manifest.json").exists():
+                    wavfile.write(source,44100,-signal)
+            with patch.object(vocal_pair,"separate_backing",side_effect=lambda x,*_,**kw:(x*.25,"fixture")):
+                with self.assertRaisesRegex(ValueError,"source.*changed"):
+                    vocal_pair.prepare_pair(source,root/"unused",out,cancel_check=change_before_publish)
+            self.assertFalse(out.exists())
+            self.assertTrue(np.array_equal(wavfile.read(source)[1],-signal))
+
     def test_native_transform_preserves_boundaries_and_stride_impulses(self):
         x=np.zeros((2,vocal_pair.CHUNK),dtype=np.float32)
         for i,v in enumerate((0,1,vocal_pair.TRIM-1,vocal_pair.TRIM,vocal_pair.STRIDE,
