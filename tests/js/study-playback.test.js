@@ -120,3 +120,32 @@ test("study does not loop a master decoder that ended before the selected interv
  assert.ok(env.players[0].paused);
  assert.match(env.messages.at(-1),/other.*interval|other.*ended/i);
 });
+
+test("final timeupdate or frame cannot seek an early-ended lane past its failure", async () => {
+  for (const index of [0, 1]) {
+    const env = setup();
+    env.state.study.draft.sources = ["other", "full_mix"];
+    await env.playStudySelection({ loop: true });
+    env.players[0].currentTime = 2.8;
+    env.players[index].currentTime = 2.6;
+    env.players[index].ended = true;
+    if (index) env.tick();
+    else env.players[0].events.timeupdate();
+    assert.equal(env.isStudyPlaying(), false);
+    assert.match(env.messages.at(-1), index ? /full_mix.*ended/ : /other.*ended/);
+  }
+});
+
+test("a queued ended event after a valid loop seek does not stop the next pass", async () => {
+  const env = setup();
+  await env.playStudySelection({loop:true});
+  const master = env.players[0];
+  master.currentTime = 3;
+  master.ended = true;
+  master.events.timeupdate();
+  assert.equal(master.currentTime, 2.25);
+  master.ended = false;
+  master.events.ended();
+  assert.equal(env.isStudyPlaying(), true);
+  env.stopStudyPlayback();
+});

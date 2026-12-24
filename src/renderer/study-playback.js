@@ -58,6 +58,14 @@ async function playStudySelection({ loop = false } = {}) {
   const checkBoundary = () => {
     if (generation !== studyPlayback.generation) return;
     if (!currentTake()) return;
+    // A final timeupdate or animation frame can precede the ended event.
+    // Check every lane before a loop seek or drift correction erases the failure.
+    const early = players.findIndex(player => player.ended && player.currentTime + 0.05 < range[1]);
+    if (early !== -1) {
+      stopStudyPlayback();
+      setStudyMessage(`Source ${sourceNames[early]} ended before the selected interval.`);
+      return;
+    }
     const master = players[0];
     if (master.currentTime < range[1] && !master.ended) return;
     if (!loop) { stopStudyPlayback(); return; }
@@ -67,15 +75,7 @@ async function playStudySelection({ loop = false } = {}) {
     }).catch(() => { if (generation === studyPlayback.generation) { stopStudyPlayback(); setStudyMessage("Selection playback failed."); } });
   };
   players[0].addEventListener("timeupdate", checkBoundary);
-  players.forEach((player, index) => player.addEventListener("ended", () => {
-    if (generation !== studyPlayback.generation || !currentTake()) return;
-    if (player.currentTime + 0.05 < range[1]) {
-      stopStudyPlayback();
-      setStudyMessage(`Source ${sourceNames[index]} ended before the selected interval.`);
-      return;
-    }
-    if (index === 0) checkBoundary();
-  }));
+  players.forEach(player => player.addEventListener("ended", checkBoundary));
   try {
     await Promise.all(players.map((player) => player.play()));
     if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
