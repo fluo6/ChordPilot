@@ -582,6 +582,23 @@ test('web cold reopen detects a replaced recording without deleting saved metada
  const restored=(await storage.openSession(saved.id)).session.audio;
  assert.equal(restored.exists,true);assert.equal(restored.url,'/api/media/'+media.id);
 });
+test("a verified structure-only source fingerprint reaches browser playback without rewriting the session", async t => {
+  const {storage} = await makeStorage(t);
+  const input = storage.createTempPath(".wav");
+  fs.writeFileSync(input, "original");
+  const media = await storage.commitMedia({tempPath:input, originalName:"song.wav", kind:"source"});
+  const hash = require("node:crypto").createHash("sha256").update("original").digest("hex");
+  const saved = await storage.saveSession({app:"ChordPilot", version:1, audio:{id:media.id},
+    chart:{structure:{analysis:{source_hash:hash.toUpperCase()}}}});
+  assert.equal(saved.session.audio.content_sha256, hash);
+  assert.equal((await storage.openSession(saved.id)).session.audio.content_sha256, hash);
+  assert.equal(storage.portableSession(saved.id).audio.content_sha256, undefined);
+  fs.writeFileSync(storage.resolveMedia(media.id).path, "replaced");
+  const wrong = (await storage.openSession(saved.id)).session.audio;
+  assert.equal(wrong.exists, false);
+  assert.equal(wrong.url, undefined);
+});
+
 test('immediate imported session response also refuses mismatching registered audio',async t=>{
  const {storage,root}=await makeStorage(t);
  const temp=path.join(root,'tmp','take.wav');fs.writeFileSync(temp,'wrong');

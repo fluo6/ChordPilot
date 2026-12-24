@@ -299,8 +299,7 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   stopTranscriptionListen();
   if (state.chart !== chart) return;
   const row = transcriptionAudioRow(chart, source);
-  const ref = value => value?.url && value.exists !== false && value.status !== 'missing'
-    ? JSON.stringify([value.id, value.path, value.url]) : null;
+  const ref = value => value?.url ? StemManifest.takeIdentity(value) : null;
   const take = ref(row);
   if (!take) {setStatus('This audio source is unavailable.');return;}
   if (!Number.isFinite(bar.start) || !Number.isFinite(end) || bar.start < 0 || end <= bar.start) {

@@ -214,6 +214,16 @@ test('transcription audition refuses missing lead and stops when its source take
   await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'melody');
   assert.equal(f.players.length,1);assert.match(f.notices.at(-1),/unavailable/);
 });
+test('transcription audition stops if the same location gets a new vocal take', async () => {
+  const f = listenFixture();
+  const lead = f.chart.stems.extra_stems[0];
+  lead.content_sha256 = 'a'.repeat(64);
+  await f.listenTranscriptionBar(f.chart, f.chart.bars[0], 2, 'melody');
+  lead.content_sha256 = 'b'.repeat(64);
+  f.players[0].events.timeupdate();
+  assert.equal(f.players[0].paused, true);
+  assert.match(f.notices.at(-1), /take changed/);
+});
 test('main volume and rate changes affect the active transcription audition',async()=>{
   const f=listenFixture();
   await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');

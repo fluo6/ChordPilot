@@ -1018,7 +1018,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         const media = sessionMediaRecord(session.audio, "source");
         if (media) { matches = await audioContentHash(media.path) === expected; sourceMismatch = !matches; }
       } catch (_) { /* Moved or locked while opening. Retain the chart. */ }
-      if (!matches) {
+      if (matches) {
+        // Older sessions pin the original only in structure.analysis.
+        // Carry that verified hash into the browser's guarded media URL.
+        session.audio.content_sha256 = expected;
+      } else {
         session.audio.exists = false;
         session.audio.sourceMismatch = sourceMismatch;
         delete session.audio.url;
