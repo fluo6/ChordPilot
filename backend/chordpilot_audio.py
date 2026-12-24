@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import warnings
-
 from chordpilot_common import *
+from chordpilot_wav import IncompleteWav, read_complete_wav
 from chordpilot_cache import decoded_wav_cache_path, cache_key, verify_source_cache_key
 
 def audio_duration(path: Path) -> float:
@@ -16,7 +15,11 @@ def audio_duration(path: Path) -> float:
                 rate = handle.getframerate()
                 if rate and frames:
                     handle.setpos(frames - 1)
-                    if len(handle.readframes(1)) != handle.getnchannels() * handle.getsampwidth():
+                    try:
+                        last = handle.readframes(1)
+                    except (EOFError, RuntimeError) as exc:
+                        raise RuntimeError("The WAV recording is truncated; relink a complete recording.") from exc
+                    if len(last) != handle.getnchannels() * handle.getsampwidth():
                         raise RuntimeError("The WAV recording is truncated; relink a complete recording.")
                     return frames / float(rate)
         except RuntimeError:
@@ -43,7 +46,7 @@ def valid_cached_pcm_wav(path: Path, rate: int, channels: int) -> bool:
                 return False
             wav.setpos(frames - 1)
             return len(wav.readframes(1)) == channels * 2
-    except (OSError, EOFError, wave.Error):
+    except (OSError, EOFError, RuntimeError, wave.Error):
         return False
 
 
@@ -73,11 +76,9 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
         # SciPy can successfully return fewer samples than the WAV header
         # promised. That is not a valid source clock for a chart or a stem.
         try:
-            with warnings.catch_warnings():
-                warnings.filterwarnings("error", message="Reached EOF prematurely.*", category=scipy_io.WavFileWarning)
-                sr, data = scipy_io.read(str(path))
-        except scipy_io.WavFileWarning as exc:
-            raise RuntimeError("The WAV recording is truncated; relink a complete recording.") from exc
+            sr, data = read_complete_wav(path)
+        except IncompleteWav as exc:
+            raise RuntimeError(str(exc)) from exc
         audio = pcm_to_float(data, np)
     else:
         ffmpeg = resolve_ffmpeg()

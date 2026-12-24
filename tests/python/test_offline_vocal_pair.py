@@ -108,6 +108,16 @@ class OfflineVocalPairTests(unittest.TestCase):
                 separation.assert_not_called()
             self.assertFalse(out.exists())
 
+    def test_float_data_exceeding_riff_boundary_fails_before_separation(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "voice.wav"
+            wavfile.write(source, 44100, np.linspace(-.2, .1, 6000, dtype=np.float32))
+            cut = bytearray(source.read_bytes()[:-400])
+            cut[4:8] = (len(cut) - 8).to_bytes(4, "little")
+            source.write_bytes(cut)
+            with self.assertRaisesRegex(ValueError, "truncated|incomplete"):
+                vocal_pair.read_prepared_source(source)
+
     def test_source_replaced_after_manifest_write_is_not_published(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); source=root/"voice.wav"; out=root/"output"

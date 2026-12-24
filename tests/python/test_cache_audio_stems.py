@@ -17,6 +17,27 @@ import chordpilot_stems as stems
 
 
 class CacheTests(unittest.TestCase):
+    def test_unchanged_file_with_distinct_creation_and_write_times(self):
+        # Windows Python 3.12 can report birth time for stat().st_ctime
+        # but change time for fstat().st_ctime on the same open file.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "take.wav"
+            path.write_bytes(b"unchanged")
+            os.utime(path, (1600000000, 1600000000))
+            self.assertEqual(cache.file_fingerprint(path)["size"], 9)
+
+    def test_handle_change_during_hash_is_still_rejected(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "take.wav"
+            path.write_bytes(b"unchanged")
+            before = path.stat()
+            after = SimpleNamespace(st_dev=before.st_dev, st_ino=before.st_ino, st_size=before.st_size,
+                                    st_mtime_ns=before.st_mtime_ns, st_ctime_ns=before.st_ctime_ns + 1)
+            with patch.object(os, "fstat", side_effect=[before, after]):
+                with self.assertRaisesRegex(RuntimeError, "Source changed"):
+                    cache.file_fingerprint(path)
+
     def test_long_algorithm_revisions_round_trip_without_windows_path_overflow(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/'analysis').mkdir();source=root/'song.wav';source.write_bytes(b'audio')
@@ -207,6 +228,20 @@ class AudioTests(unittest.TestCase):
                 audio.load_audio(path)
             with self.assertRaisesRegex(RuntimeError,"truncated|incomplete|EOF"):
                 audio.audio_duration(path)
+
+    def test_short_data_chunk_with_consistent_outer_riff_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cut.wav"
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((1, 2, 22050, 0, "NONE", "not compressed"))
+                wav.writeframes(bytes(44100))
+            cut = bytearray(path.read_bytes()[:-1000])
+            struct.pack_into("<I", cut, 4, len(cut) - 8)
+            path.write_bytes(cut)
+            for read in (audio.load_audio, audio.audio_duration):
+                with self.subTest(read=read.__name__), self.assertRaisesRegex(RuntimeError, "truncated|incomplete"):
+                    read(path)
+            self.assertFalse(audio.valid_cached_pcm_wav(path, 22050, 1))
 
     def test_both_backend_ffmpeg_decoders_reject_partial_success(self):
         from types import SimpleNamespace

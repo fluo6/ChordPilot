@@ -14,17 +14,22 @@ def file_fingerprint(path: Path) -> dict[str, Any]:
     # A recording can be replaced in-place while preserving size and mtime
     # (notably on Windows). Metadata alone must never select cached audio,
     # analysis, or stems from different bytes.
+    def identity(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
     def revision(stat):
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return (*identity(stat), stat.st_ctime_ns)
     before = path.stat()
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         opened = os.fstat(handle.fileno())
-        if revision(opened) != revision(before):
+        # On Windows, stat and fstat can give st_ctime different meanings.
+        # Compare change times within each API across the entire read.
+        if identity(opened) != identity(before) or (os.name != "nt" and opened.st_ctime_ns != before.st_ctime_ns):
             raise RuntimeError("Source changed while reading its cache identity.")
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-        if revision(os.fstat(handle.fileno())) != revision(before):
+        if revision(os.fstat(handle.fileno())) != revision(opened):
             raise RuntimeError("Source changed while reading its cache identity.")
     stat = path.stat()
     if revision(stat) != revision(before):

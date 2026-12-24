@@ -1,10 +1,9 @@
 """Strict sample clock and source identity for optional offline vocal estimators."""
 import hashlib
 import io
-import warnings
 
 import numpy as np
-from scipy.io import wavfile
+from chordpilot_wav import read_complete_wav
 
 RATE = 44100
 LIMIT = 180_000_000
@@ -16,15 +15,6 @@ def sha(path):
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def read_complete_wav(source):
-    try:
-        with warnings.catch_warnings():
-            warnings.filterwarnings("error", message="Reached EOF prematurely.*", category=wavfile.WavFileWarning)
-            return wavfile.read(source)
-    except wavfile.WavFileWarning as exc:
-        raise ValueError("Prepared vocal WAV is truncated; choose a complete source.") from exc
 
 
 def read_prepared_source(source):
