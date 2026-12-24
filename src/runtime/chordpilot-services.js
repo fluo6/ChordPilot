@@ -669,10 +669,15 @@ function createChordPilotServices({
         });
       });
       if (!readableAudioFile(outputPath)) throw new Error("Encoder did not produce an audio file.");
+      const outputRevision = audioRevision(outputPath);
       if (!await completePcmWav(outputPath)) throw new Error("Encoder produced an incomplete or invalid WAV preview.");
+      // Hash the output before the last input check. Neither file may
+      // change while the other is being verified.
+      const content_sha256 = await audioContentHash(outputPath);
       await verify();
+      if (audioRevision(outputPath) !== outputRevision) throw new Error("The preview changed. Render the preview again.");
       previews.add(outputPath);
-      return { path: outputPath, url: makeUrl(outputPath), content_sha256: await audioContentHash(outputPath), semitones: cleanSemitones, tempoRate: cleanTempoRate };
+      return { path: outputPath, url: makeUrl(outputPath), content_sha256, semitones: cleanSemitones, tempoRate: cleanTempoRate };
     } catch (error) {
       removePreview(outputPath);
       throw error;

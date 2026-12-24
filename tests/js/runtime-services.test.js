@@ -1600,6 +1600,31 @@ test("derived track receipt rejects changed bytes before preview or export witho
  assert.equal(spawns,2);
 });
 
+test("a take replaced while hashing the generated preview cannot publish stale audio", async t => {
+  let rendered;
+  const {root, services} = makeServices(t, {spawnImpl(_cmd, args) {
+    rendered = args.at(-1);
+    return fakeChild({onSpawn() {fs.writeFileSync(rendered, previewWav());}});
+  }});
+  const input = path.join(root, "input.wav");
+  fs.writeFileSync(input, "take-one");
+  const read = fs.createReadStream;
+  let swapped = false;
+  t.mock.method(fs, "createReadStream", function(file, ...args) {
+    const stream = read.call(this, file, ...args);
+    if (file === rendered && !swapped) stream.once("end", () => {
+      swapped = true;
+      fs.writeFileSync(input, "take-two");
+    });
+    return stream;
+  });
+  await assert.rejects(services.processAudioPreview({audioPath:input}), {code:"MEDIA_CHANGED"});
+  assert.equal(swapped, true);
+  assert.equal(fs.existsSync(rendered), false);
+  fs.writeFileSync(input, "take-one");
+  assert.equal((await services.processAudioPreview({audioPath:input})).path, rendered);
+});
+
 test("malformed explicit saved component receipt is not a current historical drum or vocal review",async t=>{
  const {root,services}=makeServices(t);
  const song=path.join(root,"original.wav"), take=path.join(root,"component.wav"), saved=path.join(root,"saved.json");

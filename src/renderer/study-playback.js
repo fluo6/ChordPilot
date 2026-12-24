@@ -28,8 +28,7 @@ async function playStudySelection({ loop = false } = {}) {
   elements.audioPlayer.pause(); pauseStems(); stopMetronome();
   const range = [draft.start, draft.end];
   const sourceNames = [...draft.sources];
-  const isWeb = typeof window !== "undefined" && Boolean(window.chordPilot?.isWebRuntime);
-  const ref = row => row?.url && row.exists !== false ? (isWeb ? row.id : row.path) || row.id || row.path || row.url : null;
+  const ref = StemManifest.takeIdentity;
   const refs = sourceNames.map(name => ref(sources[name]));
   const currentTake = () => {
     const latest = studyOriginalSources();

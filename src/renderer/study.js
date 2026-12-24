@@ -232,8 +232,7 @@ async function analyzeStudySelection() {
   const inputs = studyCopy(owner.draft);
   // A same-song stem refresh can replace the take without changing the study
   // or original recording ID. Capture the actual requested source references.
-  const sourceRef = row => row?.url && row.exists !== false
-    ? (window.chordPilot.isWebRuntime ? row.id : row.path) || row.url : null;
+  const sourceRef = StemManifest.takeIdentity;
   const takeRefs = inputs.sources.map(name => sourceRef(available[name]));
   const current = () => state.study === owner && state.audio === audio && audio.exists !== false && studyAudioIdentity() === identity && generation === owner.requestGeneration;
   const sameTakes = () => {

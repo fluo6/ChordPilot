@@ -14,7 +14,7 @@ function setup({ deferred = false, perLane = false } = {}) {
   const state = { study: { draft: { start: 2.25, end: 3, sources: ["other"] } }, masterVolume: .4, playbackRate: .75, soloStem: "vocals", stemPlayers: [{ muted: true, volume: .9 }], audioPreview: { url: "transposed" } };
   const before = plain({ solo: state.soloStem, stems: state.stemPlayers });
   const loaded = loadScript("src/renderer/study-playback.js", ["playStudySelection", "stopStudyPlayback", "applyStudyPlaybackSettings", "isStudyPlaying"], {
-    state, Audio: FakeAudio, elements: { audioPlayer: { pause() {} } },
+    state, Audio: FakeAudio, StemManifest: require("../../src/renderer/stem-manifest"), elements: { audioPlayer: { pause() {} } },
     studyOriginalSources: () => sources,
     studyDuration: () => 10, studyRangeError: () => "", pauseStems() {}, stopMetronome() {},
     setStatus() {}, setStudyMessage(message) { messages.push(message); }, requestAnimationFrame(callback) { frame = callback; return 1; }, cancelAnimationFrame() {}
@@ -75,6 +75,20 @@ test("playing a former stem take stops when the selected source is replaced, inc
   assert.equal(env.players[0].paused, true);
   assert.equal(env.isStudyPlaying(), false);
   assert.match(env.messages.at(-1), /source|take/i);
+});
+
+test("Passage Lab stops a replaced take even when its path and ID are reused", async () => {
+  for (const isWebRuntime of [false, true]) {
+    const env = setup();
+    env.context.window = { chordPilot: { isWebRuntime } };
+    const other = { id:"same", path:"same.wav", url:"same", content_sha256:"a".repeat(64) };
+    env.setSources({ other });
+    await env.playStudySelection({ loop:true });
+    other.content_sha256 = "b".repeat(64);
+    env.players[0].events.timeupdate();
+    assert.equal(env.isStudyPlaying(), false);
+    assert.match(env.messages.at(-1), /take changed/i);
+  }
 });
 
 test("late playback startup cannot begin an obsolete source, but unchanged source refresh is safe", async () => {

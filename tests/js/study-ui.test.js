@@ -431,6 +431,23 @@ test("a completed analysis cannot become a current Passage Lab run after the sel
   assert.match(env.state.study.message, /source|take/i);
 });
 
+test("Passage Lab discards late results after a receipt changes at the same location", async () => {
+  for (const isWebRuntime of [false, true]) {
+    let finish;
+    const env = environment({bridge:{isWebRuntime, analyzeRange:()=>new Promise(resolve=>{finish=resolve;})}});
+    const bass = env.state.chart.stems.stems[0];
+    Object.assign(bass, {id:"same", path:"bass.wav", content_sha256:"a".repeat(64)});
+    env.setStudyRange(1, 2);
+    env.state.study.draft.sources = ["bass"];
+    const running = env.analyzeStudySelection();
+    bass.content_sha256 = "b".repeat(64);
+    finish({ range:[1,2], sources:["bass"] });
+    await running;
+    assert.equal(env.state.study.pendingRuns.length, 0);
+    assert.match(env.state.study.message, /take changed/i);
+  }
+});
+
 test("a harmless row refresh or different unselected take does not discard a Passage Lab run", async () => {
   let finish;
   const env = environment({ bridge: { isWebRuntime: true, analyzeRange() {
