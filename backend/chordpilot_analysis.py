@@ -38,7 +38,11 @@ def estimate_rhythm(audio: Any, sr: int, np: Any, options: dict[str, Any] | None
     start = float((options or {}).get("analysis_start", 0))
     if not start:
         return _estimate_rhythm(audio, sr, np, options)
-    first_sample = math.ceil(start * sr)
+    # UI/CLI timestamps are normalized to milliseconds. Compute their ceiling
+    # in integers: e.g. .14 * 22050 is 3087.0000000000005, not sample 3088.
+    # Preserve the submillisecond direct-call contract when not on that grid.
+    ms = round(start * 1000)
+    first_sample = (ms * sr + 999) // 1000 if start == ms / 1000 else math.ceil(start * sr)
     if len(audio) - first_sample < sr:
         raise AnalysisStartError("Analysis start must leave at least one second of audio.")
     offset = first_sample / float(sr)

@@ -52,9 +52,13 @@ function spellNotationPitch(midi, symbol) {
     label: `${letters[letter]}${accidental.replaceAll('#','♯').replaceAll('b','♭')}${octave}` };
 }
 
-function notationKeySignature(chart, enabled = true) {
+function notationKeySignature(chart, enabled = true, written = false) {
   if (!enabled) return '';
-  const text = String(chart?.detected_key || chart?.native_key || chart?.key || '').trim()
+  // The spectrum inspector shows detected concert pitches. Printed bass and
+  // melody scores display the transposed pitches and need the written key.
+  const keyText = written && Number(chart?.key_offset) && chart?.key
+    ? chart.key : chart?.detected_key || chart?.native_key || chart?.key;
+  const text = String(keyText || '').trim()
     .replaceAll('♭','b').replaceAll('♯','#');
   const match = /^([A-Ga-g])([#b]?)(?:\s*(m|M|minor|major))?$/i.exec(text);
   if (!match) return '';

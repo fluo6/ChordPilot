@@ -391,12 +391,13 @@ test("web range requests identify the auditioned take and exclude missing lanes"
     request = payload;
     return { range: [1, 2], sources: payload.sources };
   } } });
-  const first = { name: "bass", id: "first", url: "/first" };
+  const first = { name: "bass", id: "first", url: "/first", content_sha256:"a".repeat(64) };
   env.state.chart.stems.stems = [first, { name: "bass", id: "second", url: "/second" }];
   env.state.study.draft.sources = ["bass"];
   env.setStudyRange(1, 2);
   await env.analyzeStudySelection();
   assert.deepEqual(plain(request.expectedStemIds), { bass: "first" });
+  assert.deepEqual(plain(request.requestedTakeHashes), { bass: "a".repeat(64) });
   request = null;
   env.state.chart.stems.stems = [{ ...first, status: "missing" }];
   await env.analyzeStudySelection();

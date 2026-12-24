@@ -115,3 +115,18 @@ test('spreadsheet pickup leading placeholders cannot seek to nonexistent beats',
  assert.deepEqual(plain(cells.map(c=>c.index??null)),[null,null,null,0]);
  assert.equal(cells[3].beat,4);
 });
+
+test('malformed imported local meter cannot override a valid project meter or turn a string pickup into a short measure',()=>{
+ const {chordBeatLayout}=loadScript('src/renderer/chart-layout.js',['chordBeatLayout']);
+ const {bassRhythm}=loadScript('src/renderer/bass-view.js',['bassRhythm']);
+ const {drumRhythm}=loadScript('src/renderer/drum-view.js',['drumRhythm'],{bassRhythm});
+ const {melodyRhythm}=loadScript('src/renderer/melody-view.js',['melodyRhythm']);
+ for(const override of ['bad','7/x','0/8','  ']) {
+   for(const [pickup,expected] of [[2,2],['2',6],[true,6],[1.5,6]]){
+     const bar={start:0,time_signature:override,pickup_beats:pickup},chart={time_signature:'6/8'};
+     const models=[chordBeatLayout(bar,2,chart),bassRhythm([],bar,2,chart),drumRhythm([],bar,2,chart),melodyRhythm([],bar,2,chart)];
+     for(const model of models) { assert.equal(model.beats,expected); assert.equal(model.anchors.length,expected+1); }
+     for(const model of models.slice(1)) {assert.equal(model.beatValue,8);assert.equal(model.fullBeats,6);}
+   }
+ }
+});

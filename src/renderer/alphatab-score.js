@@ -67,9 +67,10 @@
       const model=source.model;
       master.timeSignatureNumerator=model.beats;master.timeSignatureDenominator=model.beatValue;
       if(source.bar?.pickup_beats){
-        const signature=/^(\d+)\/(2|4|8|16)$/.exec(source.bar.time_signature||fixture.chart?.time_signature||'4/4');
-        if(signature&&model.beats<Number(signature[1])){
-          master.timeSignatureNumerator=Number(signature[1]);master.timeSignatureDenominator=Number(signature[2]);master.isAnacrusis=true;
+        const clock=typeof module!=='undefined'?require('./notation-clock.js').notationMeter:root.notationMeter;
+        const {fullBeats,beatValue,beats}=clock(source.bar,fixture.chart);
+        if(beats===model.beats && beats<fullBeats){
+          master.timeSignatureNumerator=fullBeats;master.timeSignatureDenominator=beatValue;master.isAnacrusis=true;
         }
       }
       master.isRepeatStart=Boolean(source.bar?.repeat_start);
@@ -170,7 +171,7 @@
         notes,model,reviewIssues:kind==='melody'?melodyQualityDiagnostics(model,notes,voiceReview):[],
         chords:kind==='melody'?melodyChordEvents(chordEventsForBar(index),melodySettings.cleanChords):chordEventsForBar(index).map(event=>({chord:event.chord,start:event.start,end:event.end}))};
     });
-    const key=typeof notationKeySignature==='function'?notationKeySignature(chart,state.notationUseKeySignature!==false):'';
+    const key=typeof notationKeySignature==='function'?notationKeySignature(chart,state.notationUseKeySignature!==false,true):'';
     return {kind,strings,key,keyLabel:chartKeyText(chart)||chart.key||chart.detected_key||'C',
       mode:kind==='melody'?'notation':state.bassNotationMode||'both',melodySettings,tempo:chart.tempo||0,title:chart.title||'',chart,measures};
   }

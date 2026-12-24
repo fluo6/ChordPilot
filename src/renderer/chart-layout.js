@@ -13,10 +13,7 @@ function chartBeatAtTime(time, model) {
 
 function chordBeatLayout(bar, end, chart = {}, events = []) {
   const start = Number(bar.start);
-  const signature = bar.time_signature || chart.time_signature || "4/4";
-  const fullBeats = Math.max(1, Math.min(32, parseInt(signature, 10) || 4));
-  const beatValue = Number(String(signature).split("/")[1]);
-  const beats = Number.isInteger(bar.pickup_beats) && bar.pickup_beats > 0 && bar.pickup_beats < fullBeats ? bar.pickup_beats : fullBeats;
+  const {fullBeats,beatValue,beats}=notationMeter(bar,chart,[1,2,4,8,16,32,64]);
   const measured = [...new Set((chart.beat_times || []).filter(Number.isFinite))]
     .filter(time => time > start + .04 && time < end - .04).sort((a,b) => a-b);
   const coarse = compoundPulseAnchors(start, end, beats, beatValue, chart.beat_times);

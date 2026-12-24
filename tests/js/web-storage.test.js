@@ -722,3 +722,112 @@ test("a stem changed while copying cannot register an ambiguous take or remove t
  const retry=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"});
  assert.equal(fs.readFileSync(storage.resolveMedia(retry.id).path,"utf8"),"new take");
 });
+
+test("web saved review reopen quarantines only a fingerprinted component replaced in place",async t=>{
+ const {root,storage}=await makeStorage(t);
+ const sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ const register=async(name,kind,contents)=>{
+  const file=path.join(root,name);fs.writeFileSync(file,contents);
+  return storage.registerExisting({sourcePath:file,kind,originalName:name});
+ };
+ const original=await register("song.wav","source","master");
+ const drums=await register("drums.wav","stem","take-one"), vocals=await register("vocals.wav","stem","voiceone");
+ const review={basis:"historic",events:[{time:.2,instrument:"snare"}]};
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:original.id,content_sha256:sha("master")},chart:{bars:[{start:0,transcription_review:{drums:review}}],stems:{ok:true,stems:[{name:"drums",id:drums.id,content_sha256:sha("take-one")},{name:"vocals",id:vocals.id,content_sha256:sha("voiceone")}]},drums:{ok:true,fingerprint:"saved",events:[]},melody:{ok:true,source:"vocals",events:[]}}});
+ const songBefore=JSON.stringify(storage.portableSession(saved.id));
+ const file=storage.resolveMedia(drums.id).path,stamp=fs.statSync(file);fs.writeFileSync(file,"take-two");fs.utimesSync(file,stamp.atime,stamp.mtime);
+ const reopened=(await storage.openSession(saved.id)).session.chart;
+ assert.equal(reopened.stems.stems[0].exists,false);assert.equal(reopened.stems.stems[0].url,undefined);
+ assert.equal(reopened.stems.stems[0].content_sha256,sha("take-one"));assert.equal(reopened.drums.stale,true);
+ assert.equal(reopened.stems.stems[1].exists,true);assert.notEqual(reopened.melody.stale,true);
+ assert.deepEqual(reopened.bars[0].transcription_review.drums,review);
+ assert.equal(JSON.stringify(storage.portableSession(saved.id)),songBefore);
+ fs.writeFileSync(file,"take-one");
+ const retry=(await storage.openSession(saved.id)).session.chart;
+ assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
+});
+
+test("relink never attaches a replaced fingerprinted saved component to the new original",async t=>{
+ const {root,storage}=await makeStorage(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ async function reg(name,kind,bytes){const file=path.join(root,name);fs.writeFileSync(file,bytes);return storage.registerExisting({sourcePath:file,kind,originalName:name});}
+ const old=await reg("old.wav","source","master"),target=await reg("target.wav","source","master"),bass=await reg("bass.wav","stem","bass-old"),drums=await reg("drums.wav","stem","drum-old");
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:old.id,content_sha256:sha("master")},chart:{stems:{ok:true,stems:[{name:"bass",id:bass.id,content_sha256:sha("bass-old")},{name:"drums",id:drums.id,content_sha256:sha("drum-old")}]}}});
+ fs.unlinkSync(storage.resolveMedia(old.id).path);
+ fs.writeFileSync(storage.resolveMedia(drums.id).path,"drum-new");
+ await storage.relinkSavedStems(saved.id,target.id);
+ assert.equal(storage.resolveStudySources(target.id,["bass"]).bass,storage.resolveMedia(bass.id).path);
+ assert.throws(()=>storage.resolveStudySources(target.id,["drums"]),/unavailable/);
+});
+
+test("a deleted saved session cannot publish stem associations after component verification yields",async t=>{
+ const {root,storage}=await makeStorage(t), sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ async function reg(name,kind,bytes){const file=path.join(root,name);fs.writeFileSync(file,bytes);return storage.registerExisting({sourcePath:file,kind,originalName:name});}
+ const old=await reg("old.wav","source","master"),target=await reg("target.wav","source","master"),bass=await reg("bass.wav","stem","bass-old");
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:old.id,content_sha256:sha("master")},chart:{stems:{ok:true,stems:[{name:"bass",id:bass.id,content_sha256:sha("bass-old")}]}}});
+ fs.unlinkSync(storage.resolveMedia(old.id).path);
+ const stemFile=storage.resolveMedia(bass.id).path, read=fs.createReadStream;
+ t.mock.method(fs,"createReadStream",function(file,...args){
+   const stream=read.call(this,file,...args);
+   if(file===stemFile)stream.once("end",()=>storage.deleteSession(saved.id));
+   return stream;
+ });
+ await assert.rejects(storage.relinkSavedStems(saved.id,target.id),/saved session is unavailable/i);
+ assert.throws(()=>storage.resolveStudySources(target.id,["bass"]),/unavailable/);
+});
+
+test("cancel during saved-component verification leaves destination unassociated and supports clean retry",async t=>{
+ const {root,storage}=await makeStorage(t), sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ async function reg(name,kind,bytes){const file=path.join(root,name);fs.writeFileSync(file,bytes);return storage.registerExisting({sourcePath:file,kind,originalName:name});}
+ const old=await reg("old.wav","source","master"),target=await reg("target.wav","source","master"),bass=await reg("bass.wav","stem","bass-old");
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:old.id,content_sha256:sha("master")},chart:{stems:{ok:true,stems:[{name:"bass",id:bass.id,content_sha256:sha("bass-old")}]}}});
+ fs.unlinkSync(storage.resolveMedia(old.id).path);
+ const original=JSON.stringify(storage.portableSession(saved.id));
+ let cancelled=false,shouldCancel=true;
+ const stemFile=storage.resolveMedia(bass.id).path, read=fs.createReadStream;
+ t.mock.method(fs,"createReadStream",function(file,...args){
+   const stream=read.call(this,file,...args);
+   if(file===stemFile && shouldCancel)stream.once("end",()=>{cancelled=true});
+   return stream;
+ });
+ await storage.relinkSavedStems(saved.id,target.id,{shouldCommit:()=>!cancelled});
+ assert.equal(cancelled,true);assert.throws(()=>storage.resolveStudySources(target.id,["bass"]),/unavailable/);
+ assert.equal(JSON.stringify(storage.portableSession(saved.id)),original);
+ shouldCancel=false;cancelled=false;
+ await storage.relinkSavedStems(saved.id,target.id);
+ assert.equal(storage.resolveStudySources(target.id,["bass"]).bass,stemFile);
+});
+
+test("malformed historical component receipt on disk quarantines its saved review but preserves legacy absent receipt",async t=>{
+ const {root,storage}=await makeStorage(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ const source=path.join(root,"opaque.wav");fs.writeFileSync(source,"opaque");
+ const stem=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"opaque.wav"});
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,chart:{stems:{ok:true,stems:[
+   {name:"drums",id:stem.id,content_sha256:sha("opaque")},
+   {name:"vocals",id:stem.id}
+ ]},drums:{ok:true,fingerprint:"old",events:[]},melody:{ok:true,source:"vocals",fingerprint:"legacy",events:[]}}});
+ const file=path.join(root,"sessions",saved.id+".json");
+ const doc=JSON.parse(fs.readFileSync(file));doc.session.chart.stems.stems[0].content_sha256="broken";
+ fs.writeFileSync(file,JSON.stringify(doc));const before=fs.readFileSync(file);
+ const chart=(await storage.openSession(saved.id)).session.chart;
+ assert.equal(chart.stems.stems[0].exists,false);assert.equal(chart.drums.stale,true);
+ assert.equal(chart.stems.stems[1].exists,true);assert.notEqual(chart.melody.stale,true);
+ assert.deepEqual(fs.readFileSync(file),before);
+});
+
+test("web cold reopen quarantines a verified stem rewritten during final original hash",async t=>{
+ const {root,storage}=await makeStorage(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ async function reg(name,kind,bytes){const f=path.join(root,name);fs.writeFileSync(f,bytes);return storage.registerExisting({sourcePath:f,kind,originalName:name});}
+ const audio=await reg("original.wav","source","master"),drums=await reg("d.wav","stem","take-one"),vocals=await reg("v.wav","stem","voiceone");
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:audio.id,content_sha256:sha("master")},chart:{stems:{ok:true,stems:[{name:"drums",id:drums.id,content_sha256:sha("take-one")},{name:"vocals",id:vocals.id,content_sha256:sha("voiceone")}]},drums:{ok:true,events:[]},melody:{ok:true,source:"vocals",events:[]}}});
+ const original=JSON.stringify(storage.portableSession(saved.id)),song=storage.resolveMedia(audio.id).path,take=storage.resolveMedia(drums.id).path,read=fs.createReadStream;
+ let changed=false;
+ t.mock.method(fs,"createReadStream",function(file,...args){const stream=read.call(this,file,...args);if(file===song&&!changed)stream.once("end",()=>{changed=true;const stat=fs.statSync(take);fs.writeFileSync(take,"take-two");fs.utimesSync(take,stat.atime,stat.mtime)});return stream;});
+ const session=(await storage.openSession(saved.id)).session;
+ assert.equal(changed,true);assert.equal(session.audio.exists,true);
+ assert.equal(session.chart.stems.stems[0].exists,false);assert.equal(session.chart.stems.stems[0].url,undefined);assert.equal(session.chart.drums.stale,true);
+ assert.equal(session.chart.stems.stems[1].exists,true);assert.notEqual(session.chart.melody.stale,true);
+ assert.equal(JSON.stringify(storage.portableSession(saved.id)),original);
+ fs.writeFileSync(take,"take-one");
+ const retry=(await storage.openSession(saved.id)).session.chart;
+ assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
+});

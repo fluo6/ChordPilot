@@ -271,3 +271,15 @@ test('missing or boolean pitch values cannot become MIDI zero or one in vocal re
   for(const midi of [null,true,false,'',undefined])assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'melody',[{start:.2,end:1,midi}]),/Vocal pitches/);
   assert.equal(JSON.stringify(chart),saved);
 });
+
+test('review audition reports truncated source after a revised duration or an unexpectedly early EOF, not after a valid rounded end',async()=>{
+ for(const mode of ['duration','ended','rounded','late']){
+  const f=listenFixture();await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'bass');const p=f.players[0];
+  if(mode==='late')f.stopTranscriptionListen();
+  p.currentTime=mode==='rounded'?1.999:1.6;p.duration=mode==='duration'?1.7:10;
+  if(mode==='duration')p.events.durationchange?.();else p.events.ended?.();
+  assert.ok(p.paused);
+  if(['duration','ended'].includes(mode))assert.match(f.notices.at(-1)||'',/does not cover|ended before/);
+  else assert.equal(f.notices.length,0);
+ }
+});

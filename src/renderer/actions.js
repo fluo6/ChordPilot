@@ -353,13 +353,17 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate,
       const result = await window.chordPilot.processAudio({
         audioPath: stem.path,
         semitones,
-        tempoRate
+        tempoRate,
+        ...(stem.content_sha256 ? {expectedTrackHash:stem.content_sha256} : {})
       });
       return {
         ...stem,
+        id: result.id,
         path: result.path,
         url: result.url,
         source_path: stem.path,
+        ...(stem.content_sha256 ? {source_content_sha256:stem.content_sha256} : {}),
+        ...(stem.content_sha256 || result.content_sha256 ? {content_sha256:result.content_sha256} : {}),
         semitones: result.semitones,
         tempoRate: result.tempoRate
       };
@@ -570,9 +574,8 @@ async function analyzeAudio(settings = {}) {
 
 function preserveDrumAnalysis(chart, previousChart) {
   if (!previousChart?.drums?.ok) return;
-  const identity = value => StemManifest.takeIdentity(StemManifest.drumLane(value?.stems));
-  const before = identity(previousChart), after = identity(chart);
-  chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !before || before !== after)};
+  const same = StemManifest.sameAnalysisTake(StemManifest.drumLane(previousChart.stems), StemManifest.drumLane(chart.stems));
+  chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !same)};
   preserveTrackReviews(chart, previousChart, "drums");
 }
 

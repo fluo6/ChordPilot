@@ -158,7 +158,11 @@ function hasCompletePreviewStems(stems, previewStems = previewStemByName(), prev
   return stems.every((stem) => {
     const matching = previewStems.get(stem.name);
     return matching?.url && (matching.path || window.chordPilot?.isWebRuntime)
-      && (!matching.source_path || matching.source_path === stem.path);
+      && (!matching.source_path || matching.source_path === stem.path)
+      && (matching.source_content_sha256 == null && stem.content_sha256 == null ||
+        typeof matching.source_content_sha256 === "string" &&
+        typeof stem.content_sha256 === "string" &&
+        matching.source_content_sha256.toLowerCase() === stem.content_sha256.toLowerCase());
   });
 }
 

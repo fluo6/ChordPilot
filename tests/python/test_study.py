@@ -13,6 +13,41 @@ from scipy.io.wavfile import write
 
 
 class StudyTests(unittest.TestCase):
+    def test_millisecond_selection_and_tail_fingerprints_are_exact_sample_slices(self):
+        import hashlib
+        from unittest.mock import patch
+        for sr,start_ms,end_ms in ((22050,140,700),(22050,700,1260),(44100,140,350),(48000,136,1410)):
+            with self.subTest(sr=sr):
+                audio = np.random.default_rng(73).normal(0,.001,sr*2).astype(np.float32)
+                path = self.root / "opaque-input.bin"
+                path.write_bytes(b"opaque recording ID")
+                start, end = start_ms/1000, end_ms/1000
+                first = (start_ms*sr+999)//1000
+                last = end_ms*sr//1000
+                context = (max(0, 2*start_ms-end_ms)*sr+999)//1000
+                digest = lambda x: hashlib.sha256(str(sr).encode("ascii")+x.astype("<f4").tobytes()).hexdigest()
+                with patch.object(study,"load_audio",return_value=(audio,sr)):
+                    run = study.analyze_range(str(path),{"full_mix":str(path)},start,end,{"tail_reduction":.5})
+                receipt=run["input_fingerprints"]["full_mix"]
+                self.assertEqual(receipt["sample_sha256"],digest(audio[first:last]))
+                self.assertEqual(receipt["tail_context_sha256"],digest(audio[context:start_ms*sr//1000]))
+
+    def test_exact_pcm_endpoints_do_not_lose_one_tail_sample(self):
+        from unittest.mock import patch
+        import hashlib
+        for sr, first, last in ((22050,11025,12128),(44100,22050,24256),(48000,24000,26401)):
+            with self.subTest(sr=sr):
+                audio = np.random.default_rng(73).normal(0,.001,sr).astype(np.float32)
+                path=self.root / "opaque-pcm-source.bin"
+                path.write_bytes(b"opaque recording ID")
+                start,end=first/sr,last/sr
+                digest=lambda a:hashlib.sha256(str(sr).encode("ascii")+a.astype("<f4").tobytes()).hexdigest()
+                with patch.object(study,"load_audio",return_value=(audio,sr)):
+                    run=study.analyze_range(str(path),{"full_mix":str(path)},start,end,{"tail_reduction":.5})
+                receipt=run["input_fingerprints"]["full_mix"]
+                self.assertEqual(receipt["sample_sha256"],digest(audio[first:last]))
+                self.assertEqual(receipt["tail_context_sha256"],digest(audio[2*first-last:first]))
+
     def test_recording_gate_checks_note_frames_not_selection_average_with_rests(self):
         from chordpilot_bass import bass_noise_floor, bass_note_events
         t = np.arange(self.sr*2)/self.sr

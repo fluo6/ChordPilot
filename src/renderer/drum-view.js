@@ -39,7 +39,7 @@ function drumSummary(chart, bar, end) {
 }
 
 function drumRhythm(hits,bar,barEnd,chart={}) {
-  const meter = bassRhythm([],bar,barEnd,{...chart,time_signature:bar.time_signature || chart.time_signature});
+  const meter = bassRhythm([],bar,barEnd,chart);
   if (!meter) return null;
   const {anchors,beats,beatValue} = meter, events=[];
   const positions=hits.map(hit=>({hit,time:Math.min(barEnd-1e-9,hit.notation_time ?? drumDisplayTime(hit.time,anchors))}));
@@ -89,7 +89,7 @@ function drumRhythm(hits,bar,barEnd,chart={}) {
     }
     i=stop;
   }
-  return {beats,beatValue,anchors,events:grouped,collisions};
+  return {beats,fullBeats:meter.fullBeats,beatValue,anchors,events:grouped,collisions};
 }
 
 function layoutDrumSystem(sources,chart={},minimumWidth=640) {
@@ -98,9 +98,10 @@ function layoutDrumSystem(sources,chart={},minimumWidth=640) {
   const measures=sources.map((source,index)=>{
     const model=drumRhythm(source.events,source.bar,source.barEnd,chart);
     const stave=new Stave(x,30,Math.max(160,model.events.length*14+60));
-    const previous=sources[index-1]?.bar.time_signature || chart.time_signature;
+    const previous=index?notationMeter(sources[index-1].bar,chart):null;
     if(!index) stave.addClef('percussion');
-    if(!index || previous!==(source.bar.time_signature || chart.time_signature)) stave.addTimeSignature(source.bar.time_signature || chart.time_signature || '4/4');
+    if(!previous || previous.fullBeats!==model.fullBeats || previous.beatValue!==model.beatValue)
+      stave.addTimeSignature(`${model.fullBeats}/${model.beatValue}`);
     if(source.bar.repeat_start) stave.setBegBarType(Barline.type.REPEAT_BEGIN);
     if(repeatEndCount(source.bar.repeat_end)>0) stave.setEndBarType(Barline.type.REPEAT_END);
     const notes=model.events.map(item=>{

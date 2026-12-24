@@ -2,13 +2,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 
-function setup({ deferred = false } = {}) {
+function setup({ deferred = false, perLane = false } = {}) {
   const players = []; const messages = []; let frame; let finish;
   let sources = { other: { url: "original-other" }, full_mix: { url: "original-mix" } };
   class FakeAudio {
     constructor(url) { this.src = url; this.paused = true; this.currentTime = 0; this.duration = 10; this.events = {}; players.push(this); }
     addEventListener(name, callback) { this.events[name] = callback; }
-    play() { this.paused = false; return deferred ? new Promise((resolve) => { finish = () => { this.paused = false; resolve(); }; }) : Promise.resolve(); }
+    play() { this.paused = false; if(perLane && !this.warmed){return new Promise(resolve=>{this.ready=()=>{this.warmed=true;resolve();};});} return deferred ? new Promise((resolve) => { finish = () => { this.paused = false; resolve(); }; }) : Promise.resolve(); }
     pause() { this.paused = true; }
   }
   const state = { study: { draft: { start: 2.25, end: 3, sources: ["other"] } }, masterVolume: .4, playbackRate: .75, soloStem: "vocals", stemPlayers: [{ muted: true, volume: .9 }], audioPreview: { url: "transposed" } };
@@ -148,4 +148,84 @@ test("a queued ended event after a valid loop seek does not stop the next pass",
   master.events.ended();
   assert.equal(env.isStudyPlaying(), true);
   env.stopStudyPlayback();
+});
+
+test("an advancing secondary lane cannot play beyond the selected interval behind a stalled master", async () => {
+  for (const loop of [false, true]) {
+    const env = setup();
+    env.state.study.draft.sources = ["other", "full_mix"];
+    await env.playStudySelection({loop});
+    env.players[0].currentTime = 2.85;
+    env.players[1].currentTime = 3.02;
+    env.players[1].events.timeupdate?.();
+    assert.equal(env.isStudyPlaying(), loop);
+    if (loop) assert.ok(env.players.every(p => p.currentTime === 2.25));
+    else assert.ok(env.players.every(p => p.paused));
+    env.stopStudyPlayback();
+  }
+});
+
+test("a decoder's revised duration is checked without restarting valid lanes", async () => {
+ const env=setup();env.state.study.draft.sources=["other","full_mix"];
+ await env.playStudySelection({loop:true});
+ const p=env.players[1];p.currentTime=2.7;p.duration=3.1;p.events.durationchange?.();
+ assert.equal(p.currentTime,2.7);assert.equal(env.isStudyPlaying(),true);
+ p.duration=2.8;p.events.durationchange?.();
+ assert.equal(env.isStudyPlaying(),false);assert.match(env.messages.at(-1),/full_mix.*interval/);
+});
+
+test('Space cancels a pending Passage Lab startup instead of launching another take', async () => {
+  const env=setup({deferred:true});
+  const pending=env.playStudySelection({loop:true});let starts=0,prevented=0;
+  const {handleKeyboardShortcut}=loadScript('src/renderer/keyboard.js',['handleKeyboardShortcut'],{
+    state:{currentView:'song',editorPanel:'study'},isStudyPlaying:env.isStudyPlaying,
+    stopStudyPlayback:env.stopStudyPlayback,playStudySelection(){starts++;}
+  });
+  handleKeyboardShortcut({code:'Space',key:' ',target:{tagName:'DIV'},preventDefault(){prevented++;}});
+  assert.equal(prevented,1);assert.equal(starts,0);
+  env.finish();assert.equal(await pending,false);
+  assert.ok(env.players.every(p=>p.paused));assert.equal(env.isStudyPlaying(),false);
+});
+
+test('master and arrangement volume/speed changes reach an active study on every audio lane',async()=>{
+ const env=setup();env.state.study.draft.sources=['other','full_mix'];await env.playStudySelection();
+ env.state.stemPlayers=[];const nodes=new Proxy({}, {get:(x,k)=>x[k] ||= {}});
+ const {applyMasterVolume,applyPlaybackRate}=loadScript('src/renderer/shell.js',['applyMasterVolume','applyPlaybackRate'],{
+   state:env.state,elements:nodes,studyElement:key=>nodes[key],applyStudyPlaybackSettings:env.applyStudyPlaybackSettings
+ });
+ env.state.masterVolume=.19;applyMasterVolume();
+ env.state.playbackRate=1.25;applyPlaybackRate();
+ for(const p of env.players){assert.equal(p.volume,.19);assert.equal(p.playbackRate,1.25);}
+ assert.equal(nodes.studyVolumeInput.value,'0.19');assert.equal(nodes.studySpeedInput.value,'1.25');
+ env.stopStudyPlayback();
+});
+
+test('a boundary frame cannot move the UI cursor after navigation invalidates its playing take',async()=>{
+ const env=setup();const positions=[];env.context.syncPrototypeStudyCursor=t=>positions.push(t);
+ await env.playStudySelection();
+ env.players[0].currentTime=2.5;env.tick();assert.deepEqual(positions,[2.5]);
+ env.setSources({other:{url:'different-source'}});env.players[0].currentTime=2.67;env.tick();
+ assert.equal(env.isStudyPlaying(),false);assert.deepEqual(positions,[2.5]);
+});
+
+test("rounded final endpoint agrees with early-EOF tolerance but a source ending before the selection never plays",async()=>{
+ for(const [start,duration,ok] of [[8,9.9996,true],[8,9.94,false],[9.99,9.98,false]]){
+  const env=setup();Object.assign(env.state.study.draft,{start,end:10});await env.playStudySelection({loop:true});
+  const p=env.players[0];p.duration=duration;p.events.loadedmetadata();assert.equal(env.isStudyPlaying(),ok);
+  if(ok){p.currentTime=duration;p.ended=true;p.events.ended();assert.equal(p.currentTime,start);}
+  env.stopStudyPlayback();
+ }
+});
+
+test("unequal startup readiness cannot consume a short comparison before every lane is ready",async()=>{
+ for(const reverse of [false,true]){
+  const env=setup({perLane:true});env.state.study.draft.sources=["other","full_mix"];
+  const pending=env.playStudySelection();const [first,last]=reverse?[...env.players].reverse():env.players;
+  assert.ok(env.players.every(p=>p.muted));
+  first.ready();await new Promise(resolve=>setImmediate(resolve));assert.equal(first.paused,true);
+  first.currentTime=3.05;first.events.timeupdate();assert.equal(env.isStudyPlaying(),true);
+  last.ready();assert.equal(await pending,true);
+  assert.ok(env.players.every(p=>!p.muted&&!p.paused&&p.currentTime===2.25));
+  env.stopStudyPlayback();
+ }
 });

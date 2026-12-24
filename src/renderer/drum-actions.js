@@ -19,9 +19,7 @@ async function runDrumJob(prepare = false, force = false) {
       if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
       if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
       chart.stems = stems;
-      // A newly prepared stem may differ from the one used by an older result.
-      if (chart.drums) chart.drums = {...chart.drums, stale:true};
-      if (chart.melody) chart.melody = {...chart.melody, stale:true};
+      StemManifest.updatePreparedTrackReviews(chart,bundle,stems);
       renderStems(stems);
       const names = [...stems.stems, ...(stems.extra_stems || [])].map(stem => stem.name);
       setStatus(`Stems ready · ${names.join(', ')}`);
@@ -31,6 +29,7 @@ async function runDrumJob(prepare = false, force = false) {
       if (expectedSourceHash) request.expectedSourceHash = expectedSourceHash;
       const key = window.chordPilot.isWebRuntime ? "id" : "path";
       request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = {drums:take?.[key] ?? null};
+      if (take?.content_sha256) request.requestedTakeHashes = {drums:take.content_sha256};
       const result = await window.chordPilot.analyzeDrums(request);
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
       if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }

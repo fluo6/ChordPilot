@@ -132,6 +132,7 @@
       const issues=fixture.measures.flatMap(measure=>(measure.model.diagnostics||[]).map(item=>`Bar ${measure.number}, MIDI ${item.midi}, ${item.start.toFixed(3)}s: ${item.reason}`));
       issues.push(...fixture.measures.flatMap(measure=>measure.reviewIssues.map(issue=>`Bar ${measure.number}: ${issue}`)));
       issues.push(...melodyCoverageDiagnostics(fixture.chart,fixture.measures[0].start,fixture.measures.at(-1).end));
+      if(fixture.chart.melody.previous_voice_reviews?.length)issues.push(`${fixture.chart.melody.previous_voice_reviews.length} prior voice-role reviews retained in session history; not applied to the current estimate.`);
       if(fixture.chart.melody.stale)issues.unshift('The vocals source changed. Reanalyse Melody to refresh this estimate.');
       issues.push(...(fixture.chart.melody.diagnostics||[]).map(item=>item.reason || String(item)));
       if(issues.length){const details=text('details','','alpha-chart-diagnostic');details.append(text('summary',`Melody review notes (${issues.length})`));
@@ -375,7 +376,7 @@
     const title=typeof chartDisplayTitle==='function'?chartDisplayTitle(fixture.chart,state.audio||{}):fixture.title||'Untitled';
     const status=typeof transcriptionSheetStatus==='function'?transcriptionSheetStatus(fixture.chart,fixture.kind):'Unverified estimate';
     const key=JSON.stringify([kind,title,fixture.keyLabel,fixture.key,fixture.tempo,fixture.strings,fixture.mode,fixture.melodySettings,fixture.chart.drums?.ok,fixture.chart.drums?.previous_reviews,status,
-      fixture.chart.melody?.ok,fixture.chart.melody?.stale,fixture.chart.melody?.diagnostics,fixture.chart.melody?.voice_review,fixture.chart.melody?.previous_reviews,state.melodyBusy,state.melodyError?.chart===fixture.chart?state.melodyError.message:'',
+      fixture.chart.melody?.ok,fixture.chart.melody?.stale,fixture.chart.melody?.diagnostics,fixture.chart.melody?.voice_review,fixture.chart.melody?.previous_voice_reviews,fixture.chart.melody?.previous_reviews,state.melodyBusy,state.melodyError?.chart===fixture.chart?state.melodyError.message:'',
       state.chordDisplayPreferences,chartBarsPerLine(),Math.round(container.clientWidth),measures]);
     if(runtime?.key===key&&runtime.sheet.parentNode===container){
       if(runtime.ready){updateHighlights(chartPlaybackTime,chartPlaybackIndex);return true;}

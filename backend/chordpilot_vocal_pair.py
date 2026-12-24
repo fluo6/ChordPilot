@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import re
 
 import numpy as np
 
@@ -34,6 +35,10 @@ def vocal_context(session_path):
     src = Path(combined[0]["path"])
     if not src.is_absolute():
         raise ValueError("Open and resave the original session with an absolute vocals path first.")
+    digest = combined[0].get("content_sha256")
+    if digest is not None:
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest) or sha(src) != digest.lower():
+            raise ValueError("The registered combined vocals changed; reopen or prepare the original take.")
     extras = bundle.get("extra_stems", [])
     lanes = bundle.get("manifest", {}).get("lanes", [])
     if (any(stem.get("name") in ROLES for stem in [*bundle["stems"], *extras])
@@ -91,7 +96,7 @@ def import_pair(session_path, pair_root, output, *, expected_session=None, cance
                 raise ValueError(f"Prepared {role} does not match the source clock or float WAV format.")
             buffers.append(audio)
             rows.append({"name": role, "role": "lead_vocal" if role == ROLES[0] else "backing_vocal", "model": "Karaoke 2 estimate",
-                         "path": str(output / "stems" / name)})
+                         "path": str(output / "stems" / name), "content_sha256": info["sha256"]})
         for start in range(0, len(source), RATE * 2):
             part = slice(start, start + RATE * 2)
             error = buffers[0][part] + buffers[1][part] - source[part]
@@ -117,6 +122,8 @@ def import_pair(session_path, pair_root, output, *, expected_session=None, cance
         # boundary, not just the earlier prepared audio validation.
         if sha(src) != source_sha or session_path.read_bytes() != session_bytes:
             raise ValueError("Original vocals or session changed during import; retry from a stable copy.")
+        if any(sha(Path(row["path"])) != row["content_sha256"] for row in rows):
+            raise ValueError("Prepared vocal component changed before publication; retry.")
         partial.rename(saved)
     except BaseException:
         shutil.rmtree(output)

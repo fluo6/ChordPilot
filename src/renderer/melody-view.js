@@ -68,9 +68,7 @@ function melodyCoverageDiagnostics(chart,start,end) {
 }
 
 function melodyRhythm(notes,bar,end,chart={},options={},projected) {
-  const signature=/^(\d+)\/(2|4|8|16)$/.exec(bar.time_signature || chart.time_signature || '4/4');
-  const full=signature ? Number(signature[1]) : 4,beatValue=signature ? Number(signature[2]) : 4;
-  const beats=bar.pickup_beats>0 && bar.pickup_beats<full ? bar.pickup_beats : full;
+  const {fullBeats,beats,beatValue}=notationMeter(bar,chart);
   if(!(end>bar.start)||beats<1||beats>32)throw Error('Invalid melody measure timing.');
   const measured=[...new Set((chart.beat_times || []).filter(t=>Number.isFinite(t)&&t>bar.start+.001&&t<end-.001))].sort((a,b)=>a-b);
   const coarse=compoundPulseAnchors(bar.start,end,beats,beatValue,chart.beat_times);
@@ -158,7 +156,7 @@ function melodyRhythm(notes,bar,end,chart={},options={},projected) {
     if(start>cursor)append(cursor,start,null);append(start,stop,sourceIndex);cursor=stop;
   });
   if(cursor<totalUnits)append(cursor,totalUnits,null);
-  return {beats,beatValue,unitDenominator,totalUnits,events,anchors,diagnostics,tuplets};
+  return {beats,fullBeats,beatValue,unitDenominator,totalUnits,events,anchors,diagnostics,tuplets};
 }
 
 function melodyControls(container) {

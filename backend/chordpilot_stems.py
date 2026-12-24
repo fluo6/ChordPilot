@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from chordpilot_common import *
 from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks, valid_cached_pcm_wav, publish_decoded_wav
-from chordpilot_cache import cache_key, cache_root, stems_cache_dir, verify_source_cache_key, file_fingerprint
+from chordpilot_cache import cache_key, cache_root, stems_cache_dir, verify_source_cache_key, file_fingerprint, verify_file_fingerprint
 
 AUX_STEM_NAMES = ["piano", "guitar"]
 STEM_INVENTORY = "stem-inventory.json"
@@ -11,12 +11,16 @@ DEFAULT_DEREVERB_MODEL = "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt"
 
 
 def stem_info(name: str, path: Path) -> dict[str, Any]:
+    identity = file_fingerprint(path)
     duration = audio_duration(path)
+    waveform = waveform_peaks(path)
+    verify_file_fingerprint(path, identity)
     return {
         "name": name,
+        "content_sha256": identity["sha256"],
         "path": str(path),
         "duration": round(duration, 3),
-        "waveform": waveform_peaks(path),
+        "waveform": waveform,
         "status": "ready" if path.exists() else "missing",
     }
 
@@ -315,7 +319,21 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
     cache_dir = stems_cache_dir(path, source_key=source_key)
 
     def verified_payload(engine, directory, files, **kwargs):
+        # A published bundle is eligible only as the exact set of bytes in
+        # its committed inventory, including all optional accompaniments.
+        # Read the receipt before waveform extraction and verify all files
+        # again before returning: one lane can change while reading another.
+        manifest = directory / STEM_INVENTORY
+        versioned = directory.is_relative_to(cache_dir / "bundles-v3")
+        receipt = manifest.read_bytes() if versioned else None
         payload = _build_stems_payload(engine, directory, files, **kwargs)
+        if versioned:
+            expected = json.loads(receipt)
+            rows = payload["stems"] + payload.get("extra_stems", [])
+            if (manifest.read_bytes() != receipt or expected != _stem_inventory(directory)
+                    or {row["name"]: row.get("content_sha256") for row in rows}
+                    != {name: row["sha256"] for name, row in expected.items()}):
+                raise RuntimeError("Published stem bundle changed during preparation; retry.")
         verify_source_cache_key(path, source_key)
         return payload
 

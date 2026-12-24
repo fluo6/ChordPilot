@@ -148,3 +148,17 @@ test("malformed nested run evidence is skipped without losing valid history", ()
   assert.deepEqual(plain(normalized[0].runs.map((run) => run.id)), ["good"]);
   assert.equal(normalized[0].selected_run_id, "good");
 });
+
+test("Passage Lab distinguishes replaced audio and unverified legacy inputs after save/reopen", () => {
+  const m = model(), other = {sample_sha256:"a".repeat(64), tail_context_sha256:"b".repeat(64), mtime_ns:1}, bass = {sample_sha256:"c".repeat(64), bass_noise_floor:.04};
+  const run = {...result(), sources:["other","bass"], input_fingerprints:{other,bass}};
+  const changed = fp => m.compareStudyRuns(JSON.parse(JSON.stringify(run)), {...run,input_fingerprints:fp});
+  assert.equal(changed({bass,other:{...other,mtime_ns:9}}).comparison, "same");
+  for (const fp of [{other,bass:{...bass,sample_sha256:"d".repeat(64)}},{other:{...other,tail_context_sha256:"e".repeat(64)},bass},{other,bass:{...bass,bass_noise_floor:.05}}]) {
+    assert.equal(changed(fp).comparison, "different");
+    assert.equal(changed(fp).sameInputs, false);
+  }
+  assert.equal(changed({other}).comparison, "unverified");
+  assert.equal(changed({other:{...other,sample_sha256:"unknown"},bass}).comparison, "unverified");
+  assert.equal(m.compareStudyRuns(result(),result()).comparison, "unverified");
+});

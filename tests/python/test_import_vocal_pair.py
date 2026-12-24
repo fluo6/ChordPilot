@@ -61,6 +61,7 @@ class ImportVocalPairTests(unittest.TestCase):
             self.assertIn(row["role"], ("lead_vocal", "backing_vocal"))
             self.assertEqual(Path(row["path"]).parent, self.out / "stems")
             self.assertEqual(sha(Path(row["path"])), self.manifest["stems"][role]["sha256"])
+            self.assertEqual(row["content_sha256"], self.manifest["stems"][role]["sha256"])
         self.assertEqual(before, {p: sha(p) for p in before})
         rerun = self.run_cli()
         self.assertNotEqual(rerun.returncode, 0)
@@ -127,6 +128,35 @@ class ImportVocalPairTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
         self.assertEqual(self.session.read_bytes(),before+b" ")
         self.assertEqual(sha(self.source),source_before)
+
+    def test_rejects_replaced_combined_vocals_even_when_new_pair_matches_replacement(self):
+        self.doc["chart"]["stems"]["stems"][0]["content_sha256"] = sha(self.source)
+        self.session.write_text(json.dumps(self.doc))
+        wavfile.write(self.source, 44100, -self.samples)
+        self.manifest["source"]["sha256"] = sha(self.source)
+        for role in self.roles:
+            wav = self.stems / f"{role}.wav"
+            wavfile.write(wav, 44100, -self.samples * .5)
+            self.manifest["stems"][role]["sha256"] = sha(wav)
+        result = self.run_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("registered combined vocals changed", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_late_component_mutation_before_publication_leaves_no_copy(self):
+        import chordpilot_vocal_pair
+        (self.stems / "manifest.json").write_text(json.dumps(self.manifest))
+        original = self.session.read_bytes()
+        def change_after_serialization():
+            if (self.out / ".session-incomplete").exists():
+                role = self.out / "stems/vocals_lead.wav"
+                data = bytearray(role.read_bytes())
+                data[-1] ^= 1
+                role.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Prepared.*changed"):
+            chordpilot_vocal_pair.import_pair(self.session, self.stems.parent, self.out, cancel_check=change_after_serialization)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.session.read_bytes(), original)
 
     def test_refuses_incomplete_pair(self):
         (self.stems / "vocals_backing.wav").unlink()

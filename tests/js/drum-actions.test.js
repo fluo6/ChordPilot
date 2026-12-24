@@ -31,10 +31,11 @@ test("web drum transcription pins the same playable take as the mixer",async()=>
   let call;const app=setup(async p=>{call=p;return {ok:true,events:[]};});
   app.context.window.chordPilot.isWebRuntime=true;
   app.context.StemManifest=require("../../src/renderer/stem-manifest");
-  app.state.chart.stems.stems=[{name:"drums",id:"missing",exists:false},{name:"drums",id:"d",url:"d.wav"},{name:"drums",id:"duplicate",url:"duplicate.wav"}];
+  app.state.chart.stems.stems=[{name:"drums",id:"missing",exists:false},{name:"drums",id:"d",url:"d.wav",content_sha256:"a".repeat(64)},{name:"drums",id:"duplicate",url:"duplicate.wav"}];
   assert.equal(app.hasDrumStem(),true);
   await app.analyzeDrums();
   assert.deepEqual(JSON.parse(JSON.stringify(call.expectedStemIds)),{drums:"d"});
+  assert.deepEqual(JSON.parse(JSON.stringify(call.requestedTakeHashes)),{drums:"a".repeat(64)});
   app.state.chart.stems.stems=[{name:"drums",id:"missing",path:"missing",exists:false}];
   assert.equal(app.hasDrumStem(),false);
 });
@@ -74,4 +75,22 @@ test("late drum result cannot apply after source is invalidated without a projec
  let finish; const app=setup(()=>new Promise(resolve=>finish=resolve)),old=app.state.chart.drums;
  const job=app.analyzeDrums();app.state.audio.exists=false;finish({ok:true,events:[{time:0,instrument:"snare"}]});await job;
  assert.equal(app.state.chart.drums,old);
+});
+
+test("regeneration retains an exact component review across relocation but makes replaced bytes stale",async()=>{
+ const hash="a".repeat(64), other="b".repeat(64);
+ const StemManifest=require("../../src/renderer/stem-manifest");
+ const {preserveDrumAnalysis}=loadScript('src/renderer/actions.js',['preserveDrumAnalysis'],{StemManifest,preserveTrackReviews});
+ const old={stems:{ok:true,stems:[{name:"drums",path:"old.wav",content_sha256:hash}]},drums:{ok:true,events:[],fingerprint:"reviewed"},bars:[]};
+ for(const [path,digest,stale] of [["new.wav",hash,false],["old.wav",other,true],["old.wav",undefined,true]]){
+   const next={stems:{ok:true,stems:[{name:"drums",path,content_sha256:digest}]},bars:[]};
+   preserveDrumAnalysis(next,old);assert.equal(next.drums.stale,stale);
+ }
+ const app=setup(async()=>({ok:true,events:[]}));app.state.chart.stems=old.stems;
+ app.state.chart.melody={ok:true,events:[]};app.state.chart.stems.stems.push({name:"vocals",path:"old-vocal.wav",content_sha256:hash});
+ const updated={ok:true,stems:[{name:"drums",path:"new.wav",content_sha256:hash},{name:"vocals",path:"old-vocal.wav",content_sha256:other}]};
+ app.context.window.chordPilot.prepareStems=async()=>updated;
+ await app.context.runDrumJob(true);
+ assert.equal(app.state.chart.drums.stale,false);
+ assert.equal(app.state.chart.melody.stale,true);
 });

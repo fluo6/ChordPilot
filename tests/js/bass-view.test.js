@@ -251,3 +251,52 @@ test('transposing an imported bass note beyond valid MIDI fails without changing
     assert.equal(JSON.stringify(chart),snapshot);
   }
 });
+
+test('automatic score tuning retains high playable TAB pitches without using unplayable outliers to infer an instrument',()=>{
+  const recommend=midis=>BassTuning.recommendedStringCount(midis.map(midi=>({midi})));
+  assert.equal(recommend([68]),6);
+  assert.equal(recommend([24,72]),6);
+  assert.equal(recommend([24,67]),5);
+  assert.equal(recommend([28,67]),4);
+  assert.equal(recommend([20,75,42]),4);
+  assert.equal(recommend([]),4);
+});
+
+test('mixed legacy and explicit saved attack provenance cannot produce a one-way tie',()=>{
+ const {bassChartNotes}=bass();
+ for(const explicit of [0,1]){
+   const a={start:0,end:1,midi:40},b={start:1,end:2,midi:40};
+   if(explicit===0)a.attack_start=0;else b.attack_start=1;
+   const chart={duration:2,bars:[{start:0,bass_events:[a]},{start:1,bass_events:[b]}]};
+   for(const strings of [4,5,6]){
+     const [left,right]=bassChartNotes(chart,strings);
+     assert.equal(left[0].continuesToNext,false);
+     assert.equal(right[0].continuesFromPrevious,false);
+   }
+ }
+});
+
+test('saved note crossing into a bar without a bass lane keeps its tail and still displays later fallback evidence',()=>{
+ const {bassChartNotes}=bass();
+ const chart={duration:4,bars:[{start:0,bass_events:[{start:1.5,end:2.5,midi:33,attack_start:1.5}]},
+   {start:2,debug:{cells:[cell(2,2.5,40),cell(2.5,4,43)]}}]};
+ const before=JSON.stringify(chart);
+ for(const strings of [4,5,6]){
+   const [first,next]=bassChartNotes(chart,strings);
+   assert.deepEqual(plain(next.map(n=>[n.start,n.end,n.midi])),[[2,2.5,33],[2.5,4,43]]);
+   assert.ok(first.at(-1).continuesToNext);assert.ok(next[0].continuesFromPrevious);
+   assert.deepEqual(plain(first.at(-1).position),plain(next[0].position));
+ }
+ assert.equal(JSON.stringify(chart),before);
+});
+
+test('sparse bass inspector prioritises measured tails without transposing its source evidence',()=>{
+ const {measuredBassMidi}=loadScript('src/renderer/bars.js',['measuredBassMidi']);
+ const {detailBassNotes}=loadScript('src/renderer/bass-view.js',['detailBassNotes'],{BassTuning,measuredBassMidi});
+ const chart={duration:4,key_offset:2,bars:[{start:0,bass_events:[{start:1.5,end:2.5,midi:33,attack_start:1.5}]},
+   {start:2,debug:{cells:[cell(2,3,40),cell(3,4,43)]}}]};
+ const current=()=>plain(detailBassNotes(chart,chart.bars[1],4,4).map(n=>[n.start,n.end,n.midi]));
+ assert.deepEqual(current(),[[2,2.5,33],[2.5,3,40],[3,4,43]]);
+ chart.bars[0].bass_events[0].end=2.75;
+ assert.deepEqual(current(),[[2,2.75,33],[2.75,3,40],[3,4,43]]);
+});

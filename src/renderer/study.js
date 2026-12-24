@@ -252,6 +252,8 @@ async function analyzeStudySelection() {
     const key = window.chordPilot.isWebRuntime ? "id" : "path";
     request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = Object.fromEntries(inputs.sources
       .filter(name => name !== "full_mix").map(name => [name, available[name][key] ?? null]));
+    const hashes = Object.fromEntries(inputs.sources.filter(name => name !== "full_mix" && available[name]?.content_sha256).map(name => [name,available[name].content_sha256]));
+    if (Object.keys(hashes).length) request.requestedTakeHashes = hashes;
     const result = await window.chordPilot.analyzeRange(request);
     if (!current()) return;
     if (!sameTakes()) {
@@ -409,7 +411,7 @@ function renderStudyResult() {
   if (previous && previous.id !== run.id) {
     const table = document.createElement("table"); table.className = "study-comparison";
     const paired = compareStudyRuns(run, previous);
-    container.append(studyText("h3", paired.sameInputs ? "Run comparison · same inputs" : "Run comparison · different inputs"));
+    container.append(studyText("h3", paired.comparison === "same" ? "Run comparison · same inputs" : paired.comparison === "different" ? "Run comparison · different inputs" : "Run comparison · matching settings; audio unverified"));
     const fingerprints = (item) => Object.entries(item.input_fingerprints || {}).map(([name, value]) => `${name}: ${(value.sample_sha256 || "unknown").slice(0, 10)}`).join(" · ");
     const fields = [["", "Current run", "Previous run"], ["Chord", run.chord, previous.chord], ["Match score", formatChordScore(run.chord_confidence), formatChordScore(previous.chord_confidence)], ["Range", run.range.join("–"), previous.range.join("–")], ["Sources", run.sources.join(" + "), previous.sources.join(" + ")], ["Settings", JSON.stringify(run.settings), JSON.stringify(previous.settings)], ["Algorithm", run.algorithm_version, previous.algorithm_version], ["Notes", (run.evidence?.detected_pitches || run.evidence?.detected_notes || []).map((n) => n.note).join(", "), (previous.evidence?.detected_pitches || previous.evidence?.detected_notes || []).map((n) => n.note).join(", ")], ["Audio snapshot", fingerprints(run), fingerprints(previous)]];
     fields.forEach((row) => { const tr = document.createElement("tr"); row.forEach((text) => tr.append(studyText("td", String(text ?? "")))); table.append(tr); });
@@ -464,10 +466,10 @@ function initializeStudy() {
   studyElement("studyLoopBtn").addEventListener("click", () => playStudySelection({ loop: true }));
   studyElement("studyStopBtn").addEventListener("click", stopStudyPlayback);
   studyElement("studyVolumeInput").addEventListener("input", (event) => {
-    state.masterVolume = Number(event.target.value); applyMasterVolume(); applyStudyPlaybackSettings();
+    state.masterVolume = Number(event.target.value); applyMasterVolume();
   });
   studyElement("studySpeedInput").addEventListener("change", (event) => {
-    state.playbackRate = Number(event.target.value); applyPlaybackRate(); applyStudyPlaybackSettings();
+    state.playbackRate = Number(event.target.value); applyPlaybackRate();
   });
   window.addEventListener("beforeunload", stopStudyPlayback);
   studyElement("studySaveBtn").addEventListener("click", () => saveCurrentStudy());

@@ -42,3 +42,18 @@ class AnalysisStartTests(unittest.TestCase):
             np.zeros(8000), 1000, 120, "4/4", [], np, options={"analysis_start": 3.5},
         )
         self.assertEqual([bar["start"] for bar in bars], [3.5, 5.5, 7.5])
+
+class ExactMillisecondCropTests(unittest.TestCase):
+    def test_one_second_remaining_at_exact_decimal_sample_boundary(self):
+        # 0.14 * 22050 has a spurious fractional sample in binary floating point.
+        for sr, start_ms in ((22050, 140), (44100, 140), (48000, 136)):
+            with self.subTest(sr=sr):
+                start = start_ms / 1000
+                first = sr * start_ms // 1000
+                audio = bytes(first + sr)
+                with patch.object(analysis, "_estimate_rhythm", return_value={"beat_times":[0]}) as engine:
+                    actual = analysis.estimate_rhythm(audio, sr, None, {"analysis_start":start})
+                    self.assertEqual(len(engine.call_args.args[0]), sr)
+                    self.assertEqual(actual["beat_times"], [start])
+                    with self.assertRaises(analysis.AnalysisStartError):
+                        analysis.estimate_rhythm(audio[:-1], sr, None, {"analysis_start":start})

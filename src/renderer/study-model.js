@@ -160,5 +160,21 @@ function saveStudyRecord(studies, draft, pendingRuns, openStudyId, now, createId
 
 function compareStudyRuns(current, previous) {
   const input = (run) => JSON.stringify({ range: run?.range, sources: [...(run?.sources || [])].sort(), settings: studyDetectionSettings(run?.settings, run?.algorithm_version) });
-  return { sameInputs: input(current) === input(previous), current: studyCopy(current), previous: studyCopy(previous) };
+  const sameRequest = input(current) === input(previous);
+  let comparison = sameRequest ? "same" : "different";
+  const digest = value => typeof value === "string" && /^[0-9a-f]{64}$/i.test(value);
+  // Compare measured inputs, not file paths or write times: a cache rebuild
+  // may have identical samples, while changing one stem can retain its name.
+  for (const source of current.sources || []) {
+    if (comparison === "different") break;
+    const a = current.input_fingerprints?.[source], b = previous.input_fingerprints?.[source];
+    for (const field of ["sample_sha256", "tail_context_sha256", "bass_noise_floor"]) {
+      const x = a?.[field], y = b?.[field];
+      if (field !== "sample_sha256" && x === undefined && y === undefined) continue;
+      const valid = field === "bass_noise_floor" ? Number.isFinite : digest;
+      if (!valid(x) || !valid(y)) { comparison = "unverified"; continue; }
+      if (x !== y) { comparison = "different"; break; }
+    }
+  }
+  return { sameInputs: comparison !== "different", comparison, current: studyCopy(current), previous: studyCopy(previous) };
 }

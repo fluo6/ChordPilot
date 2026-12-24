@@ -21,4 +21,64 @@ async function audioContentHash(file) {
   return digest.digest("hex");
 }
 
-module.exports = { savedSourceHash, audioContentHash };
+function savedStemHash(stem) {
+  return typeof stem?.content_sha256 === "string" && /^[a-f0-9]{64}$/i.test(stem.content_sha256)
+    ? stem.content_sha256.toLowerCase() : null;
+}
+
+async function verifyStemContent(stem, file) {
+  const expected = savedStemHash(stem);
+  if (!expected) return stem?.content_sha256 == null;
+  try { return await audioContentHash(file) === expected; }
+  catch (_) { return false; }
+}
+
+function markChangedStemReviews(chart) {
+  const rows = [...(Array.isArray(chart?.stems?.stems) ? chart.stems.stems : []),
+    ...(Array.isArray(chart?.stems?.extra_stems) ? chart.stems.extra_stems : [])];
+  const unavailable = name => rows.some(row => row?.name === name && row.content_sha256 != null && row.exists === false);
+  if (chart?.drums?.ok && unavailable("drums")) chart.drums = {...chart.drums, stale:true};
+  if (chart?.melody?.ok && unavailable(chart.melody.source === "vocals_lead" ? "vocals_lead" : "vocals")) {
+    chart.melody = {...chart.melody, stale:true};
+  }
+}
+
+// A hash verifies a single read, not other lanes that finished sooner.
+// Snapshot known components before asynchronous verification, then compare
+// their revisions synchronously at the publication boundary.
+function captureComponentRevisions(chart, resolvePath, clearUrl = row => { delete row.url; }) {
+  const stemRows = value => ["stems", "extra_stems"].flatMap(key =>
+    (Array.isArray(value?.stems?.[key]) ? value.stems[key] : []).map((row,index) => [key,index,row]));
+  const revision = row => {
+    try {
+      const file = resolvePath(row);
+      if (!file) return null;
+      const stat = fs.statSync(file,{bigint:true});
+      return stat.isFile() ? JSON.stringify([file,...[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String)]) : null;
+    } catch (_) { return null; }
+  };
+  const snapshots = new Map(stemRows(chart).filter(([, ,row]) => row?.content_sha256 != null)
+    .map(([key,index,row]) => [key+":"+index,revision(row)]));
+  return current => {
+    for(const [key,index,row] of stemRows(current)) {
+      const id=key+":"+index;
+      if (snapshots.has(id) && row?.exists === true && (!snapshots.get(id) || snapshots.get(id) !== revision(row))) {
+        row.exists=false;
+        clearUrl(row);
+      }
+    }
+    markChangedStemReviews(current);
+  };
+}
+
+// Renderer receipt is solely a mismatch veto, not a source path or hash authority.
+function assertRequestedStemHashes(requested, registered, names) {
+  for (const name of names) {
+    if (requested?.[name] == null) continue; // legacy records have no receipt
+    if (typeof requested[name] !== "string" || !/^[a-f0-9]{64}$/i.test(requested[name]) ||
+        requested[name].toLowerCase() !== registered?.[name]) {
+      throw Error(`The selected ${name} take changed. Prepare stems again or choose Full Mix.`);
+    }
+  }
+}
+module.exports = { captureComponentRevisions, assertRequestedStemHashes, savedSourceHash, audioContentHash, savedStemHash, verifyStemContent, markChangedStemReviews };

@@ -233,6 +233,9 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         if not isinstance(chart, dict) or not isinstance(chart.get('chart'), dict):
             raise ValueError('Reviewed contour requires the original saved session.')
         chart = {**chart['chart'], 'midi_track': midi_track}
+        melody = chart.get('melody')
+        if isinstance(melody, dict) and unavailable_saved_review_component(chart, melody.get('source')):
+            raise ValueError('Contour export requires current saved vocal melody.')
         contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
         inputs.append(Path(reviewed_melody_contour))
         if reviewed_drum_velocities is not None:
