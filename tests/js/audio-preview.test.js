@@ -607,3 +607,18 @@ test("a pending stem encode cannot restore a master invalidated by a different o
  finish(preview("bass.wav"));await pending;
  assert.equal(state.audioPreview,null);assert.equal(master.src,"");assert.equal(state.audioPreviewBusy,false);
 });
+
+test('a delayed Reset action cannot reconnect an invalidated original recording',async()=>{
+ const {state,bridge,master,api}=previewSession();
+ state.audio.content_sha256="a".repeat(64);
+ state.audioPreview={tempoRate:.8};
+ master.currentTime=12.5;
+ bridge.processAudio=async()=>{throw Object.assign(Error("The original recording changed or is unavailable. Relink the original recording."),{code:"SOURCE_UNVERIFIED"});};
+ bridge.chooseAudio=async()=>null;
+ await api.applyAudioPreview();
+ assert.equal(state.audio.exists,false);assert.equal(master.src,"");assert.equal(state.unlinkedSourceTime,10);
+ api.resetAudioPreview();
+ assert.equal(master.src,"");
+ assert.equal(state.audio.url,"");
+ assert.equal(state.unlinkedSourceTime,10);
+});

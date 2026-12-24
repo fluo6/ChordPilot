@@ -151,6 +151,10 @@ function renderChartWorkspaceInspector(display) {
   });
   window.addEventListener('beforeprint', () => setTablePrintValues(true));
   window.addEventListener('afterprint', () => {
+    // A native afterprint has no request token and can be delivered after
+    // another export has taken ownership. Its finally block releases the
+    // managed print layout; unowned browser printing can restore immediately.
+    if (window.chordPilotPrintScope) return;
     setTablePrintValues(false);
     if (chartWorkspace.printing) setCompactChartPrinting(false);
   });

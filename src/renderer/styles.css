@@ -3352,8 +3352,13 @@ table {
 #chartPreview > .ireal-chart, #chartPreview > .measure-grid-chart { min-width: 0; }
 /* Compact chord-chart paper; timed events and all labels remain in the musical model. */
 #chartPreview > .ireal-chart { max-width:900px; }
+/* Keep the left badge in the row's vertical flow, with a zero-width
+   reserved grid column. Long section names cannot overlap the next row. */
+#chartPreview .ireal-row:has(.ireal-section-label) {
+  grid-template-columns: 0 repeat(var(--bars-per-line), minmax(0, 1fr));
+}
 .ireal-section-label {
-  position:absolute;left:-52px;top:5px;width:48px;box-sizing:border-box;
+  grid-column:1;grid-row:1;position:relative;margin-left:-52px;margin-top:5px;align-self:start;width:48px;box-sizing:border-box;
   color:#c44636;font:600 9px/1.15 "Segoe UI",sans-serif;overflow-wrap:anywhere;
   border-left:2px solid #db6c5b;padding:2px 3px;break-after:avoid;
 }
@@ -3477,6 +3482,9 @@ table {
   #chartPreview .measure-cell span, #chartPreview .measure-cell em { color: #555 !important; } #chartPreview .ireal-chart, #chartPreview .measure-grid-chart { display: block; } #chartPreview .ireal-row { margin-bottom: 1px; } #chartPreview .measure-grid-row { margin-bottom: 6px; } #chartPreview .chart-section-label { margin-bottom: 10px; } #chartPreview .chart-section-label { color: #444; border-color: #bbb; background: transparent; }
   /* Preserve chord glyph size while using page space for complete systems. */
   #chartPreview .measure-cell { padding: 4px; gap: 1px; }
+  #chartPreview .measure-cell .measure-lyrics {
+    max-height: none; overflow: visible; overflow-wrap: anywhere; white-space: pre-wrap;
+  }
   #chartPreview .measure-cell .measure-lyrics:empty { display: none; }
   #chartPreview > .chordpro-chart { line-height: 1.22; padding: 6px; }
   #chartPreview .measure-grid-row:nth-last-of-type(2),

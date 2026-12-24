@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from chordpilot_audio import load_audio
-from chordpilot_cache import cache_root, file_fingerprint
+from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint
 from chordpilot_common import log
 
 MODEL_REVISION = 'adtof-pytorch-85c192e-v1'
@@ -110,12 +110,14 @@ def analyze_drums(stem_path: str, force: bool = False) -> dict:
         try:
             result = json.loads(cache.read_text(encoding='utf8'))
             if result.get('ok') and isinstance(result.get('events'), list):
+                verify_file_fingerprint(stem, identity['stem'])
                 log('drums: using cached transcription')
                 return {**result, 'cached': True}
         except (OSError, ValueError):
             pass
     log('drums: loading optional ADTOF model')
     duration, events = infer_events(stem, weights)
+    verify_file_fingerprint(stem, identity['stem'])
     result = {'ok': True, 'version': 1, 'model': MODEL_REVISION, 'fingerprint': fingerprint,
               'duration': round(duration, 4), 'classes': list(LABELS.values()), 'events': events, 'cached': False}
     # Replace atomically so an interrupted run cannot destroy an earlier result.

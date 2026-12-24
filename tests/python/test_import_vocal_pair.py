@@ -114,6 +114,20 @@ class ImportVocalPairTests(unittest.TestCase):
         self.assertEqual(sha(self.out / "stems/vocals_lead.wav"), self.manifest["stems"]["vocals_lead"]["sha256"])
         self.assertEqual(json.loads(self.session.read_text()), self.doc)
 
+    def test_late_session_change_before_publication_leaves_no_vocal_copy(self):
+        import chordpilot_vocal_pair
+        (self.stems / "manifest.json").write_text(json.dumps(self.manifest))
+        before = self.session.read_bytes()
+        source_before = sha(self.source)
+        def change_after_serialization():
+            if (self.out / ".session-incomplete").exists():
+                self.session.write_bytes(before+b" ")
+        with self.assertRaisesRegex(ValueError,"session changed"):
+            chordpilot_vocal_pair.import_pair(self.session,self.stems.parent,self.out,cancel_check=change_after_serialization)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.session.read_bytes(),before+b" ")
+        self.assertEqual(sha(self.source),source_before)
+
     def test_refuses_incomplete_pair(self):
         (self.stems / "vocals_backing.wav").unlink()
         result = self.run_cli()

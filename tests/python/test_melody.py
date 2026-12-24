@@ -76,6 +76,28 @@ class MelodyTests(unittest.TestCase):
                 melody.analyze_melody(str(stem), True, 'en'); self.assertEqual(infer.call_count, 5)
                 self.assertEqual(first['events'][0]['midi'], 60)
 
+    def test_source_rewrite_during_transcription_preserves_prior_cache(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root = Path(directory)
+            stem = root / "vocals.wav"; stem.write_bytes(b"voice")
+            weights = root / "model.pt"; weights.write_bytes(b"model")
+            (root / "config.yaml").write_text("model: test")
+            model = root / "source"; model.mkdir()
+            (model / "inference.py").write_text("test")
+            with patch.object(melody, "model_files", return_value=(model, weights)):
+                with patch.object(melody, "infer_events", return_value=(1., [], [])):
+                    first = melody.analyze_melody(str(stem))
+                prior = root / "melody" / (first["fingerprint"] + ".json")
+                before = prior.read_bytes()
+                def replaced(*args):
+                    stem.write_bytes(b"other")
+                    return 2., [], []
+                with patch.object(melody, "infer_events", side_effect=replaced):
+                    with self.assertRaisesRegex(RuntimeError, "Source changed"):
+                        melody.analyze_melody(str(stem), force=True)
+                self.assertEqual(prior.read_bytes(), before)
+                self.assertEqual(list(prior.parent.glob("*.json")), [prior])
+
     def test_silence_does_not_initialize_the_model(self):
         import numpy as np
         with patch.object(melody, 'load_audio', return_value=(np.zeros(44100), 44100)):

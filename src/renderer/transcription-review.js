@@ -58,7 +58,7 @@ function captureDetectedChords(bar,end,offset=0) {
 
 function setTranscriptionCorrection(chart,bar,end,kind,events) {
   const clean=events.map(event=>kind==='drums' ? {time:Number(event.time),instrument:event.instrument,manual:true}
-    : ['bass','melody'].includes(kind) ? {start:Number(event.start),end:Number(event.end),midi:Number(event.midi),attack_start:Number(event.start),manual:true}
+    : ['bass','melody'].includes(kind) ? {start:Number(event.start),end:Number(event.end),midi:typeof event.midi==='number'||typeof event.midi==='string'&&event.midi.trim()?Number(event.midi):NaN,attack_start:Number(event.start),manual:true}
       : {start:Number(event.start),end:Number(event.end),chord:String(event.chord || '').trim(),manual:true,evidence_stale:true});
   clean.sort((a,b)=>(a.time ?? a.start)-(b.time ?? b.start));
   if(['bass','melody'].includes(kind))clean.forEach(note=>{
@@ -76,7 +76,10 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
       if(!['kick','snare','tom','hihat','cymbal'].includes(event.instrument)) throw new Error('Choose a supported drum class.');
     } else {
       if(!Number.isFinite(event.end) || event.end<=start || event.end>end || start<previous-1e-6) throw new Error('Use positive, non-overlapping durations inside this bar.');
-      if(kind==='bass' && (!Number.isInteger(event.midi) || event.midi<21 || event.midi>67)) throw new Error('Bass pitches must be MIDI 21–67.');
+      // Preserve valid imported MIDI pitches in the reviewer, even when the
+      // detector or selected tuning has a narrower range. The notation layer
+      // flags unplayable positions; only invalid MIDI values are rejected.
+      if(kind==='bass' && (!Number.isInteger(event.midi) || event.midi<0 || event.midi>127)) throw new Error('Bass pitches must be MIDI 0–127.');
       if(kind==='melody' && (!Number.isInteger(event.midi)||event.midi<0||event.midi>127))throw Error('Vocal pitches must be MIDI 0–127.');
       if(kind==='chords' && (!event.chord || Math.abs(start-previous)>1e-6)) throw new Error('Chords must cover the bar without gaps.');
       previous=event.end;

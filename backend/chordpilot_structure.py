@@ -210,18 +210,21 @@ def analyze_structure_audio(audio, sr, grid=None, grouping=True):
 def analyze_structure(path, grid=None, grouping=True):
     from pathlib import Path
     from chordpilot_audio import load_audio
-    from chordpilot_cache import read_analysis_cache, write_analysis_cache
+    from chordpilot_cache import read_analysis_cache, write_analysis_cache, cache_key, verify_source_cache_key
     from chordpilot_common import options_cache_suffix
     path = Path(path)
     # Only automatic evidence enters this cache, never the caller's manual map.
     safe_grid = {key:grid[key] for key in ('duration','bars','bar_alignment') if key in (grid or {})} if isinstance(grid,dict) else {}
     safe_grid['bars'] = [{'start':bar.get('start')} for bar in safe_grid.get('bars',[]) if isinstance(bar,dict)]
     mode = f'structure-{STRUCTURE_VERSION}-{options_cache_suffix({**safe_grid,"grouping":grouping})}'
-    cached = read_analysis_cache(path,mode)
+    source_key = cache_key(path)
+    cached = read_analysis_cache(path,mode,source_key=source_key)
     if cached and cached.get('structure'):
+        verify_source_cache_key(path, source_key)
         return cached['structure']
     audio,sr = load_audio(path)
     result = analyze_structure_audio(audio,sr,safe_grid,grouping)
     result['analysis'].update(source_identity(path))
-    write_analysis_cache(path,{'structure':result,'analysis_engine':{}},mode)
+    verify_source_cache_key(path, source_key)
+    write_analysis_cache(path,{'structure':result,'analysis_engine':{}},mode,source_key=source_key)
     return result

@@ -2097,3 +2097,264 @@ test("disconnect after export or preview registration rolls back only the new un
  }
  assert.ok(runtime.storage.resolveMedia(source.id));
 });
+
+for (const route of ['/api/prepare-stems','/api/analyze']) test('cancelled ' + route + ' cannot replace another tab’s usable take', async t => {
+  let runtime, release, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const prepare = async () => {
+    await new Promise(resolve => { release = resolve; entered(); });
+    return {ok:true,stems:[{name:'bass',path:path.join(runtime.root,'new.wav')}]};
+  };
+  runtime = await startTestServer(t, {services:{prepareStems:prepare,async analyze(){return {bars:[],stems:await prepare()};}}});
+  const song = await uploadFixture(runtime,'original.wav','original-recording-bytes');
+  const oldPath = path.join(runtime.root,'old.wav');
+  fs.writeFileSync(oldPath,'prior-take-bytes');
+  fs.writeFileSync(path.join(runtime.root,'new.wav'),'new-take-bytes');
+  const prior = await runtime.storage.registerExisting({sourcePath:oldPath,kind:'stem',originalName:'bass.wav'});
+  runtime.storage.associateStudyStems(song.id,[{name:'bass',id:prior.id}]);
+  const request = http.request(runtime.url+route,{method:'POST',headers:{'Content-Type':'application/json'}});
+  const disconnected = new Promise(resolve=>{request.on('error',resolve);request.on('close',resolve);});
+  request.end(JSON.stringify({mediaId:song.id}));
+  await started;
+  request.destroy();await disconnected;
+  await new Promise(resolve=>setTimeout(resolve,30));
+  release();await runtime.queue.idle();
+  const paths = runtime.storage.resolveStudySources(song.id,['bass'],{bass:prior.id});
+  assert.equal(fs.readFileSync(paths.bass,'utf8'),'prior-take-bytes');
+  assert.equal(fs.readFileSync(runtime.storage.resolveMedia(song.id).path,'utf8'),'original-recording-bytes');
+});
+
+test('cancelled normalization retains old and reused stem receipts, discards only new copies', async t => {
+  let runtime;
+  const old = {};
+  runtime = await startTestServer(t,{services:{async prepareStems(){
+    return {ok:true,stems:[{name:'bass',path:path.join(runtime.root,'new.wav')},{name:'drums',id:old.drums.id}]};
+  }}});
+  const song = await uploadFixture(runtime,'original.wav','original');
+  for(const name of ['bass','drums']){
+    const sourcePath=path.join(runtime.root,name+'.wav');fs.writeFileSync(sourcePath,'old-'+name);
+    old[name]=await runtime.storage.registerExisting({sourcePath,kind:'stem',originalName:name+'.wav'});
+  }
+  fs.writeFileSync(path.join(runtime.root,'new.wav'),'new-bass');
+  runtime.storage.associateStudyStems(song.id,Object.entries(old).map(([name,v])=>({name,id:v.id})));
+  const before=runtime.storage.summary();
+  const normalize=runtime.storage.normalizeChart;
+  let ready,release;
+  const started=new Promise(resolve=>ready=resolve);
+  runtime.storage.normalizeChart=async(...args)=>{
+    const chart=await normalize(...args);
+    await new Promise(resolve=>{release=resolve;ready();});
+    return chart;
+  };
+  const req=http.request(runtime.url+'/api/prepare-stems',{method:'POST',headers:{'Content-Type':'application/json'}});
+  const ended=new Promise(resolve=>{req.on('error',resolve);req.on('close',resolve);});
+  req.end(JSON.stringify({mediaId:song.id}));await started;req.destroy();await ended;
+  await new Promise(resolve=>setTimeout(resolve,30));release();await runtime.queue.idle();
+  assert.deepEqual(runtime.storage.resolveStudySources(song.id,['bass','drums'],{bass:old.bass.id,drums:old.drums.id}),
+    {bass:runtime.storage.resolveMedia(old.bass.id).path,drums:runtime.storage.resolveMedia(old.drums.id).path});
+  assert.deepEqual(runtime.storage.summary(),before);
+  assert.equal(fs.readFileSync(path.join(runtime.root,'new.wav'),'utf8'),'new-bass');
+});
+
+test('a failed stem normalization discards partial new copies without changing the usable take', async t => {
+  let runtime;
+  runtime = await startTestServer(t,{services:{async prepareStems(){
+    return {ok:true,stems:[{name:'bass',path:path.join(runtime.root,'new.wav')},{name:'drums',path:path.join(runtime.root,'missing.wav')}]};
+  }}});
+  const song=await uploadFixture(runtime,'original.wav','source');
+  const oldPath=path.join(runtime.root,'old.wav');fs.writeFileSync(oldPath,'old');
+  fs.writeFileSync(path.join(runtime.root,'new.wav'),'new');
+  const old=await runtime.storage.registerExisting({sourcePath:oldPath,kind:'stem',originalName:'bass.wav'});
+  runtime.storage.associateStudyStems(song.id,[{name:'bass',id:old.id}]);
+  const before=runtime.storage.summary();
+  const result=await postJson(runtime,'/api/prepare-stems',{mediaId:song.id});
+  assert.notEqual(result.status,200);
+  assert.deepEqual(runtime.storage.summary(),before);
+  assert.equal(runtime.storage.resolveStudySources(song.id,['bass'],{bass:old.id}).bass,runtime.storage.resolveMedia(old.id).path);
+});
+
+test('disconnected relink during source hashing does not claim the destination take', async t => {
+  const runtime=await startTestServer(t);
+  const original=await uploadFixture(runtime,'original.wav','same-source');
+  const target=await uploadFixture(runtime,'target.wav','same-source');
+  const oldStem=path.join(runtime.root,'bass.wav');fs.writeFileSync(oldStem,'saved-bass');
+  const bass=await runtime.storage.registerExisting({sourcePath:oldStem,kind:'stem',originalName:'bass.wav'});
+  const hash=require('node:crypto').createHash('sha256').update('same-source').digest('hex');
+  const saved=await runtime.storage.saveSession({app:'ChordPilot',version:1,audio:{...original,content_sha256:hash},chart:{stems:{ok:true,stems:[{name:'bass',id:bass.id}]}}});
+  fs.unlinkSync(runtime.storage.resolveMedia(original.id).path);
+  const targetPath=runtime.storage.resolveMedia(target.id).path, read=fs.createReadStream;
+  let ready,release;
+  const started=new Promise(resolve=>ready=resolve);
+  const done=new Promise(resolve=>{
+    const originalRelink=runtime.storage.relinkSavedStems;
+    runtime.storage.relinkSavedStems=async(...args)=>{
+      try{return await originalRelink(...args);}finally{resolve();}
+    };
+  });
+  fs.createReadStream=function(file,...args){
+    if(file!==targetPath)return read.call(this,file,...args);
+    const stream=new(require('node:stream').PassThrough)();
+    release=()=>read.call(fs,file,...args).pipe(stream);ready();return stream;
+  };
+  const route='/api/sessions/'+saved.id+'/relink-stems';
+  const req=http.request(runtime.url+route,{method:'POST',headers:{'Content-Type':'application/json'}});
+  const ended=new Promise(resolve=>{req.on('error',resolve);req.on('close',resolve);});
+  try{
+    req.end(JSON.stringify({mediaId:target.id}));await started;req.destroy();await ended;
+    await new Promise(resolve=>setTimeout(resolve,30));release();await done;
+  }finally{fs.createReadStream=read;}
+  assert.throws(()=>runtime.storage.resolveStudySources(target.id,['bass']),/unavailable/);
+  assert.equal((await postJson(runtime,route,{mediaId:target.id})).status,200);
+  assert.equal(runtime.storage.resolveStudySources(target.id,['bass']).bass,runtime.storage.resolveMedia(bass.id).path);
+});
+
+for(const route of ['/api/prepare-stems','/api/analyze']) test('original replacement during ' + route + ' media registration rejects the whole publication', async t=>{
+  let runtime;
+  const prepare=async()=>({ok:true,stems:[{name:'bass',path:path.join(runtime.root,'new.wav')}]});
+  runtime=await startTestServer(t,{services:{prepareStems:prepare,async analyze(){return {bars:[],stems:await prepare()};}}});
+  const song=await uploadFixture(runtime,'original.wav','original-recording');
+  const source=runtime.storage.resolveMedia(song.id).path;
+  const expected=require('node:crypto').createHash('sha256').update('original-recording').digest('hex');
+  const priorPath=path.join(runtime.root,'old.wav');fs.writeFileSync(priorPath,'prior');
+  fs.writeFileSync(path.join(runtime.root,'new.wav'),'new-take');
+  const prior=await runtime.storage.registerExisting({sourcePath:priorPath,kind:'stem',originalName:'bass.wav'});
+  runtime.storage.associateStudyStems(song.id,[{name:'bass',id:prior.id}]);
+  const before=runtime.storage.summary(), normalize=runtime.storage.normalizeChart;
+  runtime.storage.normalizeChart=async(...args)=>{
+    const chart=await normalize(...args);
+    const stat=fs.statSync(source);fs.writeFileSync(source,'replaced-recording');fs.utimesSync(source,stat.atime,stat.mtime);
+    return chart;
+  };
+  const result=await postJson(runtime,route,{mediaId:song.id,expectedSourceHash:expected});
+  assert.equal(result.status,409,JSON.stringify(result.body));
+  assert.equal(result.body.error.code,'SOURCE_UNVERIFIED');
+  assert.deepEqual(runtime.storage.summary(),before);
+  assert.equal(runtime.storage.resolveStudySources(song.id,['bass'],{bass:prior.id}).bass,runtime.storage.resolveMedia(prior.id).path);
+  fs.writeFileSync(source,'original-recording');
+  runtime.storage.normalizeChart=normalize;
+  const retry=await postJson(runtime,route,{mediaId:song.id,expectedSourceHash:expected});
+  assert.equal(retry.status,200,JSON.stringify(retry.body));
+});
+
+test("disconnected queued source jobs skip inference and let another tab proceed",async t=>{
+ let calls=0;
+ const names=["analyze","prepareStems","analyzeRange","analyzeStructure","analyzeDrums","analyzeMelody"];
+ const runtime=await startTestServer(t,{services:Object.fromEntries(names.map(name=>[name,async()=>{calls++;return {ok:true,events:[],bars:[],stems:[]};}]))});
+ const source=await uploadFixture(runtime,"source.wav","recording");
+ const p=runtime.storage.resolveMedia(source.id).path;
+ const v=await runtime.storage.registerExisting({sourcePath:p,kind:"stem",originalName:"vocal.wav"});
+ const d=await runtime.storage.registerExisting({sourcePath:p,kind:"stem",originalName:"drum.wav"});
+ runtime.storage.associateStudyStems(source.id,[{name:"vocals",id:v.id},{name:"drums",id:d.id}]);
+ let release,ready;
+ const blocked=new Promise(resolve=>ready=resolve);
+ const blocker=runtime.queue.enqueue("blocker",()=>new Promise(resolve=>{release=resolve;ready();}));
+ await blocked;
+ const routes=[["analyze",{}],["prepare-stems",{}],["analyze-range",{sources:["full_mix"],start:0,end:1}],["analyze-structure",{grid:{duration:2,bars:[{start:0}]}}],["analyze-drums",{}],["analyze-melody",{}]];
+ const pending=routes.map(([route,extras])=>{
+  const req=http.request(runtime.url+"/api/"+route,{method:"POST",headers:{"Content-Type":"application/json"}});
+  const done=new Promise(resolve=>{req.on("error",resolve);req.on("close",resolve);});
+  req.end(JSON.stringify({mediaId:source.id,...extras}));return {req,done};
+ });
+ try{
+  for(let i=0;i<100&&runtime.queue.state().queued<routes.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(runtime.queue.state().queued,routes.length);
+  pending.forEach(({req})=>req.destroy());await Promise.all(pending.map(({done})=>done));
+  await new Promise(resolve=>setTimeout(resolve,30));
+ }finally{release();await blocker;await runtime.queue.idle();}
+ assert.equal(calls,0,"cancelled jobs must not start backend inference");
+ assert.equal((await postJson(runtime,"/api/analyze-range",{mediaId:source.id,sources:["full_mix"],start:0,end:1})).status,200);
+ assert.equal(calls,1);
+});
+
+for(const [route,registration] of [['/api/preview','normalizeMedia'],['/api/exports/audio','registerExisting']])test('source changed during '+route+' registration cannot expose generated output',async t=>{
+ let runtime;
+ runtime=await startTestServer(t,{services:{
+   async processAudioPreview(){const output=path.join(runtime.root,"preview.wav");fs.writeFileSync(output,"preview bytes");return {path:output};},
+   async exportAudioTrack({outputPath}){fs.writeFileSync(outputPath,"export bytes");return {ok:true};}
+ }});
+ const song=await uploadFixture(runtime,"source.wav","original-source");
+ const source=runtime.storage.resolveMedia(song.id).path;
+ const expected=require("node:crypto").createHash("sha256").update("original-source").digest("hex");
+ const priorPath=path.join(runtime.root,"prior.wav");fs.writeFileSync(priorPath,"published");
+ const prior=await runtime.storage.registerExisting({sourcePath:priorPath,kind:"export"});
+ const before=runtime.storage.summary();
+ const register=runtime.storage[registration];
+ runtime.storage[registration]=async(...args)=>{
+   const result=await register(...args);
+   const stat=fs.statSync(source);fs.writeFileSync(source,"replaced-source");fs.utimesSync(source,stat.atime,stat.mtime);
+   return result;
+ };
+ const result=await postJson(runtime,route,{mediaId:song.id,format:"wav",expectedSourceHash:expected});
+ assert.equal(result.status,409,JSON.stringify(result.body));assert.equal(result.body.error.code,"SOURCE_UNVERIFIED");
+ assert.deepEqual(runtime.storage.summary(),before);
+ assert.equal(fs.readFileSync(runtime.storage.resolveMedia(prior.id).path,"utf8"),"published");
+});
+
+for(const route of ['/api/prepare-stems','/api/analyze','/api/preview','/api/exports/audio']) test('legacy '+route+' cannot repin different source bytes at the service-to-publication boundary',async t=>{
+ let runtime, mutate=true;
+ const changedSource=audioPath=>{
+  if(!mutate)return;
+  const stat=fs.statSync(audioPath);
+  fs.writeFileSync(audioPath,'replaced-source');fs.utimesSync(audioPath,stat.atime,stat.mtime);
+ };
+ const prepare=async({audioPath})=>{changedSource(audioPath);return {ok:true,stems:[{name:'bass',path:path.join(runtime.root,'new-stem.wav')}]};};
+ runtime=await startTestServer(t,{services:{
+   prepareStems:prepare,
+   async analyze(payload){return {bars:[],stems:await prepare(payload)}},
+   async processAudioPreview({audioPath}){const output=path.join(runtime.root,"preview.wav");fs.writeFileSync(output,"preview data");changedSource(audioPath);return {path:output};},
+   async exportAudioTrack({sourcePath, outputPath}){fs.writeFileSync(outputPath,"export bytes");changedSource(sourcePath);return {ok:true};}
+ }});
+ const song=await uploadFixture(runtime,"source.wav","original-source");
+ const source=runtime.storage.resolveMedia(song.id).path;
+ const priorPath=path.join(runtime.root,"prior-stem.wav");fs.writeFileSync(priorPath,"prior");
+ fs.writeFileSync(path.join(runtime.root,"new-stem.wav"),"new take");
+ const prior=await runtime.storage.registerExisting({sourcePath:priorPath,kind:"stem",originalName:"bass.wav"});
+ runtime.storage.associateStudyStems(song.id,[{name:"bass",id:prior.id}]);
+ const before=runtime.storage.summary();
+ // A legacy saved session may have no recorded fingerprint. Treat the
+ // starting bytes as the operation identity, not a newly observed version.
+ const result=await postJson(runtime,route,{mediaId:song.id,format:"wav"});
+ assert.equal(result.status,409,JSON.stringify(result.body));
+ assert.equal(result.body.error.code,"SOURCE_UNVERIFIED");
+ assert.deepEqual(runtime.storage.summary(),before);
+ assert.equal(runtime.storage.resolveStudySources(song.id,['bass'],{bass:prior.id}).bass,runtime.storage.resolveMedia(prior.id).path);
+ fs.writeFileSync(source,"original-source");mutate=false;
+ const retry=await postJson(runtime,route,{mediaId:song.id,format:"wav"});
+ assert.equal(retry.status,200,JSON.stringify(retry.body));
+});
+
+test("web preview/export pins legacy original bytes without treating a derived stem as the original",async t=>{
+ let runtime;
+ const calls=[];
+ runtime=await startTestServer(t,{services:{
+  async processAudioPreview(payload){calls.push(payload);const filename=path.join(runtime.root,'preview.wav');fs.writeFileSync(filename,'derived preview');return {path:filename};},
+  async exportAudioTrack(payload){calls.push(payload);fs.writeFileSync(payload.outputPath,'derived export');return {ok:true};}
+ }});
+ const audio=await uploadFixture(runtime,'source.wav','original source');
+ const stem=await runtime.storage.registerExisting({sourcePath:runtime.storage.resolveMedia(audio.id).path,kind:'stem',originalName:'bass.wav'});
+ const hash=require('node:crypto').createHash('sha256').update('original source').digest('hex');
+ for(const route of ['/api/preview','/api/exports/audio']){
+  assert.equal((await postJson(runtime,route,{mediaId:audio.id,format:'wav'})).status,200);
+  assert.equal(calls.at(-1).expectedSourceHash,hash);
+  assert.equal((await postJson(runtime,route,{mediaId:stem.id,format:'wav'})).status,200);
+  assert.equal(calls.at(-1).expectedSourceHash,undefined);
+ }
+});
+
+test("publication rejects a changed source media registration even when replacement bytes match",async t=>{
+ let runtime;
+ runtime=await startTestServer(t,{services:{async analyze(){return {bars:[]};}}});
+ const audio=await uploadFixture(runtime,'source.wav','same bytes');
+ const replacement=await uploadFixture(runtime,'other.wav','same bytes');
+ const lookup=runtime.storage.resolveMedia;
+ let registered=false;
+ const normalize=runtime.storage.normalizeChart;
+ runtime.storage.normalizeChart=async(...args)=>{const result=await normalize(...args);registered=true;return result;};
+ runtime.storage.resolveMedia=id=>{
+  if(registered && id===audio.id){const source=lookup(id),target=lookup(replacement.id);return {...source,path:target.path};}
+  return lookup(id);
+ };
+ const result=await postJson(runtime,'/api/analyze',{mediaId:audio.id});
+ assert.equal(result.status,409,JSON.stringify(result.body));
+ assert.equal(result.body.error.code,'SOURCE_UNVERIFIED');
+});

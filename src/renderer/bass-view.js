@@ -114,7 +114,10 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
     return merged;
   },[]);
   if (Array.isArray(bassEvents)) {
-    const phrase=merge(bassEvents.filter(note=>Number.isInteger(note.midi) && note.midi>=21 && note.midi<=67
+    // The detector has a narrower pitch range than imported saved MIDI.
+    // Do not hide a valid pitch from notation just because the current
+    // tuning has no playable fret; bassFingerings supplies a null position.
+    const phrase=merge(bassEvents.filter(note=>Number.isInteger(note?.midi) && note.midi>=0 && note.midi<=127
       && Number.isFinite(note.start) && Number.isFinite(note.end) && note.end>note.start));
     bassFingerings(phrase,strings);
     notes.push(...phrase.filter(note=>note.end>bar.start && note.start<barEnd)
@@ -154,7 +157,11 @@ function bassChartNotes(chart, strings = 4) {
   if (!bars.length) return [];
   const end = index => Number(bars[index + 1]?.start ?? chart.duration);
   const semitones = Math.trunc(Number(chart?.key_offset) || 0);
-  const transpose = notes => semitones ? bassFingerings(notes.map(note => ({...note, midi:note.midi + semitones})), strings) : notes;
+  const transpose = notes => semitones ? bassFingerings(notes.map(note => {
+    const midi=note.midi + semitones;
+    if(!Number.isInteger(midi)||midi<0||midi>127)throw Error(`Transposed bass MIDI ${midi} is outside the notation range; the original pitch is preserved.`);
+    return {...note,midi};
+  }), strings) : notes;
   const track = typeof reviewedBassTrack==='function' ? reviewedBassTrack(chart) : bars.flatMap(bar => bar.bass_events || []);
   // Plan the complete phrase once so adjacent measures keep the same fingering.
   const measured = transpose(bassBarNotes({start:bars[0]?.start}, end(bars.length - 1), strings, track));

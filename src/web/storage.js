@@ -611,7 +611,19 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     try {
       if (copy) {
         ensureDirectory("tmp");
+        // Copying occurs after inference. Check both ends of the copy using
+        // bytes rather than timestamps; preserve the original and prior IDs.
+        const checkAudio = kind === "source" || kind === "stem";
+        const changed = () => new StorageError("MEDIA_CHANGED", "Source audio changed while registering the take. Prepare the current take again.");
+        const digest = async file => {
+          try { return await audioContentHash(file); } catch (_) { throw changed(); }
+        };
+        const before = checkAudio ? await digest(sourcePath) : null;
         fs.copyFileSync(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
+        if (checkAudio) {
+          const [original, copied] = await Promise.all([digest(sourcePath), digest(tempPath)]);
+          if (before !== original || before !== copied) throw changed();
+        }
       } else {
         try {
           ensureDirectory("tmp");
@@ -635,10 +647,12 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
   }
 
-  async function normalizeMedia(value, kind, { copy = true } = {}) {
+  async function normalizeMedia(value, kind, { copy = true, onRegister = () => {} } = {}) {
     if (!value) return null;
     if (typeof value === "string") {
-      return publicRecord(await registerExisting({ sourcePath: value, originalName: path.basename(value), kind, copy }));
+      const media = await registerExisting({ sourcePath: value, originalName: path.basename(value), kind, copy });
+      onRegister(media);
+      return publicRecord(media);
     }
     if (value.id) {
       const known = publicMedia(value.id);
@@ -649,19 +663,16 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       const originalName = value.name
         ? (path.extname(value.name) ? value.name : `${value.name}${sourceExt}`)
         : path.basename(value.path);
-      return publicRecord(await registerExisting({
-        sourcePath: value.path,
-        originalName,
-        kind: value.kind || kind,
-        copy
-      }));
+      const media = await registerExisting({ sourcePath: value.path, originalName, kind: value.kind || kind, copy });
+      onRegister(media);
+      return publicRecord(media);
     }
     return null;
   }
 
   async function normalizeStems(stems, options, optional = false) {
     if (!Array.isArray(stems)) return stems;
-    return Promise.all(stems.map(async (stem) => {
+    const settled = await Promise.allSettled(stems.map(async (stem) => {
       const safeStem = redactPaths(stem);
       // A rejected copy still exists on disk. Registering it would restore
       // its media URL and make it playable again on the next session open.
@@ -676,6 +687,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       const result = { ...safeStem, ...media, ...(stem?.name ? { name: stem.name } : {}) };
       return Object.hasOwn(media, "path") ? privatePath(result, media.path) : result;
     }));
+    // Let all registrations settle before the caller rolls back receipts.
+    const failed = settled.find(item => item.status === "rejected");
+    if (failed) throw failed.reason;
+    return settled.map(item => item.value);
   }
 
   async function normalizeChart(chart, options) {
@@ -854,7 +869,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     return { id, createdAt: record.createdAt, session: publicValue };
   }
 
-  async function relinkSavedStems(sessionId, mediaId, { verifyOnly = false } = {}) {
+  async function relinkSavedStems(sessionId, mediaId, { verifyOnly = false, shouldCommit = () => true } = {}) {
     const saved = readStoredSession(sessionId);
     if (!saved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
     const expected = savedSourceHash(saved.session);
@@ -898,7 +913,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }
     const latestSaved = readStoredSession(sessionId);
     if (!latestSaved) throw new StorageError("INVALID_STUDY", "Saved session is unavailable.");
-    if (verifyOnly) return;
+    if (verifyOnly || !shouldCommit()) return;
     const metadata = JSON.parse(fs.readFileSync(path.join(ensureDirectory("media"), `${target.id}.json`), "utf8"));
     if (Object.keys(metadata.study_stems || {}).length) {
       throw new StorageError("STEM_TAKE_EXISTS", "The chosen recording already has a prepared take.");

@@ -12,7 +12,7 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false, scopeCurrent = ()=>true, onPdf = ()=>{} } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false, scopeCurrent = ()=>true, onPdf = ()=>{}, verifyRelink, readSession } = {}) {
   const handlers = new Map();
   const exportCalls = [];
   const chartExportCalls = [];
@@ -25,6 +25,12 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
     cleanup() {},
     buildAudioPayload(file) { return buildAudioPayload ? buildAudioPayload(file) : {path: file}; },
     relinkStudySources(...args) { relinks.push(args); },
+    async readSessionFile(file, options) { return readSession(file,options); },
+    async verifyRelinkStudySources(previous, chosen, hash, {shouldCommit}) {
+      if (verifyRelink) await verifyRelink(chosen,hash);
+      if (!shouldCommit()) return false;
+      relinks.push([previous,chosen]);return true;
+    },
     generateVocalPair: generate,
     async downloadYoutubeAudio() {
       return serviceOptions.ensureYoutubeTools();
@@ -122,13 +128,13 @@ test("only the choosing window can apply its latest audio selection once", async
   const choose = handlers.get("audio:choose"), relink = handlers.get("audio:relinkStudySources");
   const owner = {sender: {}};
   await choose(owner);
-  relink({sender: {}}, "missing.wav", "first.wav");
-  relink(owner, "missing.wav", "unselected.wav");
-  relink(owner, "missing.wav", "first.wav");
-  relink(owner, "missing.wav", "first.wav");
+  await relink({sender: {}}, "missing.wav", "first.wav");
+  await relink(owner, "missing.wav", "unselected.wav");
+  await relink(owner, "missing.wav", "first.wav");
+  await relink(owner, "missing.wav", "first.wav");
   await choose(owner);
   assert.equal(await choose(owner), null);
-  relink(owner, "missing.wav", "second.wav");
+  await relink(owner, "missing.wav", "second.wav");
   assert.deepEqual(relinks, [["missing.wav", "first.wav"]]);
 });
 
@@ -252,8 +258,8 @@ test("a superseded audio chooser cannot authorize a stale relink or erase the ne
   const slow=choose(event);await building;
   assert.equal((await choose(event)).path,"new.wav");
   finish({path:"slow.wav"});assert.equal(await slow,null);
-  relink(event,"missing.wav","slow.wav");
-  relink(event,"missing.wav","new.wav");
+  await relink(event,"missing.wav","slow.wav");
+  await relink(event,"missing.wav","new.wav");
   assert.deepEqual(relinks,[["missing.wav","new.wav"]]);
 });
 
@@ -267,7 +273,7 @@ test("a later cancelled chooser invalidates a still-building audio selection", a
   const slow=choose(event);await building;
   assert.equal(await choose(event),null);
   finish({path:"slow.wav"});assert.equal(await slow,null);
-  handlers.get("audio:relinkStudySources")(event,"missing.wav","slow.wav");
+  await handlers.get("audio:relinkStudySources")(event,"missing.wav","slow.wav");
   assert.deepEqual(relinks,[]);
 });
 
@@ -295,7 +301,7 @@ test("a stale metadata failure cannot interrupt the newer chooser", async () => 
   assert.equal((await choose(event)).path, "new.wav");
   fail(new Error("old file unavailable"));
   assert.equal(await old, null);
-  handlers.get("audio:relinkStudySources")(event, "missing.wav", "new.wav");
+  await handlers.get("audio:relinkStudySources")(event, "missing.wav", "new.wav");
   assert.deepEqual(relinks, [["missing.wav", "new.wav"]]);
 });
 
@@ -333,4 +339,56 @@ test('native chart format allow-list rejects unknown formats before opening save
  const {handlers,saveDialogs}=loadElectronExportHandler();
  await assert.rejects(handlers.get('chart:export')({}, {chart:{title:'Song'},format:'unknown'}),/Unsupported chart export/i);
  assert.equal(saveDialogs.length,0);
+});
+
+test("native relink cannot claim a selected path if the recording fails final byte verification",async()=>{
+ const hash="a".repeat(64);
+ const {handlers,relinks}=loadElectronExportHandler({selections:["new.wav"],buildAudioPayload:file=>({path:file,content_sha256:hash}),
+   verifyRelink:async(file,expected)=>{assert.equal(file,"new.wav");assert.equal(expected,hash);throw Error("The selected recording changed.");}});
+ const owner={sender:{}};
+ await handlers.get("audio:choose")(owner);
+ await assert.rejects(async()=>handlers.get("audio:relinkStudySources")(owner,"old.wav","new.wav"),/changed/);
+ assert.deepEqual(relinks,[]);
+});
+
+test("a native relink superseded during final verification does not consume the new chooser",async()=>{
+ let release,ready;
+ const started=new Promise(resolve=>ready=resolve);
+ const {handlers,relinks}=loadElectronExportHandler({selections:["old.wav","new.wav"],
+   buildAudioPayload:file=>({path:file,content_sha256:"a".repeat(64)}),
+   verifyRelink:async file=>{if(file==="old.wav")await new Promise(resolve=>{release=resolve;ready();});}});
+ const owner={sender:{}},choose=handlers.get("audio:choose"),relink=handlers.get("audio:relinkStudySources");
+ await choose(owner);
+ const previous=relink(owner,"missing.wav","old.wav");await started;
+ await choose(owner);release();assert.equal(await previous,false);
+ assert.equal(await relink(owner,"missing.wav","new.wav"),true);
+ assert.deepEqual(relinks,[["missing.wav","new.wav"]]);
+});
+
+test("native session open supersedes a pending audio relink even when the new dialog is cancelled",async()=>{
+ let release,ready;
+ const started=new Promise(resolve=>ready=resolve);
+ const {handlers,relinks}=loadElectronExportHandler({selections:["old.wav"],
+   buildAudioPayload:file=>({path:file,content_sha256:"a".repeat(64)}),
+   verifyRelink:async()=>{await new Promise(resolve=>{release=resolve;ready();});}});
+ const owner={sender:{}};
+ await handlers.get("audio:choose")(owner);
+ const previous=handlers.get("audio:relinkStudySources")(owner,"missing.wav","old.wav");await started;
+ assert.equal(await handlers.get("session:open")(owner),null);
+ release();
+ assert.equal(await previous,false);
+ assert.deepEqual(relinks,[]);
+});
+
+test("new native audio selection supersedes a session still verifying its recording",async()=>{
+ let release,ready;
+ const started=new Promise(resolve=>ready=resolve);
+ const commits=[];
+ const {handlers}=loadElectronExportHandler({selections:["new.wav"],
+  readSession:async(file,{shouldCommit})=>{await new Promise(resolve=>{release=resolve;ready();});if(shouldCommit())commits.push(file);return {path:file,session:{}};}});
+ const owner={sender:{}};
+ const old=handlers.get("session:openPath")(owner,"old.json");await started;
+ assert.equal((await handlers.get("audio:choose")(owner)).path,"new.wav");
+ release(); assert.equal(await old,null);
+ assert.deepEqual(commits,[]);
 });

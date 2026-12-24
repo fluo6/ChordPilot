@@ -3,7 +3,7 @@ import hashlib
 import io
 
 import numpy as np
-from scipy.io import wavfile
+from chordpilot_wav import read_complete_wav
 
 RATE = 44100
 LIMIT = 180_000_000
@@ -21,7 +21,7 @@ def read_prepared_source(source):
     if not source.is_file() or source.suffix.lower() != ".wav" or source.stat().st_size > LIMIT:
         raise ValueError("Choose a locally prepared combined-vocal WAV, up to eight minutes.")
     raw = source.read_bytes()
-    rate, pcm = wavfile.read(io.BytesIO(raw))
+    rate, pcm = read_complete_wav(io.BytesIO(raw))
     if rate != RATE:
         raise ValueError("Prepared vocals must be 44.1 kHz; no resampling in this experimental command.")
     if pcm.ndim not in (1, 2) or (pcm.ndim == 2 and pcm.shape[1] != 2):

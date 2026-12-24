@@ -4,9 +4,8 @@ from pathlib import Path
 import shutil
 
 import numpy as np
-from scipy.io import wavfile
 
-from chordpilot_vocal_pair_io import LIMIT, RATE, read_prepared_source, sha
+from chordpilot_vocal_pair_io import LIMIT, RATE, read_prepared_source, read_complete_wav, sha
 
 ROLES = ("vocals_lead", "vocals_backing")
 
@@ -87,7 +86,7 @@ def import_pair(session_path, pair_root, output, *, expected_session=None, cance
             shutil.copyfile(original, staged)
             if sha(staged) != info["sha256"]:
                 raise ValueError(f"Prepared {role} checksum did not match.")
-            rate, audio = wavfile.read(staged)
+            rate, audio = read_complete_wav(staged)
             if rate != RATE or audio.shape != source.shape or audio.dtype != np.float32:
                 raise ValueError(f"Prepared {role} does not match the source clock or float WAV format.")
             buffers.append(audio)
@@ -114,6 +113,10 @@ def import_pair(session_path, pair_root, output, *, expected_session=None, cance
         # this point cannot be promised to undo a successfully committed copy.
         if cancel_check is not None:
             cancel_check()
+        # Session serialization may be large; protect the final publication
+        # boundary, not just the earlier prepared audio validation.
+        if sha(src) != source_sha or session_path.read_bytes() != session_bytes:
+            raise ValueError("Original vocals or session changed during import; retry from a stable copy.")
         partial.rename(saved)
     except BaseException:
         shutil.rmtree(output)

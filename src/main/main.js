@@ -155,6 +155,9 @@ const chosenAudio = new WeakMap();
 ipcMain.handle("audio:choose", async (event) => {
   // The chooser and metadata extraction can both finish out of order. A
   // later invocation (including cancellation) supersedes the earlier one.
+  // Starting another project selection supersedes a pending session read,
+  // even if this chooser is subsequently cancelled.
+  sessionFiles.supersedeOpen();
   const selection = {};
   chosenAudio.set(event.sender, selection);
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -180,16 +183,27 @@ ipcMain.handle("audio:choose", async (event) => {
   }
   if (chosenAudio.get(event.sender) !== selection) return null;
   selection.path = audio.path;
+  selection.hash = audio.content_sha256;
   return audio;
 });
 
-ipcMain.on("audio:relinkStudySources", (event, previousPath, chosenPath) => {
-  if (!chosenPath || chosenAudio.get(event.sender)?.path !== chosenPath) return;
-  chosenAudio.delete(event.sender);
-  services.relinkStudySources(previousPath, chosenPath);
+ipcMain.handle("audio:relinkStudySources", async (event, previousPath, chosenPath) => {
+  const selection = chosenAudio.get(event.sender);
+  if (!chosenPath || selection?.path !== chosenPath || selection.pending) return false;
+  selection.pending = true;
+  const current = () => chosenAudio.get(event.sender) === selection;
+  try {
+    return await services.verifyRelinkStudySources(previousPath, chosenPath, selection.hash, {shouldCommit: current});
+  } finally {
+    if (current()) chosenAudio.delete(event.sender);
+  }
 });
 
-ipcMain.handle("audio:downloadYoutube", async (_event, url) => services.downloadYoutubeAudio(url));
+ipcMain.handle("audio:downloadYoutube", async (event, url) => {
+  chosenAudio.delete(event?.sender);
+  sessionFiles.supersedeOpen();
+  return services.downloadYoutubeAudio(url);
+});
 ipcMain.handle("audio:process", async (_event, payload) => services.processAudioPreview(payload || {}));
 
 ipcMain.handle("app:message", async (_event, payload) => dialog.showMessageBox(mainWindow, {
@@ -234,7 +248,7 @@ ipcMain.handle("chart:analyze", async (_event, payload) => {
 ipcMain.handle("study:analyzeRange", async (_event, payload) => {
   const { audioPath, sources, start, end, options, expectedStemPaths, expectedSourceHash } = payload || {};
   const sourcePaths = services.resolveStudySourcePaths(audioPath, sources, expectedStemPaths);
-  return services.analyzeRange({ audioPath, sourcePaths, start, end, options, expectedSourceHash });
+  return services.analyzeRange({ audioPath, sourcePaths, start, end, options, expectedSourceHash, verifyRegisteredSources: true });
 });
 
 ipcMain.handle('drums:analyze', async (_event, payload) => services.analyzeDrums({audioPath:payload?.audioPath,force:payload?.force === true,expectedStemPaths:payload?.expectedStemPaths,expectedSourceHash:payload?.expectedSourceHash}));
@@ -421,8 +435,14 @@ const sessionFiles = createSessionFiles({
   fallbackFolder: path.join(os.homedir(), "Desktop")
 });
 ipcMain.handle("session:save", (_event, session, options) => sessionFiles.save(session, options));
-ipcMain.handle("session:open", () => sessionFiles.open());
-ipcMain.handle("session:openPath", (_event, sessionPath) => sessionFiles.openPath(sessionPath));
+ipcMain.handle("session:open", (event) => {
+  chosenAudio.delete(event?.sender);
+  return sessionFiles.open();
+});
+ipcMain.handle("session:openPath", (event, sessionPath) => {
+  chosenAudio.delete(event?.sender);
+  return sessionFiles.openPath(sessionPath);
+});
 
 app.whenReady().then(() => {
   const userData = app.getPath("userData");
