@@ -43,13 +43,23 @@ def find_existing_stems(stems_dir: Path, include_aux: bool = False) -> dict[str,
     return bundles[directory]
 
 
+def _split_configured_command(configured: str) -> list[str]:
+    configured_path = Path(configured)
+    if path_exists_or_denied(configured_path):
+        return [str(configured_path)]
+    try:
+        tokens = shlex.split(configured, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = configured.split()
+    if os.name == "nt":
+        tokens = [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"} else t for t in tokens]
+    return tokens
+
+
 def resolve_audio_separator_command() -> list[str] | None:
     configured = os.environ.get("CHORDPILOT_AUDIO_SEPARATOR", "").strip()
     if configured:
-        configured_path = Path(configured)
-        if path_exists_or_denied(configured_path):
-            return [str(configured_path)]
-        return configured.split()
+        return _split_configured_command(configured)
     repo_root = Path(__file__).resolve().parents[1]
     local_bin = repo_root / ".tool-cache" / "separator" / "venv" / (
         "Scripts/audio-separator.exe" if os.name == "nt" else "bin/audio-separator"
@@ -111,7 +121,7 @@ def separate_with_audio_separator(input_path: Path, output_dir: Path, model_file
             "--output_format",
             "WAV",
         ]
-        completed = subprocess.run(full_cmd, capture_output=True, text=True, env=demucs_env())
+        completed = subprocess.run(full_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
         if completed.returncode != 0:
             details = demucs_error_summary(completed.stdout, completed.stderr)
             raise RuntimeError(f"audio-separator ({model_filename}) failed: {details}")
@@ -143,10 +153,7 @@ def dereverb_audio(input_path: Path, output_dir: Path | None = None, model_filen
 def resolve_demucs_command() -> list[str] | None:
     configured = os.environ.get("CHORDPILOT_DEMUCS", "").strip()
     if configured:
-        configured_path = Path(configured)
-        if path_exists_or_denied(configured_path):
-            return [str(configured_path)]
-        return configured.split()
+        return _split_configured_command(configured)
 
     demucs_exe = shutil.which("demucs")
     if demucs_exe:
@@ -177,7 +184,7 @@ def install_demucs_for_user() -> list[str] | None:
 
     log("demucs: not found; installing for current user with pip")
     command = [sys.executable, "-m", "pip", "install", "--user", "demucs", "torchcodec"]
-    completed = subprocess.run(command, capture_output=True, text=True, env=demucs_env())
+    completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
     for line in (completed.stdout or "").splitlines():
         if line.strip():
             log(f"pip: {line.strip()}")
@@ -297,6 +304,8 @@ def _build_stems_payload(engine: str, stems_dir: Path, found: dict[str, Path], *
 def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, Any]:
     opts = options or {}
     model_name = str(opts.get("demucs_model") or os.environ.get("CHORDPILOT_DEMUCS_MODEL") or "htdemucs_6s").strip() or "htdemucs_6s"
+    if model_name in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", model_name):
+        raise ValueError(f"Unsupported Demucs model name: {model_name}")
     requested_sep = str(opts.get("vocal_separator") or os.environ.get("CHORDPILOT_VOCAL_SEPARATOR") or "auto").strip().lower()
     if requested_sep == "auto":
         vocal_separator = "roformer" if resolve_audio_separator_command() else "demucs"
@@ -422,7 +431,7 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
     output_dir = stems_dir
     used_internal = False
     try:
-        internal_res = run_demucs_internal(demucs_input, stems_dir, model_name, stem_folder_name=path.stem)
+        internal_res = run_demucs_internal(demucs_input, stems_dir, model_name, stem_folder_name="track")
         used_internal = True
     except Exception as internal_error:
         log(f"demucs: internal tensor path failed - {internal_error}")
@@ -443,38 +452,54 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
 
         device = resolve_demucs_device()
         log(f"stems: running Demucs separation on {device.upper()}")
-        def _cli_cmd(run_dev: str) -> list[str]:
-            return [
-                *demucs_command,
-                "--name",
-                model_name,
-                "--out",
-                str(output_dir),
-                "--device",
-                run_dev,
-                "--jobs",
-                "1",
-                str(source),
-            ]
-        completed = subprocess.run(_cli_cmd(device), capture_output=True, text=True, env=demucs_env())
-        verify_file_fingerprint(source, decoded_identity)
-        verify_source_cache_key(demucs_input, decoded_source_key)
-        if completed.returncode != 0 and device == "cuda" and "out of memory" in (completed.stderr or "").lower():
-            log("demucs: CUDA OOM in CLI; retrying on CPU")
-            completed = subprocess.run(_cli_cmd("cpu"), capture_output=True, text=True, env=demucs_env())
+        # Stage through a short temp directory to avoid Windows MAX_PATH failures
+        # when Demucs CLI nests model_name/<64-hex-decoded-stem>/*.wav inside bundles-v3.
+        with tempfile.TemporaryDirectory(prefix="cp_dm_") as cli_stage:
+            cli_dir = Path(cli_stage)
+            cli_in = cli_dir / "in.wav"
+            try:
+                os.link(source, cli_in)
+            except OSError:
+                shutil.copy2(source, cli_in)
+            cli_out = cli_dir / "out"
+            cli_out.mkdir(parents=True, exist_ok=True)
+            def _cli_cmd(run_dev: str) -> list[str]:
+                return [
+                    *demucs_command,
+                    "--name",
+                    model_name,
+                    "--out",
+                    str(cli_out),
+                    "--device",
+                    run_dev,
+                    "--jobs",
+                    "1",
+                    str(cli_in),
+                ]
+            completed = subprocess.run(_cli_cmd(device), capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
             verify_file_fingerprint(source, decoded_identity)
             verify_source_cache_key(demucs_input, decoded_source_key)
-        if completed.stdout:
-            for line in completed.stdout.splitlines():
-                if line.strip():
-                    log(f"demucs: {line.strip()}")
-        if completed.stderr:
-            for line in completed.stderr.splitlines():
-                if line.strip():
-                    log(f"demucs: {line.strip()}")
-        if completed.returncode != 0:
-            details = demucs_error_summary(completed.stdout, completed.stderr)
-            raise RuntimeError(f"Demucs failed with exit code {completed.returncode}: {details}")
+            if completed.returncode != 0 and device == "cuda" and "out of memory" in (completed.stderr or "").lower():
+                log("demucs: CUDA OOM in CLI; retrying on CPU")
+                completed = subprocess.run(_cli_cmd("cpu"), capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
+                verify_file_fingerprint(source, decoded_identity)
+                verify_source_cache_key(demucs_input, decoded_source_key)
+            if completed.stdout:
+                for line in completed.stdout.splitlines():
+                    if line.strip():
+                        log(f"demucs: {line.strip()}")
+            if completed.stderr:
+                for line in completed.stderr.splitlines():
+                    if line.strip():
+                        log(f"demucs: {line.strip()}")
+            if completed.returncode != 0:
+                details = demucs_error_summary(completed.stdout, completed.stderr)
+                raise RuntimeError(f"Demucs failed with exit code {completed.returncode}: {details}")
+            staged_stems = find_existing_stems(cli_out, include_aux=True)
+            target_leaf = output_dir / model_name / "track"
+            target_leaf.mkdir(parents=True, exist_ok=True)
+            for stem_file in staged_stems.values():
+                shutil.move(str(stem_file), str(target_leaf / stem_file.name))
 
     found = find_existing_stems(output_dir, include_aux=True)
     missing = [name for name in STEM_NAMES if name not in found]
@@ -526,7 +551,7 @@ def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> No
         "s16",
         str(output),
     ]
-    completed = subprocess.run(command, capture_output=True, text=True)
+    completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0:
         raise RuntimeError((completed.stderr or completed.stdout or "ffmpeg decode failed").strip())
 
@@ -636,6 +661,8 @@ def demucs_env() -> dict[str, str]:
     env = os.environ.copy()
     env.pop("PYTHONHOME", None)
     env.pop("PYTHONPATH", None)
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8:replace")
     ffmpeg = resolve_ffmpeg()
     if ffmpeg:
         ffmpeg_dir = str(Path(ffmpeg).parent)

@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import shlex
 import site
 import shutil
 import subprocess
@@ -25,6 +26,13 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Iterable
 from xml.etree import ElementTree as ET
+
+for _stream, _errors in ((sys.stdin, None), (sys.stdout, "replace"), (sys.stderr, "replace")):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", **({"errors": _errors} if _errors else {}))
+        except Exception:
+            pass
 
 
 VENDOR_DIR = Path(__file__).resolve().parent / "vendor"
@@ -228,7 +236,7 @@ def normalize_known_key(value: Any) -> str:
     return f"{root}{parsed.group(3)}"
 
 def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, Any]:
-    raw = raw or {}
+    raw = raw if isinstance(raw, dict) else {}
     options = dict(DEFAULT_ANALYSIS_OPTIONS)
     options["known_key"] = normalize_known_key(raw.get("known_key", options["known_key"]))
     options["min_bpm"] = int(clamp_number(raw.get("min_bpm"), options["min_bpm"], 30, 240))
@@ -241,7 +249,8 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
         # Leave old zero-start cache keys untouched.
         options["analysis_start"] = analysis_start
     options['bar_phase'] = int(clamp_number(raw.get('bar_phase'), 0, 0, 3))
-    options['rhythm_engine'] = raw['rhythm_engine'] if raw.get('rhythm_engine') in {'beat_this', 'beat_this_steady'} else 'onset'
+    rhythm_engine = raw.get('rhythm_engine')
+    options['rhythm_engine'] = rhythm_engine if isinstance(rhythm_engine, str) and rhythm_engine in {'beat_this', 'beat_this_steady'} else 'onset'
     options["onset_frame"] = int(clamp_number(raw.get("onset_frame"), options["onset_frame"], 512, 8192))
     options["onset_hop"] = int(clamp_number(raw.get("onset_hop"), options["onset_hop"], 128, 4096))
     options["chroma_low_hz"] = round(clamp_number(raw.get("chroma_low_hz"), options["chroma_low_hz"], 20, 500), 2)
@@ -266,7 +275,10 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if chord_source not in {"auto", "other", "accompaniment", "bass", "vocals", "drums", "full_mix"}:
         chord_source = "auto"
     options["chord_source"] = chord_source
-    options["demucs_model"] = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs_6s"
+    demucs_model = str(raw.get("demucs_model") or options["demucs_model"]).strip() or "htdemucs_6s"
+    if demucs_model in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", demucs_model):
+        demucs_model = "htdemucs_6s"
+    options["demucs_model"] = demucs_model
     vocal_sep = str(raw.get("vocal_separator") or options["vocal_separator"]).strip().lower()
     options["vocal_separator"] = vocal_sep if vocal_sep in {"auto", "roformer", "demucs"} else "auto"
     options["dereverb"] = bool(raw.get("dereverb", options["dereverb"]))

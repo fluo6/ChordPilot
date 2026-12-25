@@ -14,12 +14,20 @@ def _timing_tempo(chart: dict[str, Any]) -> float:
                             and 4 <= value <= 1000) else 120.0
 
 def _matches_bar_end(value, end):
-    return abs(value - end) <= 1e-6 or abs(value - math.floor(end * 1000 + .5) / 1000) <= 1e-6
+    if abs(value - end) <= 1e-6:
+        return True
+    scaled = end * 1000
+    return math.isfinite(scaled) and abs(value - math.floor(scaled + .5) / 1000) <= 1e-6
+
+
+def _chart_bars(chart: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = chart.get("bars")
+    return [bar for bar in raw if isinstance(bar, dict)] if isinstance(raw, list) else []
 
 
 def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
     """Return valid complete timed events, or a non-mutating legacy bar view."""
-    bars = chart.get("bars", [])
+    bars = _chart_bars(chart)
     if not 0 <= index < len(bars):
         return []
     bar = bars[index]
@@ -71,7 +79,7 @@ def bar_chord_events(chart: dict[str, Any], index: int) -> list[dict[str, Any]]:
     return [legacy]
 
 def has_valid_stored_events(chart: dict[str, Any], index: int) -> bool:
-    bars = chart.get("bars", [])
+    bars = _chart_bars(chart)
     if not (0 <= index < len(bars)):
         return False
     bar = bars[index]
@@ -156,9 +164,11 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
                     return beat_index - 1 + fraction
             span = beats[-1] - beats[-2]
             return len(beats) - 1 + (time - beats[-1]) / span if span > 0 else len(beats) - 1
-        return max(0.0, beat_position(event_start) - beat_position(bar_start)) * beat_scale
+        result = max(0.0, beat_position(event_start) - beat_position(bar_start)) * beat_scale
+        return result if math.isfinite(result) else 0.0
     tempo = _timing_tempo(chart)
-    return max(0.0, (event_start - bar_start) * tempo / 60.0)
+    result = max(0.0, (event_start - bar_start) * tempo / 60.0)
+    return result if math.isfinite(result) else 0.0
 
 def display_beat_offset(chart: dict[str, Any], bar_start: float, event_start: float,
                         beat_type: int | None = None, *, bar_end: float | None = None,
@@ -378,13 +388,15 @@ def export_repeat_count(value: Any) -> int:
 
 def render_txt(chart: dict[str, Any]) -> str:
     project_sections(chart)
+    title = chart.get("title")
+    title_text = "Untitled" if title is None else str(title)
     lines = [
-        chart.get("title", "Untitled"),
+        title_text,
         f"Key: {chart.get('key', 'C')}  Tempo: {chart.get('tempo', 120)}  Time: {chart.get('time_signature', '4/4')}",
         "",
     ]
     current_section = None
-    for bar_index, bar in enumerate(chart.get("bars", [])):
+    for bar_index, bar in enumerate(_chart_bars(chart)):
         section = bar.get("section") or "Section"
         section_id = bar.get('section_id') or section
         if section_id != current_section:
@@ -402,13 +414,15 @@ def render_txt(chart: dict[str, Any]) -> str:
                 for event in events)
         else:
             symbols = str(bar.get("chord", ""))
-        lines.append(f"{repeat_start} {bar.get('number', ''):>3}  {symbols:<24} {repeat_end}{lyric}")
+        number_text = "" if bar.get("number") is None else str(bar.get("number"))
+        lines.append(f"{repeat_start} {number_text:>3}  {symbols:<24} {repeat_end}{lyric}")
     lines.append("")
     return "\n".join(lines)
 
 def write_csv(chart: dict[str, Any], destination: Path) -> None:
     project_sections(chart)
-    has_timed_events = any(has_valid_stored_events(chart, index) for index, _ in enumerate(chart.get("bars", [])))
+    bars = _chart_bars(chart)
+    has_timed_events = any(has_valid_stored_events(chart, index) for index, _ in enumerate(bars))
     fields = ["number", "section", "chord", "lyrics", "start"]
     if has_timed_events:
         fields.append("end")
@@ -419,7 +433,7 @@ def write_csv(chart: dict[str, Any], destination: Path) -> None:
             fieldnames=fields,
         )
         writer.writeheader()
-        for index, bar in enumerate(chart.get("bars", [])):
+        for index, bar in enumerate(bars):
             base_row = {key: bar.get(key, "") for key in writer.fieldnames}
             base_row["repeat_end"] = export_repeat_count(bar.get("repeat_end")) or ""
             if not has_timed_events:
@@ -449,8 +463,9 @@ def render_musicxml(chart: dict[str, Any]) -> str:
 
     part = ET.SubElement(score, "part", id="P1")
     previous_meter = None
+    bars = _chart_bars(chart)
 
-    for index, bar in enumerate(chart.get("bars", []), start=1):
+    for index, bar in enumerate(bars, start=1):
         measure = ET.SubElement(part, "measure", number=_xml_text(bar.get("number", index)) or str(index))
         beats, beat_type, measure_beats = export_bar_meter(chart, bar)
         meter = (beats, beat_type)
@@ -492,7 +507,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
                 ET.SubElement(mark, "per-minute").text = value
                 ET.SubElement(direction, "sound", tempo=value)
 
-        previous = chart['bars'][index-2] if index > 1 else {}
+        previous = bars[index-2] if index > 1 else {}
         if bar.get('section') and (bar.get('section_id') or bar['section']) != (previous.get('section_id') or previous.get('section')):
             direction = ET.SubElement(measure, 'direction', placement='above')
             ET.SubElement(ET.SubElement(direction, 'direction-type'), 'rehearsal').text = _xml_text(bar['section'])
@@ -548,7 +563,8 @@ def _musicxml_symbol(symbol: str) -> str:
 
 
 def chord_to_harmony(symbol: str, key: str = "") -> ET.Element:
-    if (symbol or "").strip().lower() in {"n.c.", "nc", "no chord", "no-chord"}:
+    symbol = symbol if isinstance(symbol, str) else ""
+    if symbol.strip().lower() in {"n.c.", "nc", "no chord", "no-chord"}:
         harmony = ET.Element("harmony")
         # MusicXML 3.1 requires a root or function before kind. A no-chord
         # indication has no root; use the empty function rather than add a pitch.

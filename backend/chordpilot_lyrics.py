@@ -113,16 +113,14 @@ def verified_lyrics_source(result):
 
 
 def resolve_lyrics_device() -> str:
-    configured = os.environ.get("CHORDPILOT_TORCH_DEVICE", "").strip().lower()
-    if configured in {"cuda", "cpu"}:
-        return configured
-    try:
-        torch = __import__("torch")
-        if torch.cuda.is_available():
-            return "cuda"
-    except Exception:
-        pass
-    return "cpu"
+    return resolve_torch_device(probe_mb=128)
+
+
+def _is_cuda_or_fp16_error(exc: BaseException) -> bool:
+    if is_cuda_oom(exc):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("cuda", "cublas", "cudnn", "float16", "compute type"))
 
 
 def load_lyrics_audio(audio_path: Path) -> Any:
@@ -145,23 +143,38 @@ def transcribe_with_faster_whisper(
 ) -> tuple[list[dict[str, Any]], str]:
     module = __import__("faster_whisper", fromlist=["WhisperModel"])
     device = resolve_lyrics_device()
-    compute_type = "float16" if device == "cuda" else "int8"
-    try:
-        model = module.WhisperModel(model_name, device=device, compute_type=compute_type, local_files_only=True)
-        log(f"lyrics: using cached faster-whisper {model_name} model on {device.upper()}")
-    except Exception:
-        log(f"lyrics: cached faster-whisper {model_name} model missing; trying online download on {device.upper()}")
-        model = module.WhisperModel(model_name, device=device, compute_type=compute_type)
     audio = load_lyrics_audio(audio_path)
     if not isinstance(audio, str) and len(audio) == 0:
         return [], language
-    segments, info = model.transcribe(
-        audio,
-        beam_size=1,
-        vad_filter=True,
-        word_timestamps=False,
-        language=language or None,
-    )
+
+    def _run_on(run_device: str):
+        compute_type = "float16" if run_device == "cuda" else "int8"
+        try:
+            model = module.WhisperModel(model_name, device=run_device, compute_type=compute_type, local_files_only=True)
+            log(f"lyrics: using cached faster-whisper {model_name} model on {run_device.upper()}")
+        except Exception as exc:
+            if run_device == "cuda" and _is_cuda_or_fp16_error(exc):
+                raise
+            log(f"lyrics: cached faster-whisper {model_name} model missing; trying online download on {run_device.upper()}")
+            model = module.WhisperModel(model_name, device=run_device, compute_type=compute_type)
+        segs, info = model.transcribe(
+            audio,
+            beam_size=1,
+            vad_filter=True,
+            word_timestamps=False,
+            language=language or None,
+        )
+        return list(segs), info
+
+    try:
+        segments, info = _run_on(device)
+    except Exception as exc:
+        if device == "cuda" and _is_cuda_or_fp16_error(exc):
+            log(f"lyrics: faster-whisper CUDA failed ({exc}); retrying on CPU")
+            clear_cuda_cache()
+            segments, info = _run_on("cpu")
+        else:
+            raise
     detected_language = getattr(info, "language", None) or language or ""
     lines = []
     for segment in segments:
@@ -194,11 +207,23 @@ def transcribe_with_openai_whisper(
 ) -> tuple[list[dict[str, Any]], str]:
     whisper = __import__("whisper")
     device = resolve_lyrics_device()
-    model = whisper.load_model(model_name, device=device)
     audio = load_lyrics_audio(audio_path)
     if not isinstance(audio, str) and len(audio) == 0:
         return [], language
-    result = model.transcribe(audio, fp16=(device == "cuda"), verbose=False, language=language or None)
+
+    def _run_openai(run_device: str):
+        model = whisper.load_model(model_name, device=run_device)
+        return model.transcribe(audio, fp16=(run_device == "cuda"), verbose=False, language=language or None)
+
+    try:
+        result = _run_openai(device)
+    except Exception as exc:
+        if device == "cuda" and _is_cuda_or_fp16_error(exc):
+            log(f"lyrics: openai-whisper CUDA failed ({exc}); retrying on CPU")
+            clear_cuda_cache()
+            result = _run_openai("cpu")
+        else:
+            raise
     detected_language = str(result.get("language") or language or "")
     lines = []
     for segment in result.get("segments", []):
@@ -221,7 +246,7 @@ def transcribe_with_openai_whisper(
 
 
 def apply_lyrics_to_bars(bars: list[dict[str, Any]], lines: list[dict[str, Any]], duration: float) -> None:
-    if not bars:
+    if not bars or not isinstance(lines, list):
         return
 
     groups: list[list[str]] = [[] for _bar in bars]
@@ -259,7 +284,7 @@ def bar_index_at_time(bars: list[dict[str, Any]], seconds: float, duration: floa
             return index
     # The exact recording endpoint belongs to the last measure; a line
     # outside the analyzed chart must not be forced into an unrelated bar.
-    return len(bars) - 1 if bars and seconds == duration and seconds >= float(bars[-1].get("start", 0.0)) else None
+    return len(bars) - 1 if bars and seconds == duration and seconds >= float(bars[-1].get("start", 0.0) or 0.0) else None
 
 
 def lyrics_unavailable(error: str) -> dict[str, Any]:
