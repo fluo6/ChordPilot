@@ -22,10 +22,12 @@ const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
 const DEFAULT_SESSION_UPLOAD_LIMIT_BYTES = 96 * 1024 * 1024;
 
 function inlineFilename(name) {
-  return path.basename(String(name || "media"))
+  const leaf = String(name || "media").trim().split(/[\\/]/).pop();
+  const clean = leaf
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
     .replace(/[^\x20-\x7e]+/g, "-")
-    .replace(/"/g, "-") || "media";
+    .replace(/"/g, "-");
+  return !clean || clean === "." || clean === ".." ? "media" : clean;
 }
 
 // Keep guarded audio on the file descriptor that supplied its digest.
@@ -205,7 +207,8 @@ function audioExtension(name) {
 // Browser download names are Unicode strings, unlike the ASCII-only inline
 // header fallback above. Preserve song-title dots and accidentals.
 function downloadTitle(value, fallback = "chordpilot-export") {
-  return String(value || fallback).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
+  const raw = typeof value === "string" ? value.toWellFormed() : "";
+  return (raw || fallback).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
     .trim().replace(/[. ]+$/, "") || fallback;
 }
 
@@ -374,6 +377,9 @@ function createWebApp({
   }
 
   async function beginPublicationGuard(media, expected, expectedTrackHash) {
+    if (expected != null && (typeof expected !== "string" || !/^[a-f0-9]{64}$/i.test(expected))) {
+      throw new HttpError(400, "INVALID_MEDIA_FINGERPRINT", "Recording fingerprint is invalid.");
+    }
     const sourceError = () => media.kind === "source"
       ? new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.")
       : new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
@@ -448,11 +454,13 @@ function createWebApp({
       Connection: "keep-alive",
       "Content-Type": "text/event-stream"
     });
+    if (req.method === "HEAD") { res.end(); return; }
 
     const unsubscribe = logBroker.subscribe((message) => {
       res.write(`event: log\ndata: ${JSON.stringify(message)}\n\n`);
     });
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 20_000);
+    heartbeat.unref?.();
     let closed = false;
     const cleanup = () => {
       if (closed) return;
@@ -500,7 +508,10 @@ function createWebApp({
     upload.single("audio")(req, res, (error) => {
       if (error) {
         removeTempFile(req.file?.path);
-        next(error);
+        const known = error instanceof HttpError || error instanceof multer.MulterError || error?.code === "INVALID_STUDY"
+          || typeof error?.code === "string";
+        next(known || req.aborted ? error
+          : new HttpError(400, "INVALID_UPLOAD", "Upload exactly one audio file in the audio field."));
         return;
       }
       next();
@@ -720,6 +731,10 @@ function createWebApp({
   }));
 
   app.post("/api/analyze", asyncRoute(async (req, res) => {
+    const mode = req.body?.mode === undefined ? "fast" : req.body.mode;
+    if (mode !== "fast" && mode !== "high-quality") throw new HttpError(400, "INVALID_STUDY", "Analysis mode must be fast or high-quality.");
+    const options = req.body?.options === undefined ? {} : req.body.options;
+    if (!options || typeof options !== "object" || Array.isArray(options)) throw new HttpError(400, "INVALID_STUDY", "Analysis settings must be an object.");
     const media = await resolveMedia(req.body?.mediaId);
     if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
     const queuedAt = Date.now();
@@ -741,8 +756,8 @@ function createWebApp({
         try {
           const result = await services.analyze({
             audioPath: current.path,
-            mode: req.body?.mode || "fast",
-            options: req.body?.options || {},
+            mode,
+            options,
             expectedSourceHash: guard.expectedSourceHash
           });
           // The backend derives a title from its input filename. Uploaded
@@ -862,7 +877,7 @@ function createWebApp({
     });
   }, asyncRoute(async (req, res) => {
     if (req.aborted || res.destroyed) return;
-    const format = String(req.body?.format || "").toLowerCase();
+    const format = (typeof req.body?.format === "string" ? req.body.format : "").toLowerCase();
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
@@ -896,7 +911,7 @@ function createWebApp({
   }));
 
   app.post("/api/exports/audio", asyncRoute(async (req, res) => {
-    const format = String(req.body?.format || "").toLowerCase();
+    const format = (typeof req.body?.format === "string" ? req.body.format : "").toLowerCase();
     if (!AUDIO_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_AUDIO_FORMAT", "Unsupported audio export format.");
     }
@@ -950,6 +965,8 @@ function createWebApp({
     if (stable.status >= 500) {
       console.error("Server error:", error);
     }
+    res.removeHeader("Content-Disposition");
+    res.type("application/json");
     res.status(stable.status).json({ error: { code: stable.code, message: stable.message } });
   });
 

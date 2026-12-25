@@ -55,9 +55,10 @@ def validate_segments(segments, duration):
 
 def project_sections(chart):
     structure = chart.get('structure')
-    if not isinstance(structure, dict) or structure.get('version') != 1:
+    if not isinstance(structure, dict) or type(structure.get('version')) is not int or structure.get('version') != 1:
         return chart
-    analysis = structure.get('analysis') or {}
+    analysis = structure.get('analysis')
+    analysis = analysis if isinstance(analysis, dict) else {}
     rows = structure.get('manual_segments')
     if rows is None:
         rows = analysis.get('segments')
@@ -68,9 +69,14 @@ def project_sections(chart):
     if mode not in ('roles', 'groups', 'mixed'):
         mode = ('mixed' if any(r.get('label') for r in (structure.get('manual_segments') or []))
                 else 'roles' if any(r.get('role') for r in rows) else 'groups')
-    for index, bar in enumerate(chart.get('bars', [])):
+    bars = chart.get('bars')
+    if not isinstance(bars, list):
+        return chart
+    for index, bar in enumerate(bars):
+        if not isinstance(bar, dict):
+            continue
         time = 0 if index == 0 else bar.get('start', 0)
-        row = next((r for r in rows if r['start'] <= time < r['end'] or time == duration == r['end']), None)
+        row = next((r for r in rows if r['start'] <= time < r['end'] or time == duration == r['end']), None) if _finite_number(time) else None
         role = (row.get('role') or '').replace('_', ' ').capitalize() if row else ''
         if row and mode == 'roles':
             bar['section'] = role or 'Unclassified'
@@ -175,7 +181,8 @@ def analyze_structure_audio(audio, sr, grid=None, grouping=True):
     analysis = result['analysis'];analysis['engine'] = STRUCTURE_VERSION
     if not len(audio):
         analysis['status'] = 'insufficient_evidence';return result
-    raw = [bar.get('start') for bar in grid.get('bars',[]) if isinstance(bar,dict)]
+    raw_bars = grid.get('bars')
+    raw = [bar.get('start') for bar in (raw_bars if isinstance(raw_bars, list) else []) if isinstance(bar,dict)]
     valid_grid = bool(raw) and len(raw) <= 2048 and all(_finite_number(t) and 0 <= t < duration for t in raw) and all(a < b for a,b in zip(raw,raw[1:]))
     if valid_grid:
         edges = sorted(set([0., *raw, duration]))
@@ -250,7 +257,8 @@ def analyze_structure(path, grid=None, grouping=True):
     path = Path(path)
     # Only automatic evidence enters this cache, never the caller's manual map.
     safe_grid = {key:grid[key] for key in ('duration','bars','bar_alignment') if key in (grid or {})} if isinstance(grid,dict) else {}
-    safe_grid['bars'] = [{'start':bar.get('start')} for bar in safe_grid.get('bars',[]) if isinstance(bar,dict)]
+    raw_bars = safe_grid.get('bars')
+    safe_grid['bars'] = [{'start':bar.get('start')} for bar in (raw_bars if isinstance(raw_bars, list) else []) if isinstance(bar,dict)]
     mode = f'structure-{STRUCTURE_VERSION}-{options_cache_suffix({**safe_grid,"grouping":grouping})}'
     source_key = cache_key(path)
     cached = read_analysis_cache(path,mode,source_key=source_key)

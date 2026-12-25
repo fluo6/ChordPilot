@@ -4,7 +4,9 @@ function transposeModulo(value, base = 12) {
 
 function wrapTransposeOffset(offset) {
   const value = Number(offset);
-  return Number.isInteger(value) ? value % 12 || 0 : 0;
+  if (!Number.isInteger(value)) return 0;
+  const upward = transposeModulo(value, 12);
+  return upward > 6 ? upward - 12 : upward;
 }
 
 function transposeNormalizePitchName(note) {
@@ -241,7 +243,10 @@ function transposeChordText(symbol, semitones) {
   if (!text || offset === 0 || /^\s*(N\.?C\.?|\/)\s*$/i.test(text)) {
     return text;
   }
-  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b♯♭]?)(?=$|[\s)\]}|,;/:+0-9#bo°øΔ−–-]|m|M|a|d|s)/g, (_match, prefix, root, accidental) => {
+  return text.replace(/(^|[\s(\[{/|,;])([A-Ga-g])([#b♯♭]?)(?=$|[\s()\]}|,;/:+0-9#bo°øΔ−–-]|m|M|a|d|s)/g, (match, prefix, root, accidental, offsetIndex) => {
+    if (root === root.toLowerCase() && (prefix === "(" || /^(?:add|aug|dim|b\d)/i.test(text.slice(offsetIndex + prefix.length)))) {
+      return match;
+    }
     const transposed = transposePitchName(`${root.toUpperCase()}${accidental || ""}`, semitones);
     return `${prefix}${transposed}`;
   });

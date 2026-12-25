@@ -114,12 +114,16 @@ function handleKeyboardShortcut(event) {
     selectRelativeBar(1);
   } else if ((key === "=" || key === "+") && canEditChartFromKeyboard()) {
     event.preventDefault();
-    if (!changeKeyWithAudioPreview(() => changeChartKey(1))) {
+    if (hasChart()) {
+      changeKeyWithAudioPreview(() => changeChartKey(1));
+    } else {
       setTimelineZoom(state.timelineZoom + 0.5);
     }
   } else if ((key === "-" || key === "_") && canEditChartFromKeyboard()) {
     event.preventDefault();
-    if (!changeKeyWithAudioPreview(() => changeChartKey(-1))) {
+    if (hasChart()) {
+      changeKeyWithAudioPreview(() => changeChartKey(-1));
+    } else {
       setTimelineZoom(state.timelineZoom - 0.5);
     }
   } else if (key === "0" && !event.ctrlKey) {

@@ -125,7 +125,7 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
                     ffmpeg, "-y", "-v", "error", "-xerror", "-abort_on", "empty_output_stream", "-i", str(source),
                     "-ac", str(channels), "-ar", str(rate), "-sample_fmt", "s16", str(output),
                 ]
-                completed = subprocess.run(command, capture_output=True, text=True)
+                completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
                 if completed.returncode != 0:
                     message = (completed.stderr or completed.stdout or "ffmpeg decode failed").strip()
                     raise RuntimeError(message)
@@ -142,14 +142,18 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
         audio = audio.mean(axis=1)
 
     audio = np.asarray(audio, dtype=np.float32)
+    if len(audio) and not np.isfinite(audio).all():
+        audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
     if sr != target_sr and len(audio):
         gcd = math.gcd(int(sr), int(target_sr))
         audio = signal.resample_poly(audio, target_sr // gcd, sr // gcd).astype(np.float32)
+        if not np.isfinite(audio).all():
+            audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
         sr = target_sr
 
     if len(audio):
         peak = float(np.max(np.abs(audio)))
-        if peak > 1.0:
+        if math.isfinite(peak) and peak > 1.0:
             audio = audio / peak
 
     return audio, sr
@@ -193,6 +197,9 @@ def waveform_peaks(path: Path, bins: int | None = None) -> list[float]:
 def pcm_to_float(data: Any, np: Any) -> Any:
     if np.issubdtype(data.dtype, np.floating):
         return data.astype(np.float32)
+    if np.issubdtype(data.dtype, np.unsignedinteger):
+        mid = float(1 << (data.dtype.itemsize * 8 - 1))
+        return (data.astype(np.float32) - mid) / mid
     if np.issubdtype(data.dtype, np.integer):
         limit = max(abs(np.iinfo(data.dtype).min), np.iinfo(data.dtype).max)
         return data.astype(np.float32) / float(limit)

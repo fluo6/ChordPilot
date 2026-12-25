@@ -271,7 +271,7 @@ test("copyExistingLyricsToBars ignores stale generated lyric timestamps and prep
     elements: {
       chartPreview: {
         clientWidth: 800,
-        querySelector: sel => (sel === ".numbered-chart-warning" ? { textContent: "Could not prepare" } : null),
+        querySelector: sel => (sel === ".numbered-chart-error" ? { textContent: "Could not prepare" } : null),
         style: { setProperty() {}, getPropertyValue: () => "" }
       }
     },

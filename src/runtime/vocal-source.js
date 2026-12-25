@@ -118,7 +118,11 @@ async function identicalAudio(lead, vocals, size, mixSize) {
 }
 
 async function usableLeadFile(lead, vocals) {
-  if (typeof lead !== "string" || !lead || (vocals && path.resolve(lead) === path.resolve(vocals))) return false;
+  const fold = value => {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" || process.platform === "darwin" ? resolved.toLowerCase() : resolved;
+  };
+  if (typeof lead !== "string" || !lead || (vocals && fold(lead) === fold(vocals))) return false;
   try {
     const file = fs.lstatSync(lead, {bigint:true});
     if (!file.isFile() || file.size === 0n) return false;

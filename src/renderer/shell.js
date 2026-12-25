@@ -50,15 +50,19 @@ function tooltipTargetFrom(eventTarget) {
     return null;
   }
   const title = target.getAttribute("title");
-  if (title) {
-    target.dataset.tooltip = title;
-    // A tooltip is a description, not a replacement for a visible or
-    // associated label. Supply a name only for an otherwise unnamed icon button.
-    const button = target.tagName === "BUTTON" || target.getAttribute("role") === "button";
-    const unnamedField = ["INPUT","SELECT","TEXTAREA"].includes(target.tagName) &&
-      target.labels?.length === 0 && !target.getAttribute("placeholder") && !["button","submit","reset"].includes(target.type);
-    if (((button && !target.textContent?.trim()) || unnamedField) && !target.getAttribute("aria-label") && !target.getAttribute("aria-labelledby")) {
-      target.setAttribute("aria-label", title);
+  if (title !== null) {
+    if (title) {
+      target.dataset.tooltip = title;
+      // A tooltip is a description, not a replacement for a visible or
+      // associated label. Supply a name only for an otherwise unnamed icon button.
+      const button = target.tagName === "BUTTON" || target.getAttribute("role") === "button";
+      const unnamedField = ["INPUT","SELECT","TEXTAREA"].includes(target.tagName) &&
+        target.labels?.length === 0 && !target.getAttribute("placeholder") && !["button","submit","reset"].includes(target.type);
+      if (((button && !target.textContent?.trim()) || unnamedField) && !target.getAttribute("aria-label") && !target.getAttribute("aria-labelledby")) {
+        target.setAttribute("aria-label", title);
+      }
+    } else {
+      delete target.dataset.tooltip;
     }
     target.removeAttribute("title");
   }
@@ -927,9 +931,9 @@ function updateButtons() {
   elements.mergeBarBtn.disabled = !chartReady || state.selectedIndex < 0 || state.selectedIndex >= state.chart.bars.length - 1;
   if (elements.splitChordEventBtn && elements.mergeChordEventsBtn) {
     const selectedEvents = chartReady && state.selectedIndex >= 0 ? barChordEvents(state.chart.bars[state.selectedIndex], barEndTime(state.selectedIndex)) : [];
-    const selectedEventIndex = Math.max(0, Number(state.selectedChordEventIndex) || 0);
-    elements.splitChordEventBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length || (selectedEvents[selectedEventIndex]?.end - selectedEvents[selectedEventIndex]?.start) < 0.1;
-    elements.mergeChordEventsBtn.disabled = !chartReady || selectedEventIndex >= selectedEvents.length - 1;
+    const selectedEventIndex = selectedEvents.length ? Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, selectedEvents.length - 1)) : 0;
+    elements.splitChordEventBtn.disabled = !chartReady || !selectedEvents.length || (selectedEvents[selectedEventIndex]?.end - selectedEvents[selectedEventIndex]?.start) < 0.1;
+    elements.mergeChordEventsBtn.disabled = !chartReady || !selectedEvents.length || selectedEventIndex >= selectedEvents.length - 1;
   }
   elements.deleteBarBtn.disabled = !chartReady || state.selectedIndex < 0;
   const canReanalyze = Boolean(state.audio?.path) && state.audio.exists !== false && !state.isAnalyzing && !state.drumBusy && !state.melodyBusy && !state.study?.busy;

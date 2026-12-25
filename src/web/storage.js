@@ -20,21 +20,22 @@ class StorageError extends Error {
 
 function assertContained(parent, candidate) {
   const relative = path.relative(path.resolve(parent), path.resolve(candidate));
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new StorageError("PATH_OUTSIDE_DATA_ROOT", "Stored file is outside the ChordPilot data root.");
   }
 }
 
 function assertUuid(id, label = "media") {
-  if (!UUID_PATTERN.test(String(id || ""))) {
+  if (typeof id !== "string" || !UUID_PATTERN.test(id)) {
     throw new StorageError(`INVALID_${label.toUpperCase()}_ID`, `Invalid ${label} ID.`);
   }
   return String(id);
 }
 
 function sanitizeName(value, fallback = "media") {
-  const name = path.basename(String(value || "").trim()).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-").trim();
-  return name || fallback;
+  const leaf = String(value || "").trim().split(/[\\/]/).pop();
+  const name = leaf.replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-").trim();
+  return !name || name === "." || name === ".." ? fallback : name;
 }
 
 function extensionFor(name, fallback = "bin") {
@@ -417,6 +418,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     } catch (_error) {
       throw new StorageError("INVALID_MEDIA_METADATA", "Stored media metadata is invalid.");
     }
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      throw new StorageError("INVALID_MEDIA_METADATA", "Stored media metadata is invalid.");
+    }
     const extension = normalizeExtension(stored.extension);
     const expectedFilename = extension === "json" ? `${mediaId}.data.json` : `${mediaId}.${extension}`;
     if (
@@ -635,11 +639,10 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       throw new StorageError("SOURCE_FILE_MISSING", "The source media file is unavailable.");
     }
     const sourceExtension = extensionFor(sourcePath);
-    let resolvedOriginalName = originalName || path.basename(sourcePath);
-    if (!path.extname(resolvedOriginalName) && sourceExtension && sourceExtension !== "bin") {
-      resolvedOriginalName = `${resolvedOriginalName}.${sourceExtension}`;
+    let name = sanitizeName(originalName || path.basename(sourcePath), "media");
+    if (!path.extname(name) && sourceExtension && sourceExtension !== "bin") {
+      name = `${name}.${sourceExtension}`;
     }
-    const name = sanitizeName(resolvedOriginalName, "media");
     const extension = extensionFor(name, sourceExtension);
     const tempPath = createTempPath(`.${extension}.part`);
     let expectedContentHash = null;

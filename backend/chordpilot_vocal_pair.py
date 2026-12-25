@@ -27,10 +27,14 @@ def vocal_context(session_path):
         raise ValueError("Choose a saved session JSON file.")
     session_bytes = session_path.read_bytes()
     session = json.loads(session_bytes)
+    if not isinstance(session, dict) or not isinstance(session.get("chart"), dict):
+        raise ValueError("Choose a saved session JSON file.")
     chart = session["chart"]
-    bundle = chart["stems"]
-    combined = [stem for stem in bundle["stems"] if stem.get("name") == "vocals"]
-    if not bundle.get("ok") or len(combined) != 1:
+    bundle = chart.get("stems")
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("stems"), list):
+        raise ValueError("This session needs exactly one registered combined vocals stem.")
+    combined = [stem for stem in bundle["stems"] if isinstance(stem, dict) and stem.get("name") == "vocals"]
+    if not bundle.get("ok") or len(combined) != 1 or not isinstance(combined[0].get("path"), str):
         raise ValueError("This session needs exactly one registered combined vocals stem.")
     src = Path(combined[0]["path"])
     if not src.is_absolute():
@@ -39,10 +43,13 @@ def vocal_context(session_path):
     if digest is not None:
         if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest) or sha(src) != digest.lower():
             raise ValueError("The registered combined vocals changed; reopen or prepare the original take.")
-    extras = bundle.get("extra_stems", [])
-    lanes = bundle.get("manifest", {}).get("lanes", [])
-    if (any(stem.get("name") in ROLES for stem in [*bundle["stems"], *extras])
-            or any(lane.get("id") in ROLES for lane in lanes)):
+    raw_extras = bundle.get("extra_stems")
+    extras = raw_extras if isinstance(raw_extras, list) else []
+    manifest_obj = bundle.get("manifest")
+    raw_lanes = manifest_obj.get("lanes") if isinstance(manifest_obj, dict) else []
+    lanes = raw_lanes if isinstance(raw_lanes, list) else []
+    if (any(isinstance(stem, dict) and stem.get("name") in ROLES for stem in [*bundle["stems"], *extras])
+            or any(isinstance(lane, dict) and lane.get("id") in ROLES for lane in lanes)):
         raise ValueError("This session already contains an isolated vocal role; left unchanged.")
     return session_bytes, session, bundle, src, extras
 
@@ -61,8 +68,10 @@ def import_pair(session_path, pair_root, output, *, expected_session=None, cance
     if manifest_path.stat().st_size > 16_384:
         raise ValueError("Unexpected prepared-pair manifest size.")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if (manifest["schema"] != 1 or manifest["estimate"] is not True
-            or manifest["source_role"] != "vocals" or set(manifest["stems"]) != set(ROLES)):
+    if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1
+            or manifest.get("estimate") is not True or manifest.get("source_role") != "vocals"
+            or not isinstance(manifest.get("stems"), dict) or set(manifest["stems"]) != set(ROLES)
+            or not isinstance(manifest.get("source"), dict)):
         raise ValueError("Expected a version 1 prepared vocal pair.")
     spec = manifest["source"]
     source, source_sha = read_prepared_source(src)

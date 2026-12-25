@@ -43,7 +43,7 @@ function numberedChartSystem(group, measures, key, width) {
         upperDots = Math.max(upperDots, pitch.octave);lowerDots = Math.max(lowerDots, -pitch.octave);
       }
     });
-    const chordModel = chordBeatLayout(measure.bar, measure.end, { ...state.chart, time_signature: measure.bar.time_signature || state.chart.time_signature }, []);
+    const chordModel = chordBeatLayout(measure.bar, measure.end, state.chart, []);
     const changes = measure.chords.map(chord => ({ ...chord, unit: chartBeatAtTime(chord.start, chordModel) * model.unitDenominator / model.beatValue }));
     changes.forEach(chord => points.add(Math.max(0, Math.min(model.totalUnits, chord.unit))));
     const offsets = [...points].sort((a, b) => a - b), weights = [0];
@@ -164,7 +164,7 @@ function renderNumberedChart(container) {
   melodyControls(header);sheet.append(header);
   sheet.append(text('p', 'Dots above/below = octave · underlines = shorter notes · 0 = rest · – = sustain · boxed symbols = chords. Uses the same estimated vocal melody as Lead Sheet.', 'numbered-chart-legend'));
   if (!chart.melody?.ok) { sheet.append(text('p', 'Select Analyse Melody to create the numbered lead sheet.'));return; }
-  if (!key) { sheet.append(text('p', 'A valid song key is required so the number pitches are unambiguous. Select a key in Song settings.', 'numbered-chart-warning'));return; }
+  if (!key) { sheet.append(text('p', 'A valid song key is required so the number pitches are unambiguous. Select a key in Song settings.', 'numbered-chart-warning numbered-chart-error'));return; }
   try {
     const fixture = AlphaTabScore.buildFixture('melody'), issues = [];
     fixture.measures.forEach(measure => {
@@ -197,6 +197,6 @@ function renderNumberedChart(container) {
       sheet.append(system);lastSection = sectionKey;
     });
   } catch (error) {
-    sheet.append(text('p', `Could not prepare the numbered melody: ${error.message}. The original notes are retained; review the Lead Sheet and melody evidence.`, 'numbered-chart-warning'));
+    sheet.append(text('p', `Could not prepare the numbered melody: ${error.message}. The original notes are retained; review the Lead Sheet and melody evidence.`, 'numbered-chart-warning numbered-chart-error'));
   }
 }

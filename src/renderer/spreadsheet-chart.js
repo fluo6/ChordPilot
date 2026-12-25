@@ -41,7 +41,7 @@ function spreadsheetChartModel(options = state.spreadsheetChart) {
   const measures = chart.bars.map((bar, index) => {
     const signature = bar.time_signature || chart.time_signature || '4/4';
     const fullBeats = Math.max(1, Math.min(32, parseInt(signature, 10) || 4));
-    const model = chordBeatLayout(bar, barEndTime(index), { ...chart, time_signature: signature }, chordEventsForBar(index));
+    const model = chordBeatLayout(bar, barEndTime(index), chart, chordEventsForBar(index));
     const leading = fullBeats - model.beats;
     const cells = Array.from({ length: Math.ceil(fullBeats / settings.beatsPerCell) }, (_, cell) => {
       const offset = cell * settings.beatsPerCell, end = Math.min(fullBeats, offset + settings.beatsPerCell);

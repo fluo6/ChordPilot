@@ -9,25 +9,48 @@ function createSessionFiles({ dialog, getWindow, getServices, preferencesPath, f
   ];
   let lastFolder;
   let openRequest = 0;
-  try { lastFolder = JSON.parse(fs.readFileSync(preferencesPath, "utf8")).lastSessionFolder; } catch (_) {}
+  const approvedPaths = new Set();
+  const pathKey = value => {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" || process.platform === "darwin" ? resolved.toLowerCase() : resolved;
+  };
+  try {
+    const prefs = JSON.parse(fs.readFileSync(preferencesPath, "utf8"));
+    lastFolder = prefs.lastSessionFolder;
+    if (Array.isArray(prefs.approvedSessionPaths)) {
+      for (const entry of prefs.approvedSessionPaths) {
+        if (typeof entry === "string" && entry) approvedPaths.add(pathKey(entry));
+      }
+    }
+  } catch (_) {}
 
   function folder() {
     try { if (lastFolder && fs.statSync(lastFolder).isDirectory()) return lastFolder; } catch (_) {}
     return fallbackFolder;
   }
 
-  function rememberFolder(file) {
-    lastFolder = path.dirname(file);
+  function persistPreferences() {
     try {
       fs.mkdirSync(path.dirname(preferencesPath), { recursive: true });
-      fs.writeFileSync(preferencesPath, JSON.stringify({ lastSessionFolder: lastFolder }), "utf8");
+      fs.writeFileSync(preferencesPath, JSON.stringify({
+        lastSessionFolder: lastFolder,
+        approvedSessionPaths: [...approvedPaths].slice(-100)
+      }), "utf8");
     } catch (error) {
       console.warn("Could not remember the session folder:", error.message);
     }
   }
 
-  async function save(session, options = {}) {
-    let file = options.saveAs ? null : options.path;
+  function rememberFolder(file) {
+    lastFolder = path.dirname(file);
+    approvedPaths.add(pathKey(file));
+    persistPreferences();
+  }
+
+  async function save(session, rawOptions) {
+    const options = rawOptions && typeof rawOptions === "object" ? rawOptions : {};
+    const requestedPath = !options.saveAs && typeof options.path === "string" && options.path ? options.path : null;
+    let file = requestedPath && approvedPaths.has(pathKey(requestedPath)) ? requestedPath : null;
     if (!file) {
       const title = session?.chart?.title || session?.audio?.name || "chordpilot-session";
       const result = await dialog.showSaveDialog(getWindow(), {
@@ -56,9 +79,14 @@ function createSessionFiles({ dialog, getWindow, getServices, preferencesPath, f
   }
 
   async function readCurrent(file, request) {
+    if (typeof file !== "string" || !file.trim()) return null;
     const current = () => request === openRequest;
     const result = await getServices().readSessionFile(file, { shouldCommit: current });
-    return current() ? result : null;
+    if (result && current()) {
+      approvedPaths.add(pathKey(file));
+      return result;
+    }
+    return null;
   }
 
   function openPath(file) {

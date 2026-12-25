@@ -158,7 +158,10 @@ def _clock(chart, bars, name="Tempo"):
 
     def tick_at(seconds):
         segment = bisect_right(moments, seconds) - 1
-        tick = ticks[segment] + round((seconds - moments[segment]) * PPQ * 1_000_000 / micros[segment])
+        delta = (seconds - moments[segment]) * (PPQ * 1_000_000 / micros[segment])
+        if not isfinite(delta):
+            raise ValueError("MIDI event spacing exceeds the file format limit.")
+        tick = ticks[segment] + round(delta)
         return min(tick, ticks[segment + 1]) if segment + 1 < len(ticks) else tick
 
     events = [(0, 0, _meta(3, name.encode("ascii")))]

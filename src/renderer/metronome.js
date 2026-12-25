@@ -178,8 +178,9 @@ function scheduleMetronomeTicks() {
     return;
   }
 
-  const mediaTime = Number(elements.audioPlayer.currentTime) || 0;
-  const playbackRate = Math.max(0.05, Number(elements.audioPlayer.playbackRate || state.playbackRate) || 1);
+  const tempoRate = Math.max(0.05, Number(state.audioPreview?.tempoRate) || 1);
+  const mediaTime = (Number(elements.audioPlayer.currentTime) || 0) * tempoRate;
+  const playbackRate = Math.max(0.05, Number(elements.audioPlayer.playbackRate || state.playbackRate) || 1) * tempoRate;
   const mediaLookahead = (METRONOME_LOOKAHEAD_SECONDS + METRONOME_INTERVAL_MS / 1000) * playbackRate;
   const ticks = collectMetronomeTicks(mediaTime - 0.02, mediaTime + mediaLookahead);
 
