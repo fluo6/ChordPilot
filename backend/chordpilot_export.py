@@ -105,7 +105,16 @@ def has_valid_stored_events(chart: dict[str, Any], index: int) -> bool:
 
 def chart_bar_end(chart: dict[str, Any], index: int) -> float:
     events = bar_chord_events(chart, index)
-    return float(events[-1]["end"]) if events else float(chart.get("duration", 0) or 0)
+    if events:
+        return float(events[-1]["end"])
+    raw = chart.get("duration", 0) or 0
+    if isinstance(raw, bool):
+        return 0.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
 
 def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: float,
                           beat_type: int | None = None, *, bar_end: float | None = None,

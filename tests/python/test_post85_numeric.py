@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from chordpilot_common import normalize_analysis_options, clamp_number
 from chordpilot_study import validate_range
-from chordpilot_export import render_musicxml, render_txt, write_csv
+from chordpilot_export import chart_bar_end, render_musicxml, render_txt, write_csv
 import tempfile
 
 class MalformedNumbers(unittest.TestCase):
@@ -49,6 +49,17 @@ class MalformedNumbers(unittest.TestCase):
             root=ET.fromstring(render_musicxml({**chart,'tempo':invalid}))
             self.assertIsNone(root.find('.//metronome'))
             self.assertIsNone(root.find('.//sound'))
+
+    def test_booleans_and_malformed_durations_fail_closed(self):
+        baseline = normalize_analysis_options()
+        for flag in (True, False):
+            self.assertEqual(normalize_analysis_options({'min_bpm': flag, 'analysis_start': flag, 'tail_reduction': flag}), baseline)
+            with self.assertRaisesRegex(ValueError, 'valid start and end'):
+                validate_range(flag, 2, 3)
+            with self.assertRaisesRegex(ValueError, 'valid start and end'):
+                validate_range(0, flag, 3)
+        for bad in (10**400, float('nan'), float('inf'), 'bad', True):
+            self.assertEqual(chart_bar_end({'duration': bad, 'bars': []}, 0), 0.0)
 
 if __name__=='__main__':
     unittest.main()

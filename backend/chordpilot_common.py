@@ -202,6 +202,8 @@ def try_import(name: str) -> Any | None:
         return None
 
 def clamp_number(value: Any, fallback: float, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool):
+        return fallback
     try:
         numeric = float(value)
     except Exception:
