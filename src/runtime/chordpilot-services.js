@@ -15,6 +15,30 @@ function pathToFileUrl(filePath) {
   return pathToFileURL(path.resolve(String(filePath || ""))).href;
 }
 
+function pathKey(value) {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" || process.platform === "darwin" ? resolved.toLowerCase() : resolved;
+}
+
+function renameWithWindowsRetry(source, destination) {
+  const attempts = process.platform === "win32" ? 4 : 1;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      fs.renameSync(source, destination);
+      return;
+    } catch (error) {
+      if (i + 1 >= attempts || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1));
+    }
+  }
+}
+
+function safeRemoveSync(target, options = {}) {
+  try {
+    fs.rmSync(target, { force: true, maxRetries: 5, retryDelay: 50, ...options });
+  } catch (_) { /* Best-effort cleanup on Windows transient locks. */ }
+}
+
 // Keep desktop saves in invocation order even when an earlier session is much larger.
 function writeFileAtomicallySync(destination, data, beforePublish = () => {}) {
   const temporaryPath = path.join(path.dirname(destination), `.chordpilot-${crypto.randomUUID()}.part`);
@@ -26,9 +50,9 @@ function writeFileAtomicallySync(destination, data, beforePublish = () => {}) {
       fs.closeSync(handle);
     }
     beforePublish();
-    fs.renameSync(temporaryPath, destination);
+    renameWithWindowsRetry(temporaryPath, destination);
   } catch (error) {
-    fs.rmSync(temporaryPath, { force: true });
+    safeRemoveSync(temporaryPath);
     throw error;
   }
 }
@@ -124,11 +148,13 @@ function buildAudioPreviewFilter(semitones, tempoRate) {
 }
 
 function safeFileName(value, fallback = "audio") {
-  return (
-    String(value || fallback)
-      .replace(/[<>:"/\\|?*]+/g, "-")
-      .trim() || fallback
-  );
+  let clean = String(value || fallback)
+    .replace(/[\x00-\x1f<>:"/\\|?*]+/g, "-")
+    .trim()
+    .replace(/[. ]+$/, "");
+  if (!clean || clean === "." || clean === "..") return fallback;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(clean)) clean = `_${clean}`;
+  return clean;
 }
 
 function normalizeYoutubeUrl(rawUrl) {
@@ -139,6 +165,9 @@ function normalizeYoutubeUrl(rawUrl) {
 
   try {
     const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      throw new Error("Only YouTube links are supported.");
+    }
     const host = url.hostname.toLowerCase();
     const isYoutubeHost =
       host === "youtube.com" ||
@@ -264,6 +293,18 @@ function createChordPilotServices({
   const log = emitLog || (() => {});
   const get = httpsGet || https.get;
   const previews = new Set();
+  const activeChildren = new Set();
+  function trackSpawn(command, args, options) {
+    const child = spawn(command, args, options);
+    if (child && typeof child.once === "function") {
+      activeChildren.add(child);
+      const untrack = () => activeChildren.delete(child);
+      child.once("exit", untrack);
+      child.once("close", untrack);
+      child.once("error", untrack);
+    }
+    return child;
+  }
   const studySourcePaths = new Map();
   const registeredTakeHashes = new WeakMap();
   const studySourceUpdates = new Map();
@@ -337,7 +378,7 @@ function createChordPilotServices({
     }
 
     return new Promise((resolve) => {
-      const child = spawn(
+      const child = trackSpawn(
         ffmpegPath,
         [
           "-hide_banner",
@@ -352,12 +393,13 @@ function createChordPilotServices({
         { windowsHide: true },
       );
 
-      let stdout = "";
+      const chunks = [];
       child.stdout.on("data", (chunk) => {
-        stdout += chunk.toString();
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       });
       child.on("error", () => resolve({}));
       child.on("close", () => {
+        const stdout = Buffer.concat(chunks).toString("utf8");
         const tags = {};
         stdout.split(/\r?\n/).forEach((line) => {
           if (!line || line.startsWith(";") || line.startsWith("[")) {
@@ -408,7 +450,7 @@ function createChordPilotServices({
         }
       };
       try {
-        const child = spawn(
+        const child = trackSpawn(
           ffmpegPath,
           ["-y", "-hide_banner", "-loglevel", "error", "-i", filePath,
             "-an", "-map", "0:v:0", "-frames:v", "1", temporary],
@@ -546,7 +588,7 @@ function createChordPilotServices({
 
     log(`youtube: starting download with ${ytDlpPath}`);
     return new Promise((resolve, reject) => {
-      const child = spawn(ytDlpPath, args, {
+      const child = trackSpawn(ytDlpPath, args, {
         env: {
           ...configuredEnv,
           TEMP: outputDir,
@@ -653,9 +695,10 @@ function createChordPilotServices({
     );
     const filter = buildAudioPreviewFilter(cleanSemitones, cleanTempoRate);
 
+    previews.add(outputPath);
     try {
       await new Promise((resolve, reject) => {
-        const child = spawn(ffmpegPath, [
+        const child = trackSpawn(ffmpegPath, [
           "-y", "-hide_banner", "-loglevel", "error",
           "-xerror", "-abort_on", "empty_output_stream",
           "-i", sourcePath, "-vn", "-af", filter,
@@ -721,7 +764,7 @@ function createChordPilotServices({
     const stagedPath = path.join(staging, `track.${extension}`);
     try {
       await new Promise((resolve, reject) => {
-        const child = spawn(
+        const child = trackSpawn(
           ffmpegPath,
           // A damaged input can otherwise exit successfully with only a prefix of the track.
           ["-y", "-hide_banner", "-loglevel", "error", "-xerror", "-abort_on", "empty_output_stream",
@@ -743,10 +786,10 @@ function createChordPilotServices({
       }
       await verify();
       assertExportDestination(destinationPath, [inputPath, ...(Array.isArray(protectedPaths) ? protectedPaths : [])]);
-      fs.renameSync(stagedPath, destinationPath);
+      renameWithWindowsRetry(stagedPath, destinationPath);
       return { path: destinationPath, format: extension };
     } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
+      safeRemoveSync(staging, { recursive: true });
     }
   }
 
@@ -754,13 +797,15 @@ function createChordPilotServices({
     if (payload && payload.stems) {
       if (Array.isArray(payload.stems.stems)) {
         payload.stems.stems = await Promise.all(payload.stems.stems.map(async (stem) => {
-          const exists = readableAudioFile(stem?.path) && await verifyStemContent(stem, stem.path);
+          if (!stem || typeof stem !== "object") return stem;
+          const exists = readableAudioFile(stem.path) && await verifyStemContent(stem, stem.path);
           return { ...stem, exists, url: exists ? makeUrl(stem.path) : "" };
         }));
       }
       if (Array.isArray(payload.stems.extra_stems)) {
         const combined = combinedVocalLane(payload.stems)?.path;
         payload.stems.extra_stems = await Promise.all(payload.stems.extra_stems.map(async (stem) => {
+          if (!stem || typeof stem !== "object") return stem;
           const isVoicePart = stem.name === "vocals_lead" || stem.name === "vocals_backing";
           const exists = Boolean(stem.path && (isVoicePart ? await usableLeadFile(stem.path, combined) : readableAudioFile(stem.path))
             && await verifyStemContent(stem, stem.path));
@@ -796,7 +841,7 @@ function createChordPilotServices({
       return new Promise((resolve, reject) => {
         let settled = false;
         log(`backend: trying ${candidate.command}`);
-        const child = spawn(
+        const child = trackSpawn(
           candidate.command,
           [...(candidate.prefix || [backendScript]), ...args],
           {
@@ -890,10 +935,11 @@ function createChordPilotServices({
             );
           }
         });
+        child.stdin?.on?.("error", () => {});
         if (input) {
           child.stdin.write(input);
         }
-        child.stdin.end();
+        child.stdin?.end?.();
       });
     }
 
@@ -936,8 +982,8 @@ function createChordPilotServices({
   // finishes late. Starting a cancelled or failed request must not invalidate
   // the earlier usable take.
   function beginStudySourceUpdate(audioPath) {
-    if (!audioPath) return () => false;
-    const key = path.resolve(audioPath), request = ++studySourceSequence;
+    if (typeof audioPath !== "string" || !audioPath) return () => false;
+    const key = pathKey(audioPath), request = ++studySourceSequence;
     return () => {
       if (request < (studySourceUpdates.get(key) || 0)) return false;
       studySourceUpdates.set(key, request);
@@ -946,7 +992,7 @@ function createChordPilotServices({
   }
 
   function rememberStudySources(audioPath, chart, { relinkOnly = false } = {}) {
-    if (!audioPath) return;
+    if (typeof audioPath !== "string" || !audioPath) return;
     const stems = chart?.stems?.ok ? chart.stems.stems || [] : [];
     const paths = Object.fromEntries(preferredRows(stems)
       .filter(stem => stem.path && stem.exists !== false && stem.status !== "missing"
@@ -961,7 +1007,7 @@ function createChordPilotServices({
       if (row?.path && paths[row.name] === row.path && savedStemHash(row)) hashes[row.name] = savedStemHash(row);
     }
     registeredTakeHashes.set(paths, hashes);
-    const key = path.resolve(audioPath);
+    const key = pathKey(audioPath);
     if (relinkOnly) {
       studySourcePaths.delete(key);
       relinkableStudySourcePaths.set(key, paths);
@@ -972,7 +1018,7 @@ function createChordPilotServices({
   }
 
   function registeredRelinkSources(previousPath) {
-    const key = typeof previousPath === "string" && previousPath ? path.resolve(previousPath) : null;
+    const key = typeof previousPath === "string" && previousPath ? pathKey(previousPath) : null;
     return key ? (studySourcePaths.get(key) || relinkableStudySourcePaths.get(key)) : null;
   }
   function commitRelinkSources(target, sources) {
@@ -981,17 +1027,18 @@ function createChordPilotServices({
     else studySourcePaths.delete(target);
   }
   function relinkStudySources(previousPath, chosenPath) {
-    const target = path.resolve(chosenPath);
-    beginStudySourceUpdate(target)();
+    const target = pathKey(chosenPath);
+    beginStudySourceUpdate(chosenPath)();
     commitRelinkSources(target, registeredRelinkSources(previousPath));
   }
 
   async function verifyRelinkStudySources(previousPath, chosenPath, expectedHash, {shouldCommit = () => true} = {}) {
-    const target = path.resolve(chosenPath);
+    const resolved = path.resolve(chosenPath);
+    const target = pathKey(chosenPath);
     const sources = registeredRelinkSources(previousPath);
-    const current = beginStudySourceUpdate(target);
+    const current = beginStudySourceUpdate(chosenPath);
     let hash;
-    try { hash = await audioContentHash(target); } catch (_) { throw sourceUnverified(); }
+    try { hash = await audioContentHash(resolved); } catch (_) { throw sourceUnverified(); }
     if (typeof expectedHash !== "string" || hash !== expectedHash.toLowerCase()) throw sourceUnverified();
     // A newer successful open/preparation or audio chooser wins; the older
     // initiating renderer will not install its unverified source.
@@ -1004,7 +1051,7 @@ function createChordPilotServices({
   function assertExpectedStemPath(name, registeredPath, expectedStemPaths) {
     if (expectedStemPaths === undefined) return;
     const expected = expectedStemPaths?.[name];
-    const normalized = value => typeof value === "string" && value ? path.resolve(value) : null;
+    const normalized = value => typeof value === "string" && value ? pathKey(value) : null;
     if (normalized(expected) !== normalized(registeredPath)) {
       throw Error(`The ${name} take has changed. Prepare stems again or choose Full Mix.`);
     }
@@ -1013,7 +1060,7 @@ function createChordPilotServices({
   function resolveStudySourcePaths(audioPath, sources, expectedStemPaths) {
     if (!audioPath || typeof audioPath !== "string") throw new Error("Original audio is unavailable.");
     validateStudyInputs(sources, 0, 1);
-    const available = { ...(studySourcePaths.get(path.resolve(audioPath)) || {}), full_mix: audioPath };
+    const available = { ...(studySourcePaths.get(pathKey(audioPath)) || {}), full_mix: audioPath };
     return Object.fromEntries(sources.map((name) => {
       if (!readableAudioFile(available[name])) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
       if (name !== "full_mix") assertExpectedStemPath(name, available[name], expectedStemPaths);
@@ -1038,14 +1085,14 @@ function createChordPilotServices({
   // Registered desktop takes can be superseded without modifying the old
   // file. Compare the relevant registration as well as the input bytes.
   function expectedRegisteredHashes(audioPath) {
-    const paths = audioPath && studySourcePaths.get(path.resolve(audioPath));
+    const paths = typeof audioPath === "string" && audioPath && studySourcePaths.get(pathKey(audioPath));
     return paths ? registeredTakeHashes.get(paths) || {} : {};
   }
 
   function assertRegisteredTakes(audioPath, expected, names, hashes) {
-    if (!audioPath) return;
-    const current = studySourcePaths.get(path.resolve(audioPath)) || {};
-    const normalized = value => typeof value === "string" && value ? path.resolve(value) : null;
+    if (typeof audioPath !== "string" || !audioPath) return;
+    const current = studySourcePaths.get(pathKey(audioPath)) || {};
+    const normalized = value => typeof value === "string" && value ? pathKey(value) : null;
     for (const name of names) {
       if (name !== "full_mix" && (normalized(current[name]) !== normalized(expected[name]) ||
           hashes?.[name] !== expectedRegisteredHashes(audioPath)[name])) throw takeChanged(name);
@@ -1150,7 +1197,7 @@ function createChordPilotServices({
   async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource,expectedStemPaths,expectedSourceHash,requestedTakeHashes,expectedTakeHashes} = {}) {
     const requestLead=melodySource==='vocals_lead';
     const registered=sourcePaths || (requestLead
-      ? (typeof audioPath==='string' && studySourcePaths.get(path.resolve(audioPath))) || {}
+      ? (typeof audioPath==='string' && studySourcePaths.get(pathKey(audioPath))) || {}
       : resolveStudySourcePaths(audioPath,['vocals'],expectedStemPaths));
     // Lead eligibility depends on both recordings. A changed combined mix
     // could make a copy of the old mix appear to be an isolated voice.
@@ -1200,11 +1247,11 @@ function createChordPilotServices({
       const stagedPath = path.join(staging, path.basename(outputPath));
       const result = await runBackend(["export", inputPath, format, stagedPath]);
       assertExportDestination(outputPath, inputs);
-      fs.renameSync(stagedPath, outputPath);
+      renameWithWindowsRetry(stagedPath, outputPath);
       return { ...result, path: outputPath };
     } finally {
-      fs.rmSync(inputPath, { force: true });
-      if (staging) fs.rmSync(staging, { recursive: true, force: true });
+      safeRemoveSync(inputPath);
+      if (staging) safeRemoveSync(staging, { recursive: true });
     }
   }
 
@@ -1233,7 +1280,7 @@ function createChordPilotServices({
       fs.writeFileSync(projectionPath, JSON.stringify(editedProjection), { encoding: "utf8", mode: 0o600 });
       return await runBackend([...args, "--edited-midi-projection", projectionPath]);
     } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
+      safeRemoveSync(staging, { recursive: true });
     }
   }
 
@@ -1262,6 +1309,9 @@ function createChordPilotServices({
   }
 
   async function writeSessionFile(sessionPath, session) {
+    if (!session || typeof session !== "object" || Array.isArray(session)) {
+      throw new Error("Session data is invalid.");
+    }
     const protectedPaths = [session?.audio?.path, session?.audio?.coverPath, ...chartInputPaths(session?.chart)];
     const checkDestination = () => assertExportDestination(sessionPath, protectedPaths);
     checkDestination();
@@ -1273,10 +1323,14 @@ function createChordPilotServices({
   }
 
   async function readSessionFile(sessionPath, { shouldCommit = () => true } = {}) {
+    const stat = fs.statSync(sessionPath);
+    if (!stat.isFile()) throw new Error("Session file is unavailable.");
+    if (stat.size > 96 * 1024 * 1024) throw new Error("Session file exceeds the 96 MiB limit.");
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
     const validationError = sessionSchemaError(session, {legacy:true});
     if (validationError) throw new Error(validationError);
-    const current = beginStudySourceUpdate(session?.audio?.path);
+    const audioPath = typeof session?.audio?.path === "string" ? session.audio.path : "";
+    const current = beginStudySourceUpdate(audioPath);
     const verifyComponents = captureComponentRevisions(session.chart, row => row.path, row => { row.url=""; });
     // FAST lyric analysis may retain a generated vocal receipt outside the
     // published stem bundle. Verify an observed detached local file, without
@@ -1307,18 +1361,18 @@ function createChordPilotServices({
       session.chart = await enrichChartPayload(session.chart);
     }
     const expected = savedSourceHash(session);
-    if (session?.audio?.path) {
-      let exists = readableAudioFile(session.audio.path), sourceMismatch = false;
+    if (audioPath) {
+      let exists = readableAudioFile(audioPath), sourceMismatch = false;
       if (exists && expected) {
-        try { sourceMismatch = await audioContentHash(session.audio.path) !== expected; }
+        try { sourceMismatch = await audioContentHash(audioPath) !== expected; }
         catch (_) { exists = false; }
       }
       exists = exists && !sourceMismatch;
       session.audio = {
         ...session.audio,
         ...(exists && expected ? { content_sha256: expected } : {}),
-        name: session.audio.name || path.basename(session.audio.path),
-        url: exists ? makeUrl(session.audio.path) : "",
+        name: (typeof session.audio.name === "string" && session.audio.name) || path.basename(audioPath),
+        url: exists ? makeUrl(audioPath) : "",
         coverUrl: approvedOnlineCover(session.audio) || (readableAudioFile(session.audio.coverPath)
           ? makeUrl(session.audio.coverPath) : ""),
         exists, sourceMismatch,
@@ -1330,7 +1384,7 @@ function createChordPilotServices({
         ? session.chart.lyrics.source_content_sha256.toLowerCase() : null;
       if (lyricReceipt) {
         let lyricMatches = false;
-        try { lyricMatches = await audioContentHash(session.audio.path) === lyricReceipt; }
+        try { lyricMatches = await audioContentHash(audioPath) === lyricReceipt; }
         catch (_) {}
         if (!lyricMatches) session.chart.lyrics = { ...session.chart.lyrics, stale: true };
       }
@@ -1343,13 +1397,23 @@ function createChordPilotServices({
     if (detachedCheck && !detachedCheck()) session.chart.lyrics = {...session.chart.lyrics, stale:true};
     markContradictoryStructureSource(session);
     markLyricSourceReview(session.chart, session.audio);
-    if (shouldCommit() && current()) rememberStudySources(session?.audio?.path, session?.chart, {
+    if (shouldCommit() && current()) rememberStudySources(audioPath, session?.chart, {
       relinkOnly: Boolean(expected && !session?.audio?.exists),
     });
     return { path: sessionPath, session };
   }
 
   function cleanup() {
+    for (const child of [...activeChildren]) {
+      activeChildren.delete(child);
+      try {
+        if (process.platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
+          require("node:child_process").spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
+        } else {
+          child.kill?.("SIGTERM");
+        }
+      } catch (_) {}
+    }
     previews.forEach(removePreview);
   }
 

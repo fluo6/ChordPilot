@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard, shell } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -13,17 +13,18 @@ const appIconPath = path.join(appRoot, "src", "assets", "icon.png");
 
 let mainWindow;
 let services;
+const activeWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
 
 ipcMain.handle("chart:exportSavedClick", async (_event, grouping) => {
   if (!["saved", "dotted-quarter"].includes(grouping)) throw new Error("Select a click grouping.");
-  const input = await dialog.showOpenDialog(mainWindow, {
+  const input = await dialog.showOpenDialog(activeWindow(), {
     title: "Choose the saved ChordPilot session for this click guide",
     filters: [{ name: "ChordPilot sessions", extensions: ["json"] }],
     properties: ["openFile"]
   });
   if (input.canceled || !input.filePaths?.[0]) return null;
   const sessionPath = input.filePaths[0];
-  const output = await dialog.showSaveDialog(mainWindow, {
+  const output = await dialog.showSaveDialog(activeWindow(), {
     title: "Save click guide alongside your MIDI",
     defaultPath: path.join(path.dirname(sessionPath), path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "") + " - Click.wav"),
     filters: [{ name: "WAV", extensions: ["wav"] }]
@@ -35,6 +36,8 @@ ipcMain.handle("chart:exportSavedClick", async (_event, grouping) => {
 function createWindow() {
   nativeTheme.themeSource = "dark";
   Menu.setApplicationMenu(null);
+  const indexPath = path.join(appRoot, "src", "renderer", "index.html");
+  const appIndexUrl = pathToFileUrl(indexPath);
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -50,7 +53,17 @@ function createWindow() {
       nodeIntegration: false
     }
   });
-  mainWindow.loadFile(path.join(appRoot, "src", "renderer", "index.html"));
+  mainWindow.webContents?.setWindowOpenHandler?.(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell?.openExternal?.(url)?.catch?.(() => {});
+    return { action: "deny" };
+  });
+  mainWindow.webContents?.on?.("will-navigate", (event, url) => {
+    if (url !== appIndexUrl) event.preventDefault();
+  });
+  mainWindow.on?.("closed", () => {
+    mainWindow = null;
+  });
+  mainWindow.loadFile(indexPath);
   if (isDev) mainWindow.webContents.openDevTools({ mode: "detach" });
 }
 
@@ -160,7 +173,7 @@ ipcMain.handle("audio:choose", async (event) => {
   sessionFiles.supersedeOpen();
   const selection = {};
   chosenAudio.set(event.sender, selection);
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const result = await dialog.showOpenDialog(activeWindow(), {
     title: "Choose an audio file",
     properties: ["openFile"],
     filters: [
@@ -206,7 +219,7 @@ ipcMain.handle("audio:downloadYoutube", async (event, url) => {
 });
 ipcMain.handle("audio:process", async (_event, payload) => services.processAudioPreview(payload || {}));
 
-ipcMain.handle("app:message", async (_event, payload) => dialog.showMessageBox(mainWindow, {
+ipcMain.handle("app:message", async (_event, payload) => dialog.showMessageBox(activeWindow(), {
   type: payload?.type || "error",
   title: String(payload?.title || "ChordPilot"),
   message: String(payload?.message || "An error occurred."),
@@ -216,10 +229,11 @@ ipcMain.handle("app:message", async (_event, payload) => dialog.showMessageBox(m
   cancelId: 0
 }));
 
-ipcMain.handle("audio:exportTrack", async (_event, payload = {}) => {
-  const sourcePath = String(payload.sourcePath || payload.path || "");
-  const label = safeFileName(payload.label || path.basename(sourcePath, path.extname(sourcePath)), "audio-track");
-  const result = await dialog.showSaveDialog(mainWindow, {
+ipcMain.handle("audio:exportTrack", async (_event, payload) => {
+  const safePayload = payload && typeof payload === "object" ? payload : {};
+  const sourcePath = String(safePayload.sourcePath || safePayload.path || "");
+  const label = safeFileName(safePayload.label || path.basename(sourcePath, path.extname(sourcePath)), "audio-track");
+  const result = await dialog.showSaveDialog(activeWindow(), {
     title: `Export ${label}`,
     defaultPath: path.join(os.homedir(), "Desktop", `${label}.wav`),
     filters: [
@@ -231,18 +245,19 @@ ipcMain.handle("audio:exportTrack", async (_event, payload = {}) => {
   });
   if (result.canceled || !result.filePath) return null;
   const format = path.extname(result.filePath).slice(1).toLowerCase() || "wav";
-  assertExportDestination(result.filePath, payload.protectedPaths);
-  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format, expectedSourceHash:payload.expectedSourceHash, expectedTrackHash:payload.expectedTrackHash,
-    ...(Array.isArray(payload.protectedPaths) ? { protectedPaths: payload.protectedPaths } : {}) });
+  assertExportDestination(result.filePath, safePayload.protectedPaths);
+  return services.exportAudioTrack({ sourcePath, outputPath: result.filePath, format, expectedSourceHash:safePayload.expectedSourceHash, expectedTrackHash:safePayload.expectedTrackHash,
+    ...(Array.isArray(safePayload.protectedPaths) ? { protectedPaths: safePayload.protectedPaths } : {}) });
 });
 
 ipcMain.handle("audio:lookupMetadata", async (_event, audio) => services.lookupAudioMetadata(audio || {}));
 
 ipcMain.handle("chart:analyze", async (_event, payload) => {
-  const audioPath = typeof payload === "string" ? payload : payload.audioPath;
-  const mode = typeof payload === "string" ? "fast" : payload.mode || "fast";
-  const options = typeof payload === "string" ? {} : payload.options || {};
-  return services.analyze({ audioPath, mode, options, expectedSourceHash: payload?.expectedSourceHash });
+  const safePayload = payload && typeof payload === "object" ? payload : {};
+  const audioPath = typeof payload === "string" ? payload : safePayload.audioPath;
+  const mode = typeof payload === "string" ? "fast" : safePayload.mode || "fast";
+  const options = typeof payload === "string" ? {} : safePayload.options || {};
+  return services.analyze({ audioPath, mode, options, expectedSourceHash: safePayload.expectedSourceHash });
 });
 
 ipcMain.handle("study:analyzeRange", async (_event, payload) => {
@@ -275,7 +290,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
   const extension = extensions[format];
   const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
     ? ` - ${chart.midi_track}` : "";
-  const result = await dialog.showSaveDialog(mainWindow, {
+  const result = await dialog.showSaveDialog(activeWindow(), {
     title: `Export ${format.toUpperCase()}`,
     defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(chart.title, "chord-chart")}${track}.${extension}`),
     filters: [{ name: format.toUpperCase(), extensions: [extension] }]
@@ -306,13 +321,13 @@ ipcMain.handle("chart:export", async (_event, payload) => {
 });
 
 async function chooseVocalPairInputs(generate) {
-  const source = await dialog.showOpenDialog(mainWindow, {
+  const source = await dialog.showOpenDialog(activeWindow(), {
     title: "Choose the original saved session with the prepared vocals",
     properties: ["openFile"],
     filters: [{ name: "JSON", extensions: ["json"] }],
   });
   if (source.canceled || !source.filePaths?.length) return null;
-  const pair = await dialog.showOpenDialog(mainWindow, generate ? {
+  const pair = await dialog.showOpenDialog(activeWindow(), generate ? {
     title: "Choose the existing local Karaoke 2 ONNX file (no download)",
     properties: ["openFile"],
     filters: [{ name: "ONNX", extensions: ["onnx"] }],
@@ -323,7 +338,7 @@ async function chooseVocalPairInputs(generate) {
   if (pair.canceled || !pair.filePaths?.length) return null;
   const sessionPath = source.filePaths[0];
   const safe = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
-  const folder = await dialog.showSaveDialog(mainWindow, {
+  const folder = await dialog.showSaveDialog(activeWindow(), {
     title: "Name a new folder for the session copy",
     buttonLabel: "Create copy",
     defaultPath: path.join(path.dirname(sessionPath), safe + " - Isolated Vocals"),
@@ -360,7 +375,7 @@ ipcMain.handle("session:importVocalPair", async (event, localGeneration) => {
 
 ipcMain.handle("session:cancelVocalGeneration", (event) => {
   const job = vocalGeneration;
-  if (!job || job.sender !== event.sender) return false;
+  if (!job || (job.sender !== event.sender && !job.sender?.isDestroyed?.())) return false;
   // The marker belongs to this job, not the renderer or the output folder.
   if (job.cancelFile) { try { fs.writeFileSync(job.cancelFile, ""); } catch (_) {} }
   job.cancelled = true;
@@ -369,7 +384,7 @@ ipcMain.handle("session:cancelVocalGeneration", (event) => {
 
 ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplate) => {
   async function chooseJson(title) {
-    const selection = await dialog.showOpenDialog(mainWindow, {
+    const selection = await dialog.showOpenDialog(activeWindow(), {
       title,
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }],
@@ -380,7 +395,7 @@ ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplat
   if (!sessionPath) return null;
   const title = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
   if (prepareTemplate === true) {
-    const output = await dialog.showSaveDialog(mainWindow, {
+    const output = await dialog.showSaveDialog(activeWindow(), {
       title: "Save a new drum velocity review template",
       defaultPath: path.join(path.dirname(sessionPath), title + " - Drum Velocity Review.json"),
       filters: [{ name: "JSON", extensions: ["json"] }],
@@ -390,7 +405,7 @@ ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplat
   }
   const reviewPath = await chooseJson("Choose the matching drum velocity review JSON");
   if (!reviewPath) return null;
-  const output = await dialog.showSaveDialog(mainWindow, {
+  const output = await dialog.showSaveDialog(activeWindow(), {
     title: "Save a new MIDI with reviewed drum velocities",
     defaultPath: path.join(path.dirname(sessionPath), title + " - Reviewed Drum Velocity.mid"),
     filters: [{ name: "MIDI", extensions: ["mid"] }],
@@ -405,7 +420,7 @@ ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedPro
     throw Error("Combined review needs all tracks from the matching saved session.");
   }
   const chooseJson = async (title) => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const result = await dialog.showOpenDialog(activeWindow(), {
       title, properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }]
     });
     return result.canceled ? undefined : result.filePaths[0];
@@ -417,7 +432,7 @@ ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedPro
   const drumReviewPath = combinedMode ? await chooseJson("Choose the reviewed drum velocities for that same session") : undefined;
   if (combinedMode && !drumReviewPath) return null;
   const base = path.basename(sessionPath).replace(/(?:\.chordpilot-session)?\.json$/i, "");
-  const result = await dialog.showSaveDialog(mainWindow, {
+  const result = await dialog.showSaveDialog(activeWindow(), {
     title: combinedMode ? "Export MIDI with reviewed bends and drum velocities" : "Export MIDI with reviewed pitch bends",
     defaultPath: path.join(path.dirname(sessionPath), base + (combinedMode ? " - combined reviews.mid" : " - reviewed bends.mid")),
     filters: [{ name: "MIDI", extensions: combinedMode ? ["mid"] : ["mid", "midi"] }]
@@ -429,7 +444,7 @@ ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedPro
 
 const sessionFiles = createSessionFiles({
   dialog,
-  getWindow: () => mainWindow,
+  getWindow: activeWindow,
   getServices: () => services,
   preferencesPath: path.join(app.getPath("userData"), "session-preferences.json"),
   fallbackFolder: path.join(os.homedir(), "Desktop")
@@ -468,7 +483,9 @@ app.whenReady().then(() => {
     ytDlpPath: getYtDlpPath(),
     ytDlpFfmpegLocation: getYtDlpFfmpegLocation(),
     ensureYoutubeTools: () => youtubeSetup.ensureReady(async (missing) => {
-      const result = await dialog.showMessageBox(mainWindow, {
+      const win = activeWindow();
+      if (!win) return false;
+      const result = await dialog.showMessageBox(win, {
         type: "question",
         title: "Set up YouTube downloads",
         message: "Download and install the required YouTube tools?",
@@ -487,7 +504,13 @@ app.whenReady().then(() => {
   createWindow();
 });
 
-app.on("before-quit", () => services?.cleanup());
+app.on("before-quit", () => {
+  if (vocalGeneration?.cancelFile) {
+    try { fs.writeFileSync(vocalGeneration.cancelFile, ""); } catch (_) {}
+  }
+  if (vocalGeneration) vocalGeneration.cancelled = true;
+  services?.cleanup();
+});
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
