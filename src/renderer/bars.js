@@ -1685,10 +1685,11 @@ function updateSelectedBarFromDetail(field, value) {
 function applySelectedChordCorrection(field, value) {
   const bar = getSelectedBar();
   if (!bar) return;
+  if (field === "chord" && !String(value || "").trim()) return;
   const target = selectedChordTarget();
   if(field==='chord' && typeof captureDetectedChords==='function') captureDetectedChords(bar,barEndTime(state.selectedIndex),Number(state.chart.key_offset) || 0);
   if (field === "chord") {
-    target.chord = value;target.manual=true;target.evidence_stale=true;
+    target.chord = String(value).trim();target.manual=true;target.evidence_stale=true;
     delete target.confidence;delete target.chord_confidence;
     delete bar.confidence;delete bar.chord_confidence;
   }

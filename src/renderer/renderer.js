@@ -274,7 +274,7 @@ elements.chartAutoFollowInput.addEventListener('change', () => {
 elements.chartResumeFollowBtn.addEventListener('click', resumeChartFollow);
 
 elements.detailSectionInput.addEventListener("input", () => updateSelectedBarFromDetail("section", elements.detailSectionInput.value));
-elements.detailChordInput.addEventListener("input", () => updateSelectedBarFromDetail("chord", elements.detailChordInput.value));
+elements.detailChordInput.addEventListener("change", () => updateSelectedBarFromDetail("chord", elements.detailChordInput.value));
 elements.detailChordEditBtn.addEventListener("click", () => setDetailChordEditing(true));
 elements.detailKeySignatureInput.addEventListener("change", () => {
   state.notationUseKeySignature = elements.detailKeySignatureInput.checked;
@@ -285,7 +285,7 @@ elements.detailChordInput.addEventListener("blur", () => setDetailChordEditing(f
 elements.detailChordInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") { event.preventDefault(); elements.detailChordInput.blur(); }
 });
-elements.detailStartInput.addEventListener("input", () => updateSelectedBarFromDetail("start", elements.detailStartInput.value));
+elements.detailStartInput.addEventListener("change", () => updateSelectedBarFromDetail("start", elements.detailStartInput.value));
 elements.detailRepeatStartInput.addEventListener("change", () => updateSelectedBarFromDetail("repeat_start", elements.detailRepeatStartInput.checked));
 elements.detailRepeatEndInput.addEventListener("input", () => updateSelectedBarFromDetail("repeat_end", elements.detailRepeatEndInput.value));
 elements.detailLyricsInput.addEventListener("input", () => updateSelectedBarFromDetail("lyrics", elements.detailLyricsInput.value));

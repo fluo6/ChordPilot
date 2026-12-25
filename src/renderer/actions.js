@@ -322,13 +322,14 @@ async function applyAudioPreview(options = {}) {
     state.audioPreview = result;
     elements.audioPlayer.src = result.url;
     elements.audioPlayer.load?.();
-    setMediaPlaybackRate(elements.audioPlayer, 1);
     try {
       elements.audioPlayer.currentTime = Math.max(0, sourceTime / Math.max(0.001, tempoRate));
     } catch (_error) {
       // The audio element may not have metadata for the newly rendered file yet.
     }
     renderStems(state.chart?.stems);
+    if (typeof applyPlaybackRate === "function") applyPlaybackRate();
+    else setMediaPlaybackRate(elements.audioPlayer, 1);
     if (resumePlayback) {
       try {
         await elements.audioPlayer.play();
@@ -1040,6 +1041,7 @@ function addBar() {
   }
   state.selectedIndex = Math.max(0, state.selectedIndex + 1);
   state.activeIndex = state.selectedIndex;
+  state.selectedChordEventIndex = 0;
   if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
   if (Array.isArray(bar.chord_events)) syncBarChordSummary(bar);
   renumberBars();
@@ -1068,6 +1070,7 @@ function duplicateBar() {
   restoreMeasureEvidence(next, end, [evidence]);
   state.selectedIndex += 1;
   state.activeIndex = state.selectedIndex;
+  state.selectedChordEventIndex = 0;
   if (Array.isArray(state.chart.bars[state.selectedIndex - 1]?.chord_events)) syncBarChordSummary(state.chart.bars[state.selectedIndex - 1]);
   if (Array.isArray(next.chord_events)) syncBarChordSummary(next);
   renumberBars();
@@ -1105,6 +1108,7 @@ function splitBar() {
     syncBarChordSummary(selected);
     syncBarChordSummary(secondHalf);
   }
+  state.selectedChordEventIndex = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, Math.max(0, (selected.chord_events?.length || 1) - 1)));
   state.activeIndex = state.selectedIndex;
   renumberBars();
   renderBars();
@@ -1132,6 +1136,7 @@ function mergeBar() {
   state.chart.bars.splice(state.selectedIndex + 1, 1);
   restoreMeasureEvidence(current, end, evidence);
   if (Array.isArray(current.chord_events)) syncBarChordSummary(current);
+  state.selectedChordEventIndex = Math.max(0, Math.min(Number(state.selectedChordEventIndex) || 0, Math.max(0, (current.chord_events?.length || 1) - 1)));
   state.activeIndex = state.selectedIndex;
   renumberBars();
   renderBars();
@@ -1197,6 +1202,7 @@ function deleteBar() {
   if (previous) restoreMeasureEvidence(previous, end, evidence);
   state.selectedIndex = Math.min(state.selectedIndex, state.chart.bars.length - 1);
   state.activeIndex = state.selectedIndex;
+  state.selectedChordEventIndex = 0;
   renumberBars();
   renderBars();
 }

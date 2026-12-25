@@ -233,6 +233,11 @@ function arrangePrototypeStudyResult() {
 function prototypeStudyBarAt(time) {
   return (state.chart?.bars||[]).findIndex((bar,index)=>time>=bar.start&&time<barEndTime(index));
 }
+function prototypeStudyBarRange(start, end) {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return '—';
+  const first = prototypeStudyBarAt(start), last = prototypeStudyBarAt(Math.max(start, end - .001));
+  return first < 0 || last < 0 ? '—' : `${first + 1}–${last + 1}`;
+}
 function decoratePrototypeRecentSessions() {
   [...elements.recentSessionsList.children].forEach((button,index)=>{const current=Boolean(state.sessionPath)&&state.recentSessions[index]?.path===state.sessionPath;button.classList.toggle('is-current',current);if(current)button.setAttribute('aria-current','true');else button.removeAttribute('aria-current');});
 }
@@ -241,7 +246,7 @@ function syncPrototypeStudy() {
   const draft=state.study.draft,run=studyCurrentRun();
   prototypeRows(document.getElementById('prototypeStudyOverview'),[
     ['Time range',Number.isFinite(draft.start)&&Number.isFinite(draft.end)?`${draft.start.toFixed(3)}–${draft.end.toFixed(3)} s`:'Select a passage'],
-    ['Bars',Number.isFinite(draft.start)&&Number.isFinite(draft.end)?`${prototypeStudyBarAt(draft.start)+1}–${prototypeStudyBarAt(Math.max(draft.start,draft.end-.001))+1}`:'—'],['Sources',draft.sources.join(' + ')||'None'],['Key',run?.key_context?.key||state.chart?.key],['Tempo',state.chart?.tempo?`${state.chart.tempo} BPM`:'—']
+    ['Bars',prototypeStudyBarRange(draft.start,draft.end)],['Sources',draft.sources.join(' + ')||'None'],['Key',run?.key_context?.key||state.chart?.key],['Tempo',state.chart?.tempo?`${state.chart.tempo} BPM`:'—']
   ]);
   renderPrototypeStudyTimeline();
   const list=document.getElementById('studyList'),items=[...list.querySelectorAll('.study-list-row')];
@@ -251,7 +256,7 @@ function syncPrototypeStudy() {
     items.forEach((item,index)=>{
       const saved=state.studies[index],row=document.createElement('tr'),open=item.querySelector('.study-list-item');open.textContent=saved.name;
       const latest=saved.runs?.at(-1);
-      for(const value of [String(index+1),open,`${prototypeStudyBarAt(saved.start)+1}–${prototypeStudyBarAt(Math.max(saved.start,saved.end-.001))+1}`,`${formatSeconds(saved.start)}–${formatSeconds(saved.end)} s`,latest?.chord||saved.corrected_chord||'—',saved.notes||'—',item.querySelector('.study-delete')]){
+      for(const value of [String(index+1),open,prototypeStudyBarRange(saved.start,saved.end),`${formatSeconds(saved.start)}–${formatSeconds(saved.end)} s`,latest?.chord||saved.corrected_chord||'—',saved.notes||'—',item.querySelector('.study-delete')]){
         const cell=document.createElement('td');if(value instanceof Node)cell.append(value);else cell.textContent=value;row.append(cell);
       }tbody.append(row);
     });table.append(tbody);list.replaceChildren(table);
@@ -334,13 +339,14 @@ async function runPrototypeTargets() {
   openEditorPanel('log');const audio=state.audio;
   try{
     const tasks=[];
+    if (!firstAnalysis && selected.has('stems')) tasks.push(() => prepareDrumStems());
     if(selected.has('chords'))tasks.push(()=>firstAnalysis
       ?analyzeAudio({requireStems:selected.has('stems')||selected.has('drums')||selected.has('melody')})
       :reanalyzeSection('chords'));
     // Initial analysis already includes the selected Lyrics control.
     if(selected.has('lyrics')&&!firstAnalysis)tasks.push(()=>reanalyzeSection('lyrics'));
     tasks.push(async()=>{
-      if((selected.has('stems')&&!firstAnalysis)||(selected.has('drums')&&!hasDrumStem())||(selected.has('melody')&&!hasVocalStem()))await prepareDrumStems();
+      if((selected.has('drums')&&!hasDrumStem())||(selected.has('melody')&&!hasVocalStem()))await prepareDrumStems();
     });
     if(selected.has('drums'))tasks.push(()=>analyzeDrums());
     if(selected.has('melody'))tasks.push(()=>analyzeMelody());

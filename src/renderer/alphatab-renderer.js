@@ -96,7 +96,7 @@
       const label=text('label','Bass strings (auto) '),select=document.createElement('select');
       select.setAttribute('aria-label','Automatically detected bass chart strings');
       select.title='Automatically selected from the lowest transcribed bass note';
-      [4,5].forEach(count=>{const option=text('option',`${count} strings`);option.value=String(count);select.append(option);});
+      [4,5,6].forEach(count=>{const option=text('option',`${count} strings`);option.value=String(count);select.append(option);});
       select.value=String(fixture.strings);select.disabled=true;
       label.append(select);header.append(label);
       const modeLabel=text('label','Display '),mode=document.createElement('select');mode.setAttribute('aria-label','Bass notation display');
@@ -375,8 +375,11 @@
     ]);
     const title=typeof chartDisplayTitle==='function'?chartDisplayTitle(fixture.chart,state.audio||{}):fixture.title||'Untitled';
     const status=typeof transcriptionSheetStatus==='function'?transcriptionSheetStatus(fixture.chart,fixture.kind):'Unverified estimate';
-    const key=JSON.stringify([kind,title,fixture.keyLabel,fixture.key,fixture.tempo,fixture.strings,fixture.mode,fixture.melodySettings,fixture.chart.drums?.ok,fixture.chart.drums?.previous_reviews,status,
-      fixture.chart.melody?.ok,fixture.chart.melody?.stale,fixture.chart.melody?.diagnostics,fixture.chart.melody?.voice_review,fixture.chart.melody?.previous_voice_reviews,fixture.chart.melody?.previous_reviews,state.melodyBusy,state.melodyError?.chart===fixture.chart?state.melodyError.message:'',
+    const key=JSON.stringify([kind,title,fixture.keyLabel,fixture.key,fixture.tempo,fixture.strings,fixture.mode,fixture.melodySettings,
+      fixture.chart.drums?.ok,fixture.chart.drums?.stale,fixture.chart.drums?.diagnostics,fixture.chart.drums?.previous_reviews,state.drumBusy,state.drumError?.chart===fixture.chart?state.drumError.message:'',
+      fixture.chart.timing_diagnostics,status,
+      fixture.chart.melody?.ok,fixture.chart.melody?.stale,fixture.chart.melody?.source,fixture.chart.melody?.diagnostics,fixture.chart.melody?.voice_review,fixture.chart.melody?.previous_voice_reviews,fixture.chart.melody?.previous_reviews,state.melodyBusy,state.melodyError?.chart===fixture.chart?state.melodyError.message:'',
+      state.audio?.name,state.audio?.path,state.audio?.exists,
       state.chordDisplayPreferences,chartBarsPerLine(),Math.round(container.clientWidth),measures]);
     if(runtime?.key===key&&runtime.sheet.parentNode===container){
       if(runtime.ready){updateHighlights(chartPlaybackTime,chartPlaybackIndex);return true;}
