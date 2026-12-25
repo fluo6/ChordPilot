@@ -114,9 +114,18 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
     denominator = beat_type or parse_time_signature(chart.get("time_signature", "4/4"))[1]
     beat_scale = 4.0 / denominator
     raw_beats = chart.get("beat_times")
-    beats = sorted({float(value) for value in raw_beats
-                    if isinstance(value, (int, float)) and not isinstance(value, bool)
-                    and math.isfinite(float(value))}) if isinstance(raw_beats, (list, tuple)) else []
+    valid_beats = set()
+    if isinstance(raw_beats, (list, tuple)):
+        for value in raw_beats:
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                continue
+            try:
+                beat = float(value)
+            except OverflowError:
+                continue
+            if math.isfinite(beat):
+                valid_beats.add(beat)
+    beats = sorted(valid_beats)
     if (bar_end is not None and measure_beats in (3, 6, 9, 12) and denominator == 8
             and beats and any(abs(t - bar_start) <= .04 for t in beats)
             and any(abs(t - bar_end) <= .04 for t in beats)):
@@ -464,7 +473,7 @@ def render_musicxml(chart: dict[str, Any]) -> str:
         if index == 1:
             tempo = chart.get("tempo")
             if (isinstance(tempo, (int, float)) and not isinstance(tempo, bool)
-                    and math.isfinite(tempo) and 4 <= tempo <= 1000):
+                    and 4 <= tempo <= 1000):
                 # Nominal written tempo, consistent with MIDI's quarter BPM.
                 # Do not invent a beat unit for ambiguous compound-meter pulses.
                 value = str(tempo)
