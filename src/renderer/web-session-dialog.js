@@ -207,6 +207,10 @@
     importInput.addEventListener("change", importChange);
     importButton.addEventListener("click", importClick);
     Object.entries(clearButtons).forEach(([scope, button]) => button?.addEventListener("click", clearHandlers[scope]));
+    if (storageError) {
+      storageError.hidden = true;
+      storageError.textContent = "";
+    }
     render();
     dialog.showModal();
     list.children?.[0]?.children?.[0]?.focus?.();
