@@ -9,7 +9,12 @@ _LIMIT = 8 * 1024 * 1024
 
 
 def _number(value):
-    return type(value) in (int, float) and isfinite(value)
+    if type(value) not in (int, float):
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
 
 
 def load_melody_contour(path, session_bytes, melody, *, on_read=None):

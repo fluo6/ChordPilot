@@ -1316,12 +1316,24 @@ function createChordPilotServices({
       exists = exists && !sourceMismatch;
       session.audio = {
         ...session.audio,
+        ...(exists && expected ? { content_sha256: expected } : {}),
         name: session.audio.name || path.basename(session.audio.path),
         url: exists ? makeUrl(session.audio.path) : "",
         coverUrl: approvedOnlineCover(session.audio) || (readableAudioFile(session.audio.coverPath)
           ? makeUrl(session.audio.coverPath) : ""),
         exists, sourceMismatch,
       };
+      const lyricReceipt = !expected && exists && session.chart?.lyrics?.ok && !session.chart.lyrics.stale
+        && session.chart.lyrics.source === "full mix"
+        && typeof session.chart.lyrics.source_content_sha256 === "string"
+        && /^[a-f0-9]{64}$/i.test(session.chart.lyrics.source_content_sha256)
+        ? session.chart.lyrics.source_content_sha256.toLowerCase() : null;
+      if (lyricReceipt) {
+        let lyricMatches = false;
+        try { lyricMatches = await audioContentHash(session.audio.path) === lyricReceipt; }
+        catch (_) {}
+        if (!lyricMatches) session.chart.lyrics = { ...session.chart.lyrics, stale: true };
+      }
     } else if (session?.audio) {
       // Portable web sessions may carry opaque media IDs/URLs, but native
       // playback requires a verified local path. Retain metadata for relink.

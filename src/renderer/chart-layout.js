@@ -293,6 +293,9 @@ async function prepareChartPrint(stillCurrent = () => true) {
   if(typeof setCompactChartPrinting==='function')setCompactChartPrinting(true);
   try {
     renderChartPreview();
+    if (state.chartRenderer === 'numbered' && elements.chartPreview?.querySelector?.('.numbered-chart-warning')) {
+      throw Error('The numbered score could not be rendered for PDF export.');
+    }
     const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint(stillCurrent):null;
     if (!stillCurrent()) return;
     await document.fonts.ready;

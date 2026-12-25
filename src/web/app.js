@@ -57,10 +57,12 @@ async function sendVerifiedMedia(req, res, media, expected) {
     const modifiedSeconds = Math.floor(modified.getTime() / 1000) * 1000;
     const time = value => Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
     res.set({
-      "Cache-Control":"no-store", "Accept-Ranges":"bytes", "ETag":tag,
-      "Last-Modified":modified.toUTCString(),
-      "Content-Disposition":`inline; filename="${inlineFilename(media.name)}"`
+      "Cache-Control":"no-store", "ETag":tag,
+      "Last-Modified":modified.toUTCString()
     });
+    const clearVerifiedHeaders = () => {
+      for (const h of ["ETag","Last-Modified","Accept-Ranges","Content-Disposition"]) res.removeHeader(h);
+    };
     const match = req.get("If-Match");
     if (match && match !== "*" && !match.split(",").map(x=>x.trim()).includes(tag)) {
       return res.status(412).end();
@@ -76,6 +78,7 @@ async function sendVerifiedMedia(req, res, media, expected) {
     if (rangeAllowed && req.get("Range")?.startsWith("bytes=")) {
       const ranges=req.range(size,{combine:true});
       if (ranges === -1) {
+        clearVerifiedHeaders();
         res.set("Content-Range",`bytes */${size}`);
         throw new HttpError(416,"UNSATISFIABLE_MEDIA_RANGE","Requested media range is outside the file.");
       }
@@ -86,7 +89,16 @@ async function sendVerifiedMedia(req, res, media, expected) {
         partial=true;
       }
     }
-    if (revision(await handle.stat({bigint:true})) !== revision(before)) throw changed();
+    try {
+      if (revision(await handle.stat({bigint:true})) !== revision(before)) throw changed();
+    } catch (_) {
+      clearVerifiedHeaders();
+      throw changed();
+    }
+    res.set({
+      "Accept-Ranges":"bytes",
+      "Content-Disposition":`inline; filename="${inlineFilename(media.name)}"`
+    });
     if (partial) res.status(206).set("Content-Range",`bytes ${start}-${end}/${size}`);
     res.set("Content-Length",String(end-start+1));
     if (req.method === "HEAD") return res.end();
@@ -287,7 +299,8 @@ function createWebApp({
         name: path.basename(payload.coverPath),
         kind: "cover"
       } : null);
-      const cover = await storage.normalizeMedia(coverSource, "cover", track);
+      const cachedCover = Boolean(coverSource?.path && /^[a-f0-9]{64}\.jpg$/i.test(path.basename(coverSource.path)));
+      const cover = await storage.normalizeMedia(coverSource, "cover", cachedCover ? { ...track, copy: true } : track);
       // The metadata receipt belongs to the recording originally inspected,
       // not a later replacement while media/cover registration was pending.
       if (payload?.content_sha256 != null) {
@@ -539,11 +552,23 @@ function createWebApp({
     try { url = normalizeYoutubeUrl(req.body?.url); }
     catch (error) { throw new HttpError(400, "INVALID_YOUTUBE_URL", error.message); }
     if (!url) throw new HttpError(400, "INVALID_YOUTUBE_URL", "Paste a YouTube link first.");
-    const audio = await queue.enqueue("youtube", async () => {
-      const downloaded = await services.downloadYoutubeAudio(url);
-      return downloaded ? normalizeAudio(downloaded, null, { copy: false, kind: "source" }) : null;
-    });
-    res.json({ audio });
+    let downloaded, audio;
+    try {
+      audio = await queue.enqueue("youtube", async () => {
+        if (req.aborted || res.destroyed) return null;
+        downloaded = await services.downloadYoutubeAudio(url);
+        if (req.aborted || res.destroyed || !downloaded) return null;
+        return normalizeAudio(downloaded, null, { copy: false, kind: "source" });
+      });
+      if (req.aborted || res.destroyed) return;
+      res.json({ audio });
+    } finally {
+      removeTempFile(downloaded?.path);
+      if (audio && !res.headersSent) {
+        discardUnpublished(audio, res);
+        if (audio.cover) discardUnpublished(audio.cover, res);
+      }
+    }
   }));
 
   app.post("/api/preview", asyncRoute(async (req, res) => {
@@ -564,6 +589,7 @@ function createWebApp({
         });
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+        if (error.code === "MEDIA_CHANGED") throw error;
         // A file can disappear after dispatch. Only a missing source should
         // trigger relink. Never send local decoder paths to the browser.
         await resolveMedia(media.id);
@@ -618,6 +644,7 @@ function createWebApp({
         verify(); return result;
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+        if (error.code === "MEDIA_CHANGED") throw error;
         throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
       }
     });

@@ -283,7 +283,7 @@ async function applyAudioPreview(options = {}) {
   }
 
   invalidateAudioPreviewRequest();
-  const request=audioPreviewRequest;
+  let request=audioPreviewRequest;
   const controller=window.chordPilot.isWebRuntime&&typeof AbortController!=="undefined"?new AbortController():null;
   pendingPreviewController=controller;
   const audio = state.audio, chart = state.chart;
@@ -343,12 +343,17 @@ async function applyAudioPreview(options = {}) {
     setStatus(`Audio preview applied: ${chartSemitones > 0 ? "+" : ""}${chartSemitones} semitones, ${tuningText}, ${tempoRate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}x tempo`);
   } catch (error) {
     if (!current()) return;
-    if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
+    if (isOriginalSourceUnverified(error)) {
+      markOriginalSourceUnverified();
+      request = audioPreviewRequest;
+    }
     if (options.silentMissingSource && isMissingAudioPreviewSourceError(error)) {
       setStatus("Chart transposed; source audio is unavailable for preview.");
       return;
     }
     if (!options.relinkAttempted && isMissingAudioPreviewSourceError(error)) {
+      state.audioPreviewBusy = true;
+      updateAudioPreviewState();
       let linkedAudio;
       try {
         linkedAudio = await relinkAudioSourceForPreview(sameInputs);
@@ -718,7 +723,7 @@ function copyExistingLyricsToBars(result, previous) {
     return bars.findLastIndex(b => b.start <= time);
   };
   const groups = new Map(), occupied = new Set(), timed = new Map();
-  for (const line of previous.lyrics?.lines || []) {
+  for (const line of previous.lyrics?.stale ? [] : previous.lyrics?.lines || []) {
     if (!validLyricSourceInterval(line, previous.duration)) continue;
     const time = line.start + (line.end-line.start)/2, i = owner(from, previous.duration, time);
     if (!groups.has(i)) groups.set(i, []);
@@ -1025,6 +1030,7 @@ function addBar() {
       bar.chord_events = retimeChordEvents(bar.chord_events, middle, end);
     }
     bar.start = middle;
+    delete bar.bass_events;
     preserveSplitRepeatBoundaries(selected, bar);
   } else bar.start = 0;
   state.chart.bars.splice(state.selectedIndex + 1 || state.chart.bars.length, 0, bar);
@@ -1055,6 +1061,7 @@ function duplicateBar() {
     next.chord_events = retimeChordEvents(next.chord_events, middle, end);
   }
   next.start = middle;
+  delete next.bass_events;
   preserveSplitRepeatBoundaries(selected, next);
   state.chart.bars.splice(state.selectedIndex + 1, 0, next);
   restoreMeasureEvidence(selected, middle, [evidence]);
@@ -1089,6 +1096,7 @@ function splitBar() {
     secondHalf.lyrics = "";
     secondHalf.start = splitTime;
   }
+  delete secondHalf.bass_events;
   preserveSplitRepeatBoundaries(selected, secondHalf);
   state.chart.bars.splice(state.selectedIndex + 1, 0, secondHalf);
   restoreMeasureEvidence(selected, splitTime, [evidence]);

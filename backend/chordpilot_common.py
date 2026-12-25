@@ -161,6 +161,13 @@ def verify_export_receipts(receipts) -> None:
                 raise ValueError(changed)
         if any(revision(source) != observed for source, observed in before.items()):
             raise ValueError(changed)
+        if os.name == "nt":
+            # Windows stat().st_ctime_ns is creation time, not POSIX inode change time,
+            # so a same-size mtime-restored in-place rewrite leaves revision() unchanged.
+            for source, expected in list(receipts.items())[:-1]:
+                current = file_fingerprint(Path(source))
+                if (current["size"], current["sha256"]) != expected:
+                    raise ValueError(changed)
     except (OSError, RuntimeError) as error:
         raise ValueError(changed) from error
 

@@ -181,7 +181,8 @@ class NewExportPublicationTests(unittest.TestCase):
             dest=root/'alias.mid'
             argv=['export',str(session),'midi',str(dest),'--reviewed-melody-contour',str(contour),'--protected-path='+str(live)]
             def render(*args,**kwargs):
-                dest.hardlink_to(live)
+                import os
+                os.link(live, dest)
                 return b'opaque-payload'
             with patch('chordpilot_export.render_midi',side_effect=render),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(argv),1)

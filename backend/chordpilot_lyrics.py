@@ -281,6 +281,8 @@ def clamp_time(value: Any, duration: float) -> float:
         numeric = float(value)
     except Exception:
         numeric = 0.0
+    if not math.isfinite(numeric):
+        numeric = 0.0
     return round(max(0.0, min(max(0.0, duration), numeric)), 3)
 
 
@@ -290,9 +292,13 @@ def _lyric_interval(raw_start, raw_end, duration):
     # ms rounding alone could otherwise create a fictitious last fragment.
     limit = max(0., duration)
     try:
-        if float(raw_start) >= limit:
+        numeric_start = float(raw_start)
+        if math.isnan(numeric_start) or numeric_start >= limit:
             return None
-    except (TypeError, ValueError, OverflowError):
+    except OverflowError:
+        if isinstance(raw_start, int) and raw_start > 0:
+            return None
+    except (TypeError, ValueError):
         pass  # Retain existing clamp_time fallback for malformed start values.
     start = min(limit, clamp_time(raw_start, limit))
     end = min(limit, max(round(start + .05, 3), clamp_time(raw_end, limit)))

@@ -352,17 +352,22 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     assertContained(directory, partPath);
     let descriptor;
     try {
-      descriptor = fs.openSync(partPath, "w", 0o600);
-      fs.writeFileSync(descriptor, content);
       try {
-        fs.fsyncSync(descriptor);
-      } catch (error) {
-        if (error.code !== "EPERM" && error.code !== "EINVAL" && error.code !== "EBADF") throw error;
+        descriptor = fs.openSync(partPath, "w", 0o600);
+        fs.writeFileSync(descriptor, content);
+        try {
+          fs.fsyncSync(descriptor);
+        } catch (error) {
+          if (error.code !== "EPERM" && error.code !== "EINVAL" && error.code !== "EBADF") throw error;
+        }
+      } finally {
+        if (descriptor !== undefined) fs.closeSync(descriptor);
       }
-    } finally {
-      if (descriptor !== undefined) fs.closeSync(descriptor);
+      fs.renameSync(partPath, destination);
+    } catch (error) {
+      try { fs.rmSync(partPath, { force: true }); } catch (_) {}
+      throw error;
     }
-    fs.renameSync(partPath, destination);
   }
 
   function writeMetadata(directoryKey, record) {
@@ -602,6 +607,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       try {
         removeOwnedFile(directoryKey, destinationPart);
         removeOwnedFile(directoryKey, destination);
+        removeOwnedFile(directoryKey, path.join(directory, `${id}.json`));
       } catch (_cleanupError) {
         // The original storage error is more useful to the caller.
       }
@@ -1036,6 +1042,19 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         session.audio.sourceMismatch = sourceMismatch;
         delete session.audio.url;
       }
+    }
+    const lyricReceipt = !expected && session.chart?.lyrics?.ok && !session.chart.lyrics.stale
+      && session.chart.lyrics.source === "full mix"
+      && typeof session.chart.lyrics.source_content_sha256 === "string"
+      && /^[a-f0-9]{64}$/i.test(session.chart.lyrics.source_content_sha256)
+      ? session.chart.lyrics.source_content_sha256.toLowerCase() : null;
+    if (lyricReceipt && session.audio?.id && session.audio.exists) {
+      let lyricMatches = false;
+      try {
+        const media = sessionMediaRecord(session.audio, "source");
+        if (media) lyricMatches = await audioContentHash(media.path) === lyricReceipt;
+      } catch (_) {}
+      if (!lyricMatches) session.chart.lyrics = { ...session.chart.lyrics, stale: true };
     }
     verifyComponents(session.chart);
     markContradictoryStructureSource(session);
