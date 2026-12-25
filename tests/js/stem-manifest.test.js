@@ -123,3 +123,20 @@ test("manifest uses the playable row rather than stale duplicate vocal provenanc
   assert.equal(result.manifest.lanes.find(l=>l.id==="vocals_backing").role,"backing_vocal");
   assert.deepEqual(result.extra_stems,source.extra_stems);
 });
+
+test("explicit generated lyric receipts follow content, not paths or unrelated stems",()=>{
+  const M=require("../../src/renderer/stem-manifest"),a="a".repeat(64),b="b".repeat(64);
+  const bundle=(hash,path="voice.wav")=>({ok:true,stems:[{name:"vocals",path,content_sha256:hash},{name:"drums",path:"drum.wav",content_sha256:b}]});
+  const original=bundle(a), same=bundle(a,"moved.wav"), different=bundle(b);
+  const chart={lyrics:{ok:true,source:"vocals stem",source_content_sha256:a,lines:[]},stems:same,bars:[{lyrics:"opaque manual",lyrics_source:"manual"}]};
+  M.updatePreparedTrackReviews(chart,original,same);assert.notEqual(chart.lyrics.stale,true);
+  chart.stems=different;M.updatePreparedTrackReviews(chart,same,different);assert.equal(chart.lyrics.stale,true);
+  assert.deepEqual(chart.bars,[{lyrics:"opaque manual",lyrics_source:"manual"}]);
+  chart.lyrics={ok:true,source:"vocals stem",lines:[]};M.markLyricSourceReview(chart);assert.notEqual(chart.lyrics.stale,true);
+  chart.lyrics={ok:true,source:"vocals stem",source_content_sha256:a,lines:[]};chart.stems=undefined;
+  M.markLyricSourceReview(chart);assert.notEqual(chart.lyrics.stale,true);
+  M.markLyricSourceReview(chart,null,original);assert.equal(chart.lyrics.stale,true);
+  chart.lyrics={ok:true,source:"full mix",source_content_sha256:a};
+  M.markLyricSourceReview(chart,{content_sha256:a});assert.notEqual(chart.lyrics.stale,true);
+  M.markLyricSourceReview(chart,{content_sha256:b});assert.equal(chart.lyrics.stale,true);
+});

@@ -2,6 +2,7 @@ const {assertRequestedStemHashes} = require("../runtime/source-identity");
 const express = require("express");
 const multer = require("multer");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const path = require("node:path");
 const { pipeline } = require("node:stream");
 
@@ -25,6 +26,88 @@ function inlineFilename(name) {
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
     .replace(/[^\x20-\x7e]+/g, "-")
     .replace(/"/g, "-") || "media";
+}
+
+// Keep guarded audio on the file descriptor that supplied its digest.
+// sendFile would reopen the pathname after verification, allowing a replaced
+// file to satisfy an old range URL. Unguarded media still uses Express.
+async function sendVerifiedMedia(req, res, media, expected) {
+  let handle;
+  const revision = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(":");
+  const changed = () => new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
+  try {
+    let before;
+    try {
+      handle = await fs.promises.open(media.path, "r");
+      before = await handle.stat({bigint:true});
+      if (!before.isFile() || before.size === 0n || before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw changed();
+      const digest = crypto.createHash("sha256");
+      for await (const chunk of handle.createReadStream({start:0, autoClose:false})) {
+        if (req.aborted || res.destroyed) return;
+        digest.update(chunk);
+      }
+      const after = await handle.stat({bigint:true});
+      if (revision(before) !== revision(after) || digest.digest("hex") !== expected.toLowerCase()) throw changed();
+    } catch (_) { throw changed(); }
+    if (req.aborted || res.destroyed) return;
+
+    const size = Number(before.size);
+    const tag = '"sha256-' + expected.toLowerCase() + '"';
+    const modified = new Date(Number(before.mtimeNs / 1000000n));
+    const modifiedSeconds = Math.floor(modified.getTime() / 1000) * 1000;
+    const time = value => Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
+    res.set({
+      "Cache-Control":"no-store", "ETag":tag,
+      "Last-Modified":modified.toUTCString()
+    });
+    const clearVerifiedHeaders = () => {
+      for (const h of ["ETag","Last-Modified","Accept-Ranges","Content-Disposition"]) res.removeHeader(h);
+    };
+    const match = req.get("If-Match");
+    if (match && match !== "*" && !match.split(",").map(x=>x.trim()).includes(tag)) {
+      return res.status(412).end();
+    }
+    const unmodified = time(req.get("If-Unmodified-Since"));
+    if (!match && unmodified !== null && modifiedSeconds > unmodified) return res.status(412).end();
+    if (req.fresh) return res.status(304).end();
+
+    let start=0, end=size-1, partial=false;
+    const ifRange=req.get("If-Range");
+    const rangeTime=time(ifRange);
+    const rangeAllowed=!ifRange || ifRange === tag || (rangeTime !== null && rangeTime >= modifiedSeconds);
+    if (rangeAllowed && req.get("Range")?.startsWith("bytes=")) {
+      const ranges=req.range(size,{combine:true});
+      if (ranges === -1) {
+        clearVerifiedHeaders();
+        res.set("Content-Range",`bytes */${size}`);
+        throw new HttpError(416,"UNSATISFIABLE_MEDIA_RANGE","Requested media range is outside the file.");
+      }
+      // Match Express' single-range behavior: malformed or multiple disjoint
+      // byte ranges fall back to a normal response, not a multipart encoder.
+      if (Array.isArray(ranges) && ranges.type === "bytes" && ranges.length === 1) {
+        ({start,end}=ranges[0]);
+        partial=true;
+      }
+    }
+    try {
+      if (revision(await handle.stat({bigint:true})) !== revision(before)) throw changed();
+    } catch (_) {
+      clearVerifiedHeaders();
+      throw changed();
+    }
+    res.set({
+      "Accept-Ranges":"bytes",
+      "Content-Disposition":`inline; filename="${inlineFilename(media.name)}"`
+    });
+    if (partial) res.status(206).set("Content-Range",`bytes ${start}-${end}/${size}`);
+    res.set("Content-Length",String(end-start+1));
+    if (req.method === "HEAD") return res.end();
+    await new Promise((resolve,reject)=>{
+      pipeline(handle.createReadStream({start,end}),res,error=>error?reject(error):resolve());
+    });
+  } finally {
+    if (handle && handle.fd !== -1) await handle.close().catch(()=>{});
+  }
 }
 
 function fixOriginalName(name) {
@@ -205,20 +288,42 @@ function createWebApp({
   }
 
   async function normalizeAudio(payload, media, { copy = false, kind = "source" } = {}) {
-    const safePayload = withoutMediaPaths(payload || {});
-    const source = media || payload;
-    const publicMedia = await storage.normalizeMedia(source, kind, { copy });
-    const coverSource = payload?.cover || (payload?.coverPath ? {
-      path: payload.coverPath,
-      name: path.basename(payload.coverPath),
-      kind: "cover"
-    } : null);
-    const cover = await storage.normalizeMedia(coverSource, "cover", { copy });
-    return {
-      ...safePayload,
-      ...publicMedia,
-      ...(cover ? { cover } : {})
-    };
+    const created = [];
+    const track = { copy, onRegister: row => created.push(row) };
+    try {
+      const safePayload = withoutMediaPaths(payload || {});
+      const source = media || payload;
+      const publicMedia = await storage.normalizeMedia(source, kind, track);
+      const coverSource = payload?.cover || (payload?.coverPath ? {
+        path: payload.coverPath,
+        name: path.basename(payload.coverPath),
+        kind: "cover"
+      } : null);
+      const cachedCover = Boolean(coverSource?.path && /^[a-f0-9]{64}\.jpg$/i.test(path.basename(coverSource.path)));
+      const cover = await storage.normalizeMedia(coverSource, "cover", cachedCover ? { ...track, copy: true } : track);
+      // The metadata receipt belongs to the recording originally inspected,
+      // not a later replacement while media/cover registration was pending.
+      if (payload?.content_sha256 != null) {
+        let matches = false;
+        try {
+          const stored = await storage.resolveMedia(publicMedia.id);
+          matches = stored?.kind === "source" &&
+            typeof payload.content_sha256 === "string" && /^[a-f0-9]{64}$/i.test(payload.content_sha256) &&
+            await audioContentHash(stored.path) === payload.content_sha256.toLowerCase();
+        } catch (_) { /* Do not expose a mismatched recording receipt. */ }
+        if (!matches) throw new HttpError(409, "MEDIA_CHANGED", "The selected recording changed before publication. Upload or select it again.");
+      }
+      return {
+        ...safePayload,
+        ...publicMedia,
+        ...(cover ? { cover } : {})
+      };
+    } catch (error) {
+      for (const row of created) {
+        try { storage.discardUnpublishedMedia(row); } catch (_) { /* Preserve the original error. */ }
+      }
+      throw error;
+    }
   }
 
   async function normalizePreview(payload) {
@@ -368,14 +473,8 @@ function createWebApp({
           !["source", "stem", "preview"].includes(media.kind)) {
         throw new HttpError(400, "INVALID_MEDIA_FINGERPRINT", "Track fingerprint is invalid.");
       }
-      // A digest in a playback URL is a mismatch veto, not ownership or
-      // access authority. Hash every guarded request, including byte ranges.
-      let matches = false;
-      try { matches = await audioContentHash(media.path) === expected.toLowerCase(); }
-      catch (_) { /* A changed or unavailable file cannot satisfy the receipt. */ }
-      if (!matches) throw new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
-      res.set("Cache-Control", "no-store");
-      if (req.aborted || res.destroyed) return;
+      if (media.extension && media.extension !== "bin") res.type(media.extension);
+      return sendVerifiedMedia(req,res,media,expected);
     }
     if (media.extension && media.extension !== "bin") {
       res.type(media.extension);
@@ -453,11 +552,23 @@ function createWebApp({
     try { url = normalizeYoutubeUrl(req.body?.url); }
     catch (error) { throw new HttpError(400, "INVALID_YOUTUBE_URL", error.message); }
     if (!url) throw new HttpError(400, "INVALID_YOUTUBE_URL", "Paste a YouTube link first.");
-    const audio = await queue.enqueue("youtube", async () => {
-      const downloaded = await services.downloadYoutubeAudio(url);
-      return downloaded ? normalizeAudio(downloaded, null, { copy: false, kind: "source" }) : null;
-    });
-    res.json({ audio });
+    let downloaded, audio;
+    try {
+      audio = await queue.enqueue("youtube", async () => {
+        if (req.aborted || res.destroyed) return null;
+        downloaded = await services.downloadYoutubeAudio(url);
+        if (req.aborted || res.destroyed || !downloaded) return null;
+        return normalizeAudio(downloaded, null, { copy: false, kind: "source" });
+      });
+      if (req.aborted || res.destroyed) return;
+      res.json({ audio });
+    } finally {
+      removeTempFile(downloaded?.path);
+      if (audio && !res.headersSent) {
+        discardUnpublished(audio, res);
+        if (audio.cover) discardUnpublished(audio.cover, res);
+      }
+    }
   }));
 
   app.post("/api/preview", asyncRoute(async (req, res) => {
@@ -478,6 +589,7 @@ function createWebApp({
         });
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+        if (error.code === "MEDIA_CHANGED") throw error;
         // A file can disappear after dispatch. Only a missing source should
         // trigger relink. Never send local decoder paths to the browser.
         await resolveMedia(media.id);
@@ -532,6 +644,7 @@ function createWebApp({
         verify(); return result;
       } catch (error) {
         if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+        if (error.code === "MEDIA_CHANGED") throw error;
         throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
       }
     });

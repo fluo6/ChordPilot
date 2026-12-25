@@ -34,7 +34,7 @@
   }
 
   let cancelActiveChoice;
-  function choose({ sessions = [], storage = {}, queue = {}, onImport, onDelete, onClearCache, onRefresh } = {}) {
+  function choose({ sessions = [], storage = {}, queue = {}, onImport, onDownload, onDelete, onClearCache, onRefresh } = {}) {
     cancelActiveChoice?.();
     const focusedBeforeOpen = document.activeElement;
     let current = { sessions, storage, queue };
@@ -75,7 +75,17 @@
           await mutate(() => onDelete?.(session.id));
         });
         openButton.append(title, detail);
-        row.append(openButton, deleteButton);
+        if(typeof onDownload==="function"){
+          const downloadButton=document.createElement("button");downloadButton.type="button";
+          downloadButton.className="web-session-download";downloadButton.textContent="Download";
+          downloadButton.setAttribute("aria-label",`Download ${session.title||"Untitled"}`);
+          downloadButton.addEventListener("click",async()=>{
+            if(importing||mutating)return;
+            await mutate(async()=>{await onDownload(session.id,()=>!settled);},
+              "Could not download saved session. Please try again.");
+          });
+          row.className+=" has-download";row.append(openButton,downloadButton,deleteButton);
+        }else row.append(openButton, deleteButton);
         list.appendChild(row);
       });
       if (storageSummary) {
@@ -90,7 +100,7 @@
       setControlsDisabled();
     };
 
-    const mutate = async (operation) => {
+    const mutate = async (operation, failureMessage="Could not update server storage. Please try again.") => {
       if (mutating || importing) return;
       mutating = true;
       if (storageError) {
@@ -113,7 +123,7 @@
         }
         if (settled) return;
         if (storageError) {
-          storageError.textContent = "Could not update server storage. Please try again.";
+          storageError.textContent = failureMessage;
           storageError.hidden = false;
         }
       } finally {

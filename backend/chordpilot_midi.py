@@ -11,7 +11,12 @@ GM_DRUMS = {"kick": 36, "snare": 38, "hihat": 42, "tom": 47, "cymbal": 49}
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _list(value):

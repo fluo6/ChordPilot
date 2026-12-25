@@ -1,4 +1,28 @@
+// Web jobs can be abandoned without keeping the next song's controls
+// locked behind a queued fetch. Native retains the existing single-job gate.
+let rendererAnalysisOwner=null;
+function beginRendererAnalysisJob() {
+  const controller=window.chordPilot.isWebRuntime&&typeof AbortController!=="undefined"?new AbortController():null;
+  const owner={controller, args:controller?[{signal:controller.signal}]:[]};
+  rendererAnalysisOwner=owner;return owner;
+}
+function rendererAnalysisCurrent(owner) { return !owner||rendererAnalysisOwner===owner; }
+function endRendererAnalysisJob(owner) {
+  if(!rendererAnalysisCurrent(owner))return false;
+  rendererAnalysisOwner=null;return true;
+}
+function abandonRendererAnalysis() {
+  if(typeof window==="undefined"||!window.chordPilot?.isWebRuntime)return;
+  if(typeof abandonPrototypeTargets==="function")abandonPrototypeTargets();
+  const owner=rendererAnalysisOwner;
+  if(!owner?.controller)return;
+  rendererAnalysisOwner=null;owner.controller.abort();
+  state.drumBusy=false;state.melodyBusy=false;
+  setAnalysisActive(false);
+}
 function startProjectWithAudio(audio, statusText = "Audio loaded") {
+  abandonRendererAnalysis();
+  invalidateAudioPreviewRequest();
   if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
   state.sessionPath = null;
   if (typeof resetStudyState === "function") resetStudyState();
@@ -43,6 +67,7 @@ function isOriginalSourceUnverified(error) {
 // recording that just failed verification. Do not clear the saved stem mix.
 function markOriginalSourceUnverified() {
   if (!state.audio || state.audio.exists === false) return;
+  invalidateAudioPreviewRequest();
   state.unlinkedSourceTime ??= (Number(elements.audioPlayer.currentTime) || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const wasPreview = Boolean(state.audioPreview);
   state.audio.exists = false;
@@ -209,6 +234,7 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   }
   const sourceTime = state.unlinkedSourceTime ??
     (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
+  abandonRendererAnalysis();
   state.audio = linkedAudio;
   state.unlinkedSourceTime = null;
   state.audioPreview = null;
@@ -222,6 +248,15 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
 }
 
 let audioPreviewRequest = 0;
+let pendingPreviewController=null;
+function invalidateAudioPreviewRequest() {
+  audioPreviewRequest++;
+  pendingPreviewController?.abort();pendingPreviewController=null;
+  if(state.audioPreviewBusy){
+    state.audioPreviewBusy=false;
+    if(typeof updateAudioPreviewState==="function")updateAudioPreviewState();
+  }
+}
 
 async function applyAudioPreview(options = {}) {
   const sourceMissing = !state.audio?.path || state.audio.exists === false;
@@ -247,10 +282,13 @@ async function applyAudioPreview(options = {}) {
     return;
   }
 
-  const request = ++audioPreviewRequest;
+  invalidateAudioPreviewRequest();
+  let request=audioPreviewRequest;
+  const controller=window.chordPilot.isWebRuntime&&typeof AbortController!=="undefined"?new AbortController():null;
+  pendingPreviewController=controller;
   const audio = state.audio, chart = state.chart;
   const inputStems = audioPreviewStemSources(chart);
-  const identity = rows => JSON.stringify(rows.map(row=>[row.name,StemManifest.takeIdentity(row)]).sort((a,b)=>a[0].localeCompare(b[0])));
+  const identity = audioPreviewStemIdentity;
   const inputs = identity(inputStems);
   const sameProject = () => request === audioPreviewRequest && state.audio === audio && state.chart === chart;
   const sameInputs = () => sameProject() && (Number(chart.key_offset) || 0) === chartSemitones
@@ -266,7 +304,7 @@ async function applyAudioPreview(options = {}) {
 
   try {
     if (sourceMissing) throw Object.assign(new Error("Source audio is unavailable."), { code: "MEDIA_NOT_FOUND" });
-    const result = await processAudioPreviewBundle(audio.path, inputStems, semitones, tempoRate, current, savedAudioFingerprint(audio, chart));
+    const result = await processAudioPreviewBundle(audio.path, inputStems, semitones, tempoRate, current, savedAudioFingerprint(audio, chart), controller?.signal);
     if (!current()) {
       if (sameProject()) setStatus("Preview inputs changed while encoding. Apply the preview again.");
       return;
@@ -305,12 +343,17 @@ async function applyAudioPreview(options = {}) {
     setStatus(`Audio preview applied: ${chartSemitones > 0 ? "+" : ""}${chartSemitones} semitones, ${tuningText}, ${tempoRate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}x tempo`);
   } catch (error) {
     if (!current()) return;
-    if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
+    if (isOriginalSourceUnverified(error)) {
+      markOriginalSourceUnverified();
+      request = audioPreviewRequest;
+    }
     if (options.silentMissingSource && isMissingAudioPreviewSourceError(error)) {
       setStatus("Chart transposed; source audio is unavailable for preview.");
       return;
     }
     if (!options.relinkAttempted && isMissingAudioPreviewSourceError(error)) {
+      state.audioPreviewBusy = true;
+      updateAudioPreviewState();
       let linkedAudio;
       try {
         linkedAudio = await relinkAudioSourceForPreview(sameInputs);
@@ -328,6 +371,7 @@ async function applyAudioPreview(options = {}) {
     setStatus(error.message);
     showErrorDialog("Audio Preview Error", error.message);
   } finally {
+    if(pendingPreviewController===controller)pendingPreviewController=null;
     if (sameProject()) {
       state.audioPreviewBusy = false;
       updateAudioPreviewState();
@@ -344,9 +388,19 @@ function audioPreviewStemSources(chart = state.chart) {
   ]).filter(stem => stem.path && StemManifest.usable(stem)).map(stem => ({ ...stem }));
 }
 
-async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate, stillCurrent = () => true, expectedSourceHash) {
+function audioPreviewStemIdentity(rows) {
+  return JSON.stringify(rows.map(row=>[row.name,StemManifest.takeIdentity(row)]).sort((a,b)=>a[0].localeCompare(b[0])));
+}
+function invalidatePreviewForStemReplacement(before,after) {
+  if(!state.audioPreviewBusy)return;
+  const identity=bundle=>audioPreviewStemIdentity(audioPreviewStemSources({stems:bundle}));
+  if(identity(before)!==identity(after))invalidateAudioPreviewRequest();
+}
+
+async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate, stillCurrent = () => true, expectedSourceHash, signal) {
+  const options=signal?[{signal}]:[];
   const previewInputs = Array.isArray(stems) ? stems.filter((stem) => stem?.path) : [];
-  const mixResult = await window.chordPilot.processAudio({ audioPath, semitones, tempoRate, expectedSourceHash });
+  const mixResult = await window.chordPilot.processAudio({ audioPath, semitones, tempoRate, expectedSourceHash },...options);
   if (!stillCurrent()) return mixResult;
   async function renderPreviewStem(stem) {
     try {
@@ -355,7 +409,7 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate,
         semitones,
         tempoRate,
         ...(stem.content_sha256 ? {expectedTrackHash:stem.content_sha256} : {})
-      });
+      },...options);
       return {
         ...stem,
         id: result.id,
@@ -390,10 +444,11 @@ async function processAudioPreviewBundle(audioPath, stems, semitones, tempoRate,
 }
 
 function resetAudioPreview() {
+  invalidateAudioPreviewRequest();
   if (!state.audio?.url || state.audio.exists === false) {
     return;
   }
-  const request = ++audioPreviewRequest;
+  const request = audioPreviewRequest;
   const sameProject = captureProjectScope();
   state.audioPreviewBusy = false;
   const currentTime = elements.audioPlayer.currentTime || 0;
@@ -512,13 +567,15 @@ async function analyzeAudio(settings = {}) {
   openEditorPanel("log");
   appendLog(`app: analyzing ${state.audio.name} (${mode})`);
   const job = addJob(`Analyzing ${state.audio.name} (${mode})`, "running");
+  const owner=beginRendererAnalysisJob();
   setAnalysisActive(true, `Analyzing ${state.audio.name}...`);
 
   try {
     const options = collectAnalysisOptions();
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
-    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart));
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart),...owner.args);
+    if (!rendererAnalysisCurrent(owner)){finishJob(job,"Analysis cancelled after changing project");return;}
     if (state.audio !== sourceAudio || state.chart !== previousChart || sourceAudio.exists === false) {
       finishJob(job, `Analysis finished for the previous session: ${sourceAudio.name}`);
       return;
@@ -527,6 +584,7 @@ async function analyzeAudio(settings = {}) {
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,sourceAudio.path);SongStructure.preserve(result,previousChart);}
+    invalidateAudioPreviewRequest();
     state.chart = result;
     committedChart = result;
     ensureChartKeyState(state.chart);
@@ -560,6 +618,7 @@ async function analyzeAudio(settings = {}) {
     openEditorPanel("arrange");
     setStatus(`Draft ready: ${state.chart.bars.length} bars - ${engine}`);
   } catch (error) {
+    if(!rendererAnalysisCurrent(owner)){finishJob(job,"Analysis cancelled after changing project");return;}
     appendLog(`error: ${error.message}`);
     finishJob(job, `Analysis failed: ${error.message}`, "error");
     if (state.audio === sourceAudio && (state.chart === previousChart || state.chart === committedChart)) {
@@ -568,7 +627,7 @@ async function analyzeAudio(settings = {}) {
       showErrorDialog("Analysis Error", error.message);
     }
   } finally {
-    setAnalysisActive(false);
+    if(endRendererAnalysisJob(owner))setAnalysisActive(false);
   }
 }
 
@@ -580,6 +639,7 @@ function preserveDrumAnalysis(chart, previousChart) {
 }
 
 function applyAnalyzedChart(chart, options = {}) {
+  invalidateAudioPreviewRequest();
   if(typeof SongStructure!=='undefined'){SongStructure.ensure(chart);SongStructure.bindSource(chart,state.audio?.path);}
   state.chart = chart;
   ensureChartKeyState(state.chart);
@@ -607,9 +667,11 @@ async function runAnalysisWithOptions(options, loadingText, jobText, validateRes
   openEditorPanel("log");
   appendLog(`app: ${jobText} (${mode})`);
   const job = addJob(jobText, "running");
+  const owner=beginRendererAnalysisJob();
   setAnalysisActive(true, loadingText || jobText || "Analyzing...");
   try {
-    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart));
+    const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart),...owner.args);
+    if (!rendererAnalysisCurrent(owner)){finishJob(job,`${jobText} cancelled after changing project`);return null;}
     if (state.audio !== sourceAudio || state.chart !== sourceChart || sourceAudio.exists === false) {
       finishJob(job, `${jobText} finished for the previous session`);
       return null;
@@ -618,6 +680,7 @@ async function runAnalysisWithOptions(options, loadingText, jobText, validateRes
     finishJob(job, `${jobText} ready`);
     return result;
   } catch (error) {
+    if(!rendererAnalysisCurrent(owner)){finishJob(job,`${jobText} cancelled after changing project`);return null;}
     appendLog(`error: ${error.message}`);
     finishJob(job, `${jobText} failed: ${error.message}`, "error");
     if (state.audio === sourceAudio && state.chart === sourceChart) {
@@ -627,8 +690,14 @@ async function runAnalysisWithOptions(options, loadingText, jobText, validateRes
     }
     return null;
   } finally {
-    setAnalysisActive(false);
+    if(endRendererAnalysisJob(owner))setAnalysisActive(false);
   }
+}
+
+function validLyricSourceInterval(line, duration) {
+  return line && typeof line.text === "string" && line.text.trim()
+    && Number.isFinite(line.start) && Number.isFinite(line.end)
+    && line.start >= 0 && line.start < duration && line.end >= line.start && line.end <= duration;
 }
 
 function copyExistingLyricsToBars(result, previous) {
@@ -654,9 +723,9 @@ function copyExistingLyricsToBars(result, previous) {
     return bars.findLastIndex(b => b.start <= time);
   };
   const groups = new Map(), occupied = new Set(), timed = new Map();
-  for (const line of previous.lyrics?.lines || []) {
-    if (!Number.isFinite(line.start) || !Number.isFinite(line.end) || line.end < line.start || !line.text?.trim()) continue;
-    const time = (line.start + line.end)/2, i = owner(from, previous.duration, time);
+  for (const line of previous.lyrics?.stale ? [] : previous.lyrics?.lines || []) {
+    if (!validLyricSourceInterval(line, previous.duration)) continue;
+    const time = line.start + (line.end-line.start)/2, i = owner(from, previous.duration, time);
     if (!groups.has(i)) groups.set(i, []);
     groups.get(i).push({ time, text:line.text.trim(), confidence:line.confidence });
   }
@@ -699,13 +768,13 @@ function applyLyricsReferenceToCurrentChart(lyricsResult) {
   });
 
   const lines = Array.isArray(lyricsResult?.lines) ? lyricsResult.lines : [];
+  const duration = Number.isFinite(state.chart.duration) ? state.chart.duration : Infinity;
   lines.forEach((line) => {
-    if (!line || !Number.isFinite(line.start) || !Number.isFinite(line.end) || line.end < line.start) return;
-    const midpoint = (line.start + line.end) / 2;
-    const duration = Number.isFinite(state.chart.duration) ? state.chart.duration : Infinity;
+    if (!validLyricSourceInterval(line, duration)) return;
+    const midpoint = line.start + (line.end-line.start)/2;
     // Playhead highlighting has a 30 ms snap tolerance. Lyric ownership is
     // exact on the source clock, like the backend's initial chart.
-    if (midpoint > duration) return;
+    if (midpoint >= duration) return;
     const index = state.chart.bars.findLastIndex(bar => Number.isFinite(bar.start) && bar.start <= midpoint);
     const bar = state.chart.bars[index];
     if (!bar || bar.lyrics_source === "manual") {
@@ -773,6 +842,7 @@ async function reanalyzeSection(section) {
     }
     result.title = previousChart?.title || result.title;
     result.lyrics = previousChart?.lyrics;
+    StemManifest.markLyricSourceReview(result, state.audio, previousChart?.stems);
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,state.audio?.path);SongStructure.preserve(result,previousChart,true);}
@@ -856,7 +926,11 @@ function measureEventsInRange(events, start, end, kind) {
 function restoreMeasureEvidence(bar, end, snapshots) {
   const overlapping = snapshots.filter(snapshot => snapshot.start < end && snapshot.end > bar.start);
   if (overlapping.some(snapshot => snapshot.bass !== null)) {
-    bar.bass_events = measureEventsInRange(snapshots.flatMap(snapshot => snapshot.bass || []), bar.start, end, "bass");
+    // Imported notes may extend past their owning measure. Preserve the
+    // portion outside the changed region on its first/last new owner.
+    const left=bar.start===Math.min(...snapshots.map(s=>s.start))?-Infinity:bar.start;
+    const right=end===Math.max(...snapshots.map(s=>s.end))?Infinity:end;
+    bar.bass_events = measureEventsInRange(snapshots.flatMap(snapshot => snapshot.bass || []), left, right, "bass");
   } else if (snapshots.some(snapshot => snapshot.bass !== null)) {
     delete bar.bass_events;
   }
@@ -956,6 +1030,7 @@ function addBar() {
       bar.chord_events = retimeChordEvents(bar.chord_events, middle, end);
     }
     bar.start = middle;
+    delete bar.bass_events;
     preserveSplitRepeatBoundaries(selected, bar);
   } else bar.start = 0;
   state.chart.bars.splice(state.selectedIndex + 1 || state.chart.bars.length, 0, bar);
@@ -986,6 +1061,7 @@ function duplicateBar() {
     next.chord_events = retimeChordEvents(next.chord_events, middle, end);
   }
   next.start = middle;
+  delete next.bass_events;
   preserveSplitRepeatBoundaries(selected, next);
   state.chart.bars.splice(state.selectedIndex + 1, 0, next);
   restoreMeasureEvidence(selected, middle, [evidence]);
@@ -1020,6 +1096,7 @@ function splitBar() {
     secondHalf.lyrics = "";
     secondHalf.start = splitTime;
   }
+  delete secondHalf.bass_events;
   preserveSplitRepeatBoundaries(selected, secondHalf);
   state.chart.bars.splice(state.selectedIndex + 1, 0, secondHalf);
   restoreMeasureEvidence(selected, splitTime, [evidence]);
@@ -1158,6 +1235,16 @@ function midiExportData(chart, track = 'all') {
   const melodyEvents = melodyEdits && chart.melody?.ok ? reviewedMelodyTrack(chart) : chart.melody?.events;
   const selection = allEdits ? 'all' : bassEdits ? 'bass' : drumEdits ? 'drums' : melodyEdits ? 'melody' : track;
   const wants = name => selection === 'all' || selection === name;
+  const projectBass = bassEdits && chart.bars.some(owner=>Array.isArray(owner.transcription_review?.bass?.events));
+  const bassOutside = (index, prefix) => {
+    const boundary=prefix?chart.bars[0]?.start:chart.duration;
+    if(!Number.isFinite(boundary)||index!==(prefix?0:chart.bars.length-1))return [];
+    return chart.bars.flatMap(owner=>(owner.bass_events||[]).flatMap(note=>{
+      if(!note||!Number.isFinite(note.start)||!Number.isFinite(note.end))return [];
+      const start=prefix?note.start:Math.max(note.start,boundary),end=prefix?Math.min(note.end,boundary):note.end;
+      return end-start>.001?[{...note,start,end,attack_start:Number.isFinite(note.attack_start)?note.attack_start:note.start}]:[];
+    }));
+  };
   const suffix = [allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '',
     withAccompaniment ? 'generated accompaniment' : ''].filter(Boolean).join(' + ');
   return {
@@ -1171,7 +1258,8 @@ function midiExportData(chart, track = 'all') {
     bars: chart.bars.map((bar, index) => {
       const end = barEnd(index);
       const bassReviewed = bassEdits && Array.isArray(bar.transcription_review?.bass?.events);
-      const bass = bassReviewed ? effectiveTranscriptionEvents(chart,bar,end,'bass',index) : bar.bass_events;
+      const bass = projectBass ? [...bassOutside(index,true),...effectiveTranscriptionEvents(chart,bar,end,'bass',index),...bassOutside(index,false)]
+        : bar.bass_events;
       const fields = ['start','end','midi','attack_start'];
       if (bassReviewed) fields.push('reviewed_start','reviewed_end');
       return {
@@ -1186,9 +1274,11 @@ function midiExportData(chart, track = 'all') {
 
 function captureProjectExportPaths() {
   if (typeof state === 'undefined') return [];
-  const rows = [state.chart?.stems?.stems, state.chart?.stems?.extra_stems]
+  const rows = [state.chart?.stems?.stems, state.chart?.stems?.extra_stems,
+    state.audioPreview?.stems?.stems, state.audioPreview?.stems?.extra_stems]
     .flatMap(value => Array.isArray(value) ? value : []);
-  return [state.sessionPath, state.audio?.path, state.audio?.coverPath, state.chart?.source_path, ...rows.map(row => row?.path)]
+  return [state.sessionPath, state.audio?.path, state.audio?.coverPath, state.chart?.source_path,
+    state.chart?.lyrics?.source_path, state.audioPreview?.path, ...rows.map(row => row?.path)]
     .filter(value => typeof value === 'string' && value);
 }
 
@@ -1239,10 +1329,11 @@ async function exportChart(format) {
       }
     }
     const result = combinedMode
-      ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode)
+      ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode, protectedPaths)
       : reviewedBendTrack
-      ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection)
-      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format, printRequest, protectedPaths);
+      ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection, undefined, protectedPaths)
+      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format,
+          ...(window.chordPilot.isWebRuntime ? [current] : [printRequest, protectedPaths]));
     if (!current()) return;
     setStatus(result ? (combinedMode
       ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined
@@ -1295,9 +1386,24 @@ async function exportAudioTrack(source) {
     return;
   }
 
-  const current = captureProjectScope();
+  const sameProject = captureProjectScope();
+  const path=source.sourcePath || source.path;
+  const identity=row=>typeof StemManifest!=='undefined'?StemManifest.takeIdentity(row):JSON.stringify([row?.path,row?.content_sha256]);
+  const stem=typeof state==='undefined'?null:state.stemPlayers?.find(player=>player.stem?.path===path)?.stem;
+  const preview=typeof state!=='undefined'&&state.audioPreview?.path===path?state.audioPreview:null;
+  const original=typeof state!=='undefined'&&state.audio?.path===path?state.audio:null;
+  const take=identity(stem||preview||original);
+  const current=()=>sameProject()&&(!stem||identity(state.stemPlayers?.find(player=>player.stem?.name===stem.name)?.stem)===take)&&
+    (!preview||identity(state.audioPreview)===take)&&(!original||identity(state.audio)===take);
+  const shownHash=(stem||preview)?.content_sha256;
+  if(source.expectedTrackHash&&shownHash&&source.expectedTrackHash.toLowerCase()!==shownHash.toLowerCase()){
+    setStatus("The selected audio take changed. Export from the current lane.");return;
+  }
   if (typeof state !== "undefined" && (source.sourcePath || source.path) === state.audio?.path) {
     const expectedSourceHash = savedAudioFingerprint(state.audio, state.chart);
+    if(source.expectedSourceHash&&expectedSourceHash&&source.expectedSourceHash.toLowerCase()!==expectedSourceHash.toLowerCase()){
+      setStatus("The selected audio take changed. Export from the current lane.");return;
+    }
     if (expectedSourceHash) source = {...source, expectedSourceHash};
   }
   const protectedPaths = window.chordPilot.isWebRuntime ? [] : captureProjectExportPaths();
@@ -1311,7 +1417,7 @@ async function exportAudioTrack(source) {
   const finishLoading = beginLoading(`Exporting ${source.label || "audio"}...`);
   setStatus(`Exporting ${source.label || "audio"}...`);
   try {
-    const result = await window.chordPilot.exportAudioTrack(source);
+    const result = await window.chordPilot.exportAudioTrack(source, ...(window.chordPilot.isWebRuntime ? [current] : []));
     if (!current()) return;
     setStatus(result ? `Exported ${source.label || "audio"} as ${String(result.format || "audio").toUpperCase()}` : "Audio export cancelled");
   } catch (error) {
@@ -1398,9 +1504,9 @@ async function saveSession(options = {}) {
         }
       }
       rememberSession(result.path, session);
-      addJob(`Session saved: ${session.chart?.title || session.audio?.name || "Untitled"}`, "done");
+      addJob(`Session saved: ${session.chart?.title || session.audio?.name || "Untitled"}${result.downloadError?" (download failed; retry from Open Session)":""}`, "done");
     }
-    if (sameProject) setStatus(result ? "Session saved" : "Save cancelled");
+    if (sameProject) setStatus(result?.downloadError ? "Session saved on server. Download failed; use Download in Open Session to retry." : result ? "Session saved" : "Save cancelled");
   } catch (error) {
     if (!current()) { addJob("Could not save previous session", "error"); return; }
     setStatus(error.message);
@@ -1412,6 +1518,8 @@ async function saveSession(options = {}) {
 }
 
 function restoreSessionPayload(session) {
+  if(typeof abandonRendererAnalysis==="function")abandonRendererAnalysis();
+  invalidateAudioPreviewRequest();
   if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
   if (typeof resetStudyState === "function") resetStudyState();
   state.studies = normalizeStudies(session.studies);

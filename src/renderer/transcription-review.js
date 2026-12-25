@@ -5,7 +5,30 @@ function transcriptionRawEvents(chart,bar,end,kind) {
     source_start:note.start,source_end:note.end,attack_start:note.start,start:Math.max(bar.start,note.start),end:Math.min(end,note.end),
     continuesFromPrevious:note.start<bar.start,continuesToNext:note.end>end}));
   if(kind==='drums') return (chart.drums?.events || []).filter(hit=>hit.time>=bar.start && hit.time<end);
-  if(kind==='bass') return bar.bass_events || [];
+  if(kind==='bass') {
+    const local=bar.bass_events || [];
+    if(!Number.isFinite(end)||!(end>bar.start))return local;
+    // Imported bass events may store an entire sustain in its attack bar.
+    // The review editor and basis need the same intersection as the score.
+    // Leave ordinary detector rounding at the barline alone.
+    const clip=note=>({...note,start:Math.max(note.start,bar.start),end:Math.min(note.end,end),
+      attack_start:Number.isFinite(note.attack_start)?note.attack_start:note.start});
+    const own=local.flatMap(note=>{
+      if(!note||!Number.isFinite(note.start)||!Number.isFinite(note.end))return [note];
+      if(note.end<=bar.start||note.start>=end)return [];
+      return [note.start<bar.start-.001||note.end>end+.001?clip(note):note];
+    });
+    const incoming=(chart.bars||[]).filter(owner=>owner!==bar).flatMap(owner=>(owner.bass_events||[])
+      .filter(note=>note&&Number.isFinite(note.start)&&Number.isFinite(note.end)
+        &&Math.min(note.end,end)-Math.max(note.start,bar.start)>.001).map(clip));
+    // Bar split/duplicate temporarily retains a cloned old owner while its
+    // boundaries and review basis are being rebuilt. An identical clipped
+    // fragment is the same source span, not a second incoming note.
+    const sameSpan=(a,b)=>a&&b&&a.start===b.start&&a.end===b.end&&a.midi===b.midi&&
+      (a.attack_start??a.start)===(b.attack_start??b.start);
+    const unique=incoming.filter(note=>!own.some(row=>sameSpan(row,note)));
+    return unique.length ? [...own,...unique].sort((a,b)=>a.start-b.start||a.end-b.end) : own;
+  }
   if (bar.chord_events?.length) return bar.chord_events;
   const event = {start:bar.start,end,chord:bar.chord || 'N.C.'};
   for (const field of ['confidence','chord_confidence','pitch_confidence','alternatives','evidence','bass_reference','debug','evidence_stale','evidence_history','manual']) {
@@ -30,7 +53,8 @@ function effectiveTranscriptionEvents(chart,bar,end,kind,bassPhraseBar) {
   if(!valid || kind!=='bass' || !Number.isInteger(bassPhraseBar))return result;
   // Keep the raw review editor untouched. Both exported MIDI and the displayed
   // phrase must resolve the same original attack and the same edited edges.
-  const raw=bar.bass_events || [],next=chart.bars[bassPhraseBar+1]?.bass_events || [];
+  const raw=transcriptionRawEvents(chart,bar,end,'bass'),nextBar=chart.bars[bassPhraseBar+1];
+  const next=nextBar?transcriptionRawEvents(chart,nextBar,chart.bars[bassPhraseBar+2]?.start??chart.duration,'bass'):[];
   for(const note of result) {
     if(note.end===end && (note.attack_start ?? note.start)===note.start) {
       const matches=raw.filter(source=>source?.midi===note.midi && source.end===end && Number.isFinite(source.attack_start) &&
@@ -151,6 +175,9 @@ function hasReviewedBassEvents(chart,bar,end) {
 }
 
 function reviewedBassTrack(chart) {
+  if (!chart.bars.some((bar,i)=>Array.isArray(bar.transcription_review?.bass?.events) &&
+      bar.transcription_review.bass.basis===transcriptionBasis(chart,bar,chart.bars[i+1]?.start??chart.duration,'bass')))
+    return chart.bars.flatMap(bar=>bar.bass_events||[]);
   return chart.bars.flatMap((bar,i)=>effectiveTranscriptionEvents(chart,bar,chart.bars[i+1]?.start ?? chart.duration,'bass',i));
 }
 

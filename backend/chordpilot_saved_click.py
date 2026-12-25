@@ -11,7 +11,12 @@ RATE = 48_000
 
 
 def _valid(time):
-    return type(time) in (int, float) and math.isfinite(time) and time >= 0
+    if type(time) not in (int, float):
+        return False
+    try:
+        return math.isfinite(time) and time >= 0
+    except OverflowError:
+        return False
 
 
 def _ordered(times):

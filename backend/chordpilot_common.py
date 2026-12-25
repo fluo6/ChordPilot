@@ -141,6 +141,54 @@ class Bar:
     lyrics: str = ""
     confidence: float | None = None
 
+def export_receipt(raw: bytes) -> tuple[int, str]:
+    return len(raw), hashlib.sha256(raw).hexdigest()
+
+
+def verify_export_receipts(receipts) -> None:
+    if not receipts:
+        return
+    from chordpilot_cache import file_fingerprint
+    def revision(source):
+        stat = Path(source).stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    changed = "A saved review input changed during export. Reopen the original review and retry."
+    try:
+        before = {source: revision(source) for source in receipts}
+        for source, expected in receipts.items():
+            current = file_fingerprint(Path(source))
+            if (current["size"], current["sha256"]) != expected:
+                raise ValueError(changed)
+        if any(revision(source) != observed for source, observed in before.items()):
+            raise ValueError(changed)
+        if os.name == "nt":
+            # Windows stat().st_ctime_ns is creation time, not POSIX inode change time,
+            # so a same-size mtime-restored in-place rewrite leaves revision() unchanged.
+            for source, expected in list(receipts.items())[:-1]:
+                current = file_fingerprint(Path(source))
+                if (current["size"], current["sha256"]) != expected:
+                    raise ValueError(changed)
+    except (OSError, RuntimeError) as error:
+        raise ValueError(changed) from error
+
+
+def publish_new_export(destination: Path, payload: bytes, before_publish=None) -> None:
+    """Publish a complete sibling file without replacing any existing target."""
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chordpilot-export-") as directory:
+        staged = Path(directory) / "payload"
+        staged.write_bytes(payload)
+        if before_publish is not None:
+            before_publish()
+        # Windows rename is exclusive; POSIX rename replaces an existing name.
+        # A same-volume hard link publishes exclusively on POSIX. If the
+        # destination filesystem does not support this, fail without publishing
+        # a partial file instead of falling back to an unsafe overwrite.
+        if os.name == "nt":
+            staged.rename(destination)
+        else:
+            os.link(staged, destination)
+
+
 def respond(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, indent=2))
 

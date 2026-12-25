@@ -179,7 +179,7 @@ test('native session payload saves and restores edited notes and the original mu
     spreadsheetChartSettings:v=>v||{},melodyNotationSettings:v=>v||{},normalizeStudies:v=>v||[],
     ensureChartKeyState(){},ensureChartTempoState(){},keyOffsetBetween:()=>0,hasChart:()=>Boolean(e.state.chart),
     requestAnimationFrame(){},populateKeyOptions(){}});
-  for(const name of ['updateKeyControlState','updateAudioPreviewState','updateKeyInputHint','applyAnalysisOptions','clearStems','updateProjectIdentity','renderSourceInfo','renderBars','renderStems','applyMasterVolume','applyPlaybackRate','applyMetronomeSettings','applyDetailPaneWidth','applyTimelineZoom','updateRowState','updatePlayhead','renderHome'])e.context[name]=()=>{};
+  for(const name of ['invalidateAudioPreviewRequest','updateKeyControlState','updateAudioPreviewState','updateKeyInputHint','applyAnalysisOptions','clearStems','updateProjectIdentity','renderSourceInfo','renderBars','renderStems','applyMasterVolume','applyPlaybackRate','applyMetronomeSettings','applyDetailPaneWidth','applyTimelineZoom','updateRowState','updatePlayhead','renderHome'])e.context[name]=()=>{};
   const extract=(file,name,next)=>{const text=read(file),start=text.indexOf(`function ${name}(`),end=text.indexOf(next,start);vm.runInContext(text.slice(start,end),e.context);};
   extract('shell.js','syncMetaToState','\nconst ANALYSIS_PRESETS');
   extract('shell.js','renderMeta','\nfunction createInput');

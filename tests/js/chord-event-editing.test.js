@@ -284,3 +284,11 @@ test('split and merge chord buttons retain original detector events for Reset',(
   assert.deepEqual(plain(bar.chord_events),original);
  }
 });
+
+test("splitting an imported unsplit bass owner preserves its tail outside the two resulting bars",()=>{
+ const bars=bassBars();bars[0].bass_events[2].end=2.4;bars[1].bass_events=[];
+ const env=environment(bars);env.splitBar();
+ const all=env.state.chart.bars.flatMap(b=>b.bass_events||[]);
+ assert.equal(all.filter(n=>n.midi===45).at(-1).end,2.4);
+ assert.equal(review.effectiveTranscriptionEvents(env.state.chart,env.state.chart.bars[2],4,"bass")[0].end,2.4);
+});

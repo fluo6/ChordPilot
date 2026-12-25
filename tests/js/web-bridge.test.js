@@ -169,6 +169,7 @@ test("web bridge exposes the complete preload method surface", () => {
     "chooseAudio",
     "clearCache",
     "deleteSession",
+    "downloadSavedSession",
     "downloadYoutubeAudio",
     "exportAudioTrack",
     "exportChart",
@@ -762,4 +763,68 @@ test("browser playback URL pins displayed source, stem and preview receipts with
  assert.equal(s.chart.stems.stems[0].path,"drum-id");assert.equal(s.chart.stems.stems[0].url,"/api/media/drum-id?sha256="+other);
  assert.equal(s.chart.stems.stems[1].url,"/api/media/legacy");
  assert.equal(s.audioPreview.url,"/api/media/preview-id?sha256="+hash);
+});
+
+for(const action of ["chart","audio"])for(const stage of ["receipt","blob"])test(`web ${action} export does not download when current project expires during ${stage}; retry works`,async()=>{
+ let valid=true,finish,first=true;
+ const env=bridgeEnvironment({fetch:async(url)=>{
+   if(url.includes('/api/exports/')){
+     const result=response({downloadUrl:'/api/media/export-id',filename:'export.bin',format:'wav'});
+     if(first&&stage==='receipt')return new Promise(resolve=>{finish=()=>resolve(result)});
+     return result;
+   }
+   const result=response({data:'export'});
+   if(first&&stage==='blob')result.blob=()=>new Promise(resolve=>{finish=()=>resolve({data:'export'})});
+   return result;
+ }});
+ const run=()=>action==='chart'?env.bridge.exportChart({title:'Song',bars:[]},'txt',()=>valid)
+  :env.bridge.exportAudioTrack({path:'stem-id'},()=>valid);
+ const old=run();while(!finish)await new Promise(r=>setImmediate(r));valid=false;finish();
+ assert.equal(await old,null);assert.equal(env.anchors.length,0);
+ first=false;valid=true;assert.ok(await run());assert.equal(env.anchors.length,1);assert.ok(env.anchors[0].clicked);
+});
+
+test("Passage Lab forwards only the optional local abort signal into fetch",async()=>{
+ const controller=new AbortController();
+ let received;const runtime=bridgeEnvironment({fetch:async(url,init)=>{received=init;return response({result:{ok:true}});}});
+ await runtime.bridge.analyzeRange({audioPath:'source-id',sources:['bass'],start:0,end:1},{signal:controller.signal});
+ assert.equal(received.signal,controller.signal);assert.equal(JSON.parse(received.body).signal,undefined);
+});
+
+test("all renderer analysis routes forward local abort signals, never in posted JSON",async()=>{
+ const controller=new AbortController(),options={signal:controller.signal};const observed=[];
+ const runtime=bridgeEnvironment({fetch:async(url,init)=>{observed.push(init);return response({chart:{bars:[]},stems:{},result:{}});}});
+ const bridge=runtime.bridge;
+ await bridge.analyze("source","fast",{},undefined,options);
+ await bridge.prepareStems("source",{},undefined,options);
+ await bridge.analyzeDrums({audioPath:"source"},options);
+ await bridge.analyzeMelody({audioPath:"source"},options);
+ await bridge.analyzeStructure({audioPath:"source",grid:{}},options);
+ assert.equal(observed.length,5);assert.ok(observed.every(x=>x.signal===controller.signal&&!JSON.parse(x.body).signal));
+});
+
+test("session upload commit is retained even if browser download fails; exact download retry does not save again",async()=>{
+ let saves=0,downloads=0;
+ const runtime=bridgeEnvironment({fetch:async url=>{
+  if(url==="/api/sessions"){saves++;return response({id:"retained-id",downloadUrl:"/api/sessions/retained-id/download",filename:"Stored.json"});}
+  downloads++;
+  if(downloads===1)return response({error:{message:"download blocked"}},{ok:false,status:503});
+  const result=response({session:true});result.headers={get:()=> 'attachment; filename="Stored.json"'};return result;
+ }});
+ const saved=await runtime.bridge.saveSession({app:"ChordPilot",version:1});
+ assert.equal(saved.path,"retained-id");assert.match(saved.downloadError,/download blocked/);
+ await runtime.bridge.downloadSavedSession(saved.path);
+ assert.equal(saves,1);assert.equal(downloads,2);assert.equal(runtime.anchors[0].download,"Stored.json");
+});
+
+test("saved-session Download button keeps chooser open and cancellation invalidates its late callback",async()=>{
+ const elements={};
+ for(const id of ["webSessionDialog","webSessionList","webSessionEmpty","webSessionImportButton","webSessionImport","webSessionCancel"])elements[id]=makeElement(id==="webSessionDialog"?"dialog":"button");
+ elements.webSessionDialog.showModal=function(){this.open=true;};elements.webSessionDialog.close=function(){this.open=false;this.dispatch("close");};
+ const document={activeElement:makeElement("button"),getElementById:id=>elements[id],createElement:makeElement};
+ const window={document};loadScript("src/renderer/web-session-dialog.js",[],{window,document});
+ let done,captured,downloads=0;
+ const choose=window.chordPilotSessionDialog.choose({sessions:[{id:"saved",title:"Saved"}],onDownload:(id,current)=>new Promise(resolve=>{captured=id;done=()=>{if(current())downloads++;resolve();};})});
+ elements.webSessionList.children[0].children[1].click();assert.equal(captured,"saved");assert.ok(elements.webSessionDialog.open);
+ elements.webSessionCancel.click();assert.equal(await choose,null);done();await new Promise(r=>setImmediate(r));assert.equal(downloads,0);
 });

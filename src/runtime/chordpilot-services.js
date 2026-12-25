@@ -3,11 +3,11 @@ const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane, markLyricSourceReview } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
 const { usableLeadFile, completePcmWav } = require("./vocal-source");
-const { savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, assertRequestedStemHashes, verifyStemContent, markChangedStemReviews } = require("./source-identity");
+const { markContradictoryStructureSource, savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, assertRequestedStemHashes, verifyStemContent, markChangedStemReviews } = require("./source-identity");
 const { approvedOnlineCover } = require("./cover-art");
 const { sessionSchemaError } = require("./session-schema");
 
@@ -16,7 +16,7 @@ function pathToFileUrl(filePath) {
 }
 
 // Keep desktop saves in invocation order even when an earlier session is much larger.
-function writeFileAtomicallySync(destination, data) {
+function writeFileAtomicallySync(destination, data, beforePublish = () => {}) {
   const temporaryPath = path.join(path.dirname(destination), `.chordpilot-${crypto.randomUUID()}.part`);
   const handle = fs.openSync(temporaryPath, "wx");
   try {
@@ -25,6 +25,7 @@ function writeFileAtomicallySync(destination, data) {
     } finally {
       fs.closeSync(handle);
     }
+    beforePublish();
     fs.renameSync(temporaryPath, destination);
   } catch (error) {
     fs.rmSync(temporaryPath, { force: true });
@@ -50,7 +51,7 @@ function sameFilePath(left, right) {
 function chartInputPaths(chart) {
   const rows = [chart?.stems?.stems, chart?.stems?.extra_stems]
     .flatMap(value => Array.isArray(value) ? value : []);
-  return [chart?.source_path, ...rows.map(row => row?.path)]
+  return [chart?.source_path, chart?.lyrics?.source_path, ...rows.map(row => row?.path)]
     .filter(value => typeof value === "string" && value);
 }
 
@@ -1093,8 +1094,12 @@ function createChordPilotServices({
     validateStudyInputs(Object.keys(sourcePaths || {}), start, end);
     // The backend loads the original even when only stems are selected.
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
+    const selected = [];
     for (const [name, filePath] of Object.entries(sourcePaths)) {
       if (!readableAudioFile(filePath)) throw new Error(`Selected source ${name} is unavailable. Run high-quality analysis to prepare stems.`);
+      const duplicate = selected.find(([, previous]) => sameFilePath(previous, filePath));
+      if (duplicate) throw new Error(`Selected sources ${duplicate[0]} and ${name} refer to the same audio file. Choose distinct stems.`);
+      selected.push([name, filePath]);
     }
     const {full_mix, ...takes} = sourcePaths;
     const hashes = verifyRegisteredSources ? expectedRegisteredHashes(audioPath) : expectedTakeHashes;
@@ -1204,14 +1209,16 @@ function createChordPilotServices({
   }
 
   async function exportReviewedMelodyMidi({ sessionPath, contourPath, outputPath, track, editedProjection,
-    drumReviewPath, generatedAccompaniment } = {}) {
+    drumReviewPath, generatedAccompaniment, protectedPaths } = {}) {
     if (!["melody", "all"].includes(track)) throw Error("Choose lead melody or all detected tracks.");
     if (![sessionPath, contourPath, outputPath].every(value => typeof value === "string" && path.isAbsolute(value))) {
       throw Error("Choose a saved session, its reviewed contour, and a MIDI output.");
     }
+    const paths = Array.isArray(protectedPaths) ? [...new Set(protectedPaths.filter(value=>typeof value === "string" && value))] : [];
+    assertExportDestination(outputPath, paths);
     // The backend verifies the exact original session bytes and the matching note edges.
     const args = ["export", sessionPath, "midi", outputPath,
-      "--reviewed-melody-contour", contourPath, "--midi-track", track];
+      "--reviewed-melody-contour", contourPath, "--midi-track", track, ...paths.map(value => "--protected-path="+value)];
     if (drumReviewPath != null) {
       if (typeof drumReviewPath !== "string" || !path.isAbsolute(drumReviewPath) || track !== "all") {
         throw Error("Choose all tracks and a drum review from the same saved session.");
@@ -1255,11 +1262,13 @@ function createChordPilotServices({
   }
 
   async function writeSessionFile(sessionPath, session) {
-    assertExportDestination(sessionPath, [session?.audio?.path, session?.audio?.coverPath, ...chartInputPaths(session?.chart)]);
+    const protectedPaths = [session?.audio?.path, session?.audio?.coverPath, ...chartInputPaths(session?.chart)];
+    const checkDestination = () => assertExportDestination(sessionPath, protectedPaths);
+    checkDestination();
     const payload = session?.chart?.stems ? {
       ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
     } : session;
-    writeFileAtomicallySync(sessionPath, JSON.stringify(payload, null, 2));
+    writeFileAtomicallySync(sessionPath, JSON.stringify(payload, null, 2), checkDestination);
     return { path: sessionPath };
   }
 
@@ -1269,6 +1278,29 @@ function createChordPilotServices({
     if (validationError) throw new Error(validationError);
     const current = beginStudySourceUpdate(session?.audio?.path);
     const verifyComponents = captureComponentRevisions(session.chart, row => row.path, row => { row.url=""; });
+    // FAST lyric analysis may retain a generated vocal receipt outside the
+    // published stem bundle. Verify an observed detached local file, without
+    // treating an absent historical cache as proof of contradictory bytes.
+    const lyrics = session.chart?.lyrics;
+    const lyricHash = savedStemHash({content_sha256: lyrics?.source_content_sha256});
+    const vocalRegistered = Array.isArray(session.chart?.stems?.stems) &&
+      session.chart.stems.stems.some(row => row?.name === "vocals");
+    let detachedCheck = null;
+    if (lyrics?.ok && !lyrics.stale && lyrics.source === "vocals stem" && lyricHash && !vocalRegistered &&
+        typeof lyrics.source_path === "string" && path.isAbsolute(lyrics.source_path) && readableAudioFile(lyrics.source_path)) {
+      const file = lyrics.source_path;
+      const revision = () => {
+        try {
+          const stat = fs.statSync(file,{bigint:true});
+          return stat.isFile() ? [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String).join(":") : null;
+        } catch (_) { return null; }
+      };
+      const before = revision();
+      let verified = false;
+      try { verified = Boolean(before) && await audioContentHash(file) === lyricHash; }
+      catch (_) { /* Observed file became unavailable during verification. */ }
+      detachedCheck = () => verified && revision() === before;
+    }
     // Comparing vocal files can take time. Verify the source last so there
     // is no asynchronous stem work between hashing and registration.
     if (session?.chart) {
@@ -1284,18 +1316,33 @@ function createChordPilotServices({
       exists = exists && !sourceMismatch;
       session.audio = {
         ...session.audio,
+        ...(exists && expected ? { content_sha256: expected } : {}),
         name: session.audio.name || path.basename(session.audio.path),
         url: exists ? makeUrl(session.audio.path) : "",
         coverUrl: approvedOnlineCover(session.audio) || (readableAudioFile(session.audio.coverPath)
           ? makeUrl(session.audio.coverPath) : ""),
         exists, sourceMismatch,
       };
+      const lyricReceipt = !expected && exists && session.chart?.lyrics?.ok && !session.chart.lyrics.stale
+        && session.chart.lyrics.source === "full mix"
+        && typeof session.chart.lyrics.source_content_sha256 === "string"
+        && /^[a-f0-9]{64}$/i.test(session.chart.lyrics.source_content_sha256)
+        ? session.chart.lyrics.source_content_sha256.toLowerCase() : null;
+      if (lyricReceipt) {
+        let lyricMatches = false;
+        try { lyricMatches = await audioContentHash(session.audio.path) === lyricReceipt; }
+        catch (_) {}
+        if (!lyricMatches) session.chart.lyrics = { ...session.chart.lyrics, stale: true };
+      }
     } else if (session?.audio) {
       // Portable web sessions may carry opaque media IDs/URLs, but native
       // playback requires a verified local path. Retain metadata for relink.
       session.audio = {...session.audio, url: "", coverUrl: approvedOnlineCover(session.audio), exists: false, sourceMismatch: false};
     }
     verifyComponents(session.chart);
+    if (detachedCheck && !detachedCheck()) session.chart.lyrics = {...session.chart.lyrics, stale:true};
+    markContradictoryStructureSource(session);
+    markLyricSourceReview(session.chart, session.audio);
     if (shouldCommit() && current()) rememberStudySources(session?.audio?.path, session?.chart, {
       relinkOnly: Boolean(expected && !session?.audio?.exists),
     });

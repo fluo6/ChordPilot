@@ -11,7 +11,9 @@ function stopStudyPlayback() {
 function applyStudyPlaybackSettings() {
   studyPlayback.players.forEach((player) => {
     player.volume = Math.max(0, Math.min(1, Number(state.masterVolume) || 0));
-    player.playbackRate = Number(state.playbackRate) || 1;
+    const rate = Math.max(.5, Math.min(2, Number(state.playbackRate) || 1));
+    if (typeof setMediaPlaybackRate === "function") setMediaPlaybackRate(player, rate);
+    else player.playbackRate = rate;
   });
 }
 async function playStudySelection({ loop = false } = {}) {
@@ -60,19 +62,59 @@ async function playStudySelection({ loop = false } = {}) {
   applyStudyPlaybackSettings();
   // Media events keep the interval bounded when a background tab suspends animation frames.
   let priming = players.length > 1;
+  function stopEarlyEnd() {
+    const early = players.findIndex(player => player.ended && player.currentTime + 0.05 < range[1]);
+    if (early === -1) return false;
+    stopStudyPlayback();
+    setStudyMessage(`Source ${sourceNames[early]} ended before the selected interval.`);
+    return true;
+  }
+  async function releaseTogether() {
+    // A decoder can buffer again on the second play(), after initial priming.
+    // Keep every lane muted and disable boundary/drift handling until all play
+    // promises resolve. Rewind any silently advanced decoder to the same start.
+    await Promise.all(players.map(player => player.play()));
+    if (generation !== studyPlayback.generation || !currentTake()) {
+      players.forEach(player => player.pause()); return false;
+    }
+    if (stopEarlyEnd()) return false;
+    players.forEach(player => { player.currentTime = range[0]; });
+    // At a short file tail, a fast decoder may reach EOF while another
+    // buffers. Seeking an ended media element does not resume playback.
+    const paused = players.filter(player => player.paused);
+    if (paused.length) {
+      await Promise.all(paused.map(player => player.play()));
+      if (generation !== studyPlayback.generation || !currentTake()) {
+        players.forEach(player => player.pause()); return false;
+      }
+      if (stopEarlyEnd()) return false;
+      players.forEach(player => { player.currentTime = range[0]; });
+      // Do not retry indefinitely or publish a partially playing comparison.
+      if (players.some(player => player.paused)) throw new Error("Unable to start all selected sources together.");
+    }
+    players.forEach(player => { player.muted = false; });
+    priming = false;
+    return true;
+  }
+  async function restartTogether() {
+    priming = true;
+    // Seeking the loop start may require another network range or decoder fill.
+    // Keep the first ready lane silent and stationary while another refills.
+    players.forEach(player => { player.pause(); player.muted = true; player.currentTime = range[0]; });
+    await Promise.all(players.map(async player => { await player.play(); player.pause(); }));
+    if (generation !== studyPlayback.generation || !currentTake()) return false;
+    players.forEach(player => { player.currentTime = range[0]; });
+    return releaseTogether();
+  }
   const checkBoundary = () => {
     if (generation !== studyPlayback.generation) return;
-    if (!currentTake() || priming) return;
-    // A final timeupdate or animation frame can precede the ended event.
-    // Check every lane before a loop seek or drift correction erases the failure.
-    const early = players.findIndex(player => player.ended && player.currentTime + 0.05 < range[1]);
-    if (early !== -1) {
-      stopStudyPlayback();
-      setStudyMessage(`Source ${sourceNames[early]} ended before the selected interval.`);
-      return;
-    }
+    if (!currentTake() || stopEarlyEnd() || priming) return;
     if (!players.some(player => player.currentTime >= range[1] || player.ended)) return;
     if (!loop) { stopStudyPlayback(); return; }
+    if (players.length > 1) {
+      restartTogether().catch(() => { if (generation === studyPlayback.generation) { stopStudyPlayback(); setStudyMessage("Selection playback failed."); } });
+      return;
+    }
     players.forEach((player) => { player.currentTime = range[0]; });
     Promise.all(players.map((player) => player.play())).then(() => {
       if (generation !== studyPlayback.generation || !currentTake()) players.forEach((player) => player.pause());
@@ -90,16 +132,18 @@ async function playStudySelection({ loop = false } = {}) {
         player.pause();
       }));
       if (generation !== studyPlayback.generation || !currentTake()) return false;
-      players.forEach(player => { player.currentTime = range[0]; player.muted = false; });
-      priming = false;
+      players.forEach(player => { player.currentTime = range[0]; });
+      if (!await releaseTogether()) return false;
+    } else {
+      await Promise.all(players.map((player) => player.play()));
+      if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
     }
-    await Promise.all(players.map((player) => player.play()));
-    if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
     const tick = () => {
       if (generation !== studyPlayback.generation) return;
       const master = players[0];
       checkBoundary();
       if (generation !== studyPlayback.generation) return;
+      if (priming) { studyPlayback.frame = requestAnimationFrame(tick); return; }
       if(typeof syncPrototypeStudyCursor==='function')syncPrototypeStudyCursor(master.currentTime);
       if (!master.ended) {
         players.slice(1).forEach((player) => {

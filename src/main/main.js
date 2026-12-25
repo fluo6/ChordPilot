@@ -299,7 +299,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     const pdf = await mainWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
     if (!await stillCurrent()) return null;
     assertExportDestination(result.filePath, protectedPaths);
-    writeFileAtomicallySync(result.filePath, pdf);
+    writeFileAtomicallySync(result.filePath, pdf, () => assertExportDestination(result.filePath, protectedPaths));
     return { ok: true, path: result.filePath, format };
   }
   return services.exportChart({ chart, format, outputPath: result.filePath, ...(protectedPaths.length ? { protectedPaths } : {}) });
@@ -399,7 +399,7 @@ ipcMain.handle("chart:exportReviewedDrumVelocity", async (_event, prepareTemplat
   return services.exportReviewedDrumVelocity({ sessionPath, reviewPath, outputPath: output.filePath });
 });
 
-ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedProjection, combinedMode) => {
+ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedProjection, combinedMode, protectedPaths) => {
   if (!["melody", "all"].includes(track)) throw Error("Choose lead melody or all detected tracks.");
   if (combinedMode != null && (!["tracks", "with-accompaniment"].includes(combinedMode) || track !== "all")) {
     throw Error("Combined review needs all tracks from the matching saved session.");
@@ -423,7 +423,7 @@ ipcMain.handle("chart:exportReviewedMelodyMidi", async (_event, track, editedPro
     filters: [{ name: "MIDI", extensions: combinedMode ? ["mid"] : ["mid", "midi"] }]
   });
   if (result.canceled || !result.filePath) return null;
-  return services.exportReviewedMelodyMidi({ sessionPath, contourPath, outputPath: result.filePath, track, editedProjection,
+  return services.exportReviewedMelodyMidi({ sessionPath, contourPath, outputPath: result.filePath, track, editedProjection, protectedPaths,
     ...(combinedMode ? { drumReviewPath, generatedAccompaniment: combinedMode === "with-accompaniment" } : {}) });
 });
 

@@ -72,3 +72,34 @@ for(const strings of [4,5]){
   assert.equal(writtenGap(chart,strings).some(([a,b])=>Math.abs(a-.25)<1e-6&&Math.abs(b-.375)<1e-6),false);
  });
 }
+
+test('reviewed deletion of imported unsplit cross-bar tail clips the earlier owner for score and edited MIDI',()=>{
+ const chart=fixture();chart.bars[0].bass_events[0].end=3;delete chart.bars[1].bass_events;
+ const raw=JSON.stringify(chart.bars.map(b=>b.bass_events));const second=chart.bars[1];
+ assert.deepEqual(JSON.parse(JSON.stringify(review.effectiveTranscriptionEvents(chart,second,4,'bass'))).map(x=>[x.start,x.end]),[[2,3]]);
+ review.setTranscriptionCorrection(chart,second,4,'bass',[]);
+ const edited=midiExportData(chart,'bass-reviewed');
+ assert.equal(edited.bars[0].bass_events[0].end,2);assert.equal(edited.bars[1].bass_events.length,0);
+ assert.equal(read(chart,4).notes[1].length,0);
+ assert.equal(midiExportData(chart,'bass').bars[0].bass_events[0].end,3);
+ assert.equal(raw,JSON.stringify(chart.bars.map(b=>b.bass_events)));
+ chart.bars[0].bass_events[0].end=2.5;
+ assert.throws(()=>midiExportData(chart,'bass-reviewed'),/stale bass edit/i);
+});
+
+test('reviewed shortening of unsplit bass tail retains one attack on the unchanged preceding span',()=>{
+ const chart=fixture();chart.bars[0].bass_events[0].end=3;chart.bars[1].bass_events=[];
+ review.setTranscriptionCorrection(chart,chart.bars[1],4,'bass',[{start:2,end:2.75,midi:40}]);
+ const edited=midiExportData(chart,'bass-reviewed');
+ assert.equal(edited.bars[0].bass_events[0].end,2);assert.equal(edited.bars[1].bass_events[0].attack_start,1);
+ const result=read(chart,4);assert.equal(result.ties,1);assert.equal(result.notes[1][0].end,2.75);
+});
+
+test('reviewed bass preserves pre-grid and post-grid portions of one unsplit imported sustain',()=>{
+ const chart=fixture();chart.bars[0].start=.5;chart.bars[0].bass_events=[{start:0,end:4.5,midi:40,attack_start:0}];chart.bars[1].bass_events=[];
+ review.setTranscriptionCorrection(chart,chart.bars[1],4,'bass',[{start:2,end:3,midi:40}]);
+ const edited=midiExportData(chart,'bass-reviewed').bars.flatMap(x=>x.bass_events);
+ assert.ok(edited.some(n=>n.start===0&&n.end===.5));
+ assert.ok(edited.some(n=>n.start===4&&n.end===4.5));
+ assert.equal(edited.find(n=>n.start===2).end,3);
+});

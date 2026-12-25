@@ -15,6 +15,20 @@ function studyOriginalSources() {
   const playable = StemManifest.preferredRows(stems).filter(StemManifest.usable);
   return { ...Object.fromEntries(playable.map(stem => [stem.name, stem])), full_mix: state.audio };
 }
+// A stored range result is a historical receipt. A source can be replaced
+// under the same lane name after the run was saved.
+function studyRunTakeStatus(run) {
+  const available=studyOriginalSources();
+  const digest=value=>typeof value==="string"&&/^[a-f0-9]{64}$/i.test(value)?value.toLowerCase():null;
+  let unknown=false;
+  for(const name of run.sources||[]){
+    const prior=digest(run.take_receipts?.[name]),row=available[name];
+    const next=!row?.url||row.exists===false?null:digest(row.content_sha256);
+    if(prior&&next&&prior!==next)return "changed";
+    if(!prior||!next)unknown=true;
+  }
+  return unknown||!run.sources?.length?"unknown":"same";
+}
 function studyCurrentRuns() {
   return [...(state.studies.find((item) => item.id === state.study.openStudyId)?.runs || []), ...state.study.pendingRuns];
 }
@@ -30,7 +44,14 @@ function syncStudyBusyControls() {
   if (typeof updateButtons === "function") updateButtons();
   if (typeof syncPrototypeWorkspace === "function") syncPrototypeWorkspace();
 }
+// A browser request that loses its study owner must not remain queued.
+const pendingStudyControllers=new WeakMap();
+function cancelPendingStudy(owner=state.study) {
+  pendingStudyControllers.get(owner)?.abort();
+  pendingStudyControllers.delete(owner);
+}
 function resetStudyState() {
+  cancelPendingStudy();
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
   const generation = (state.study?.requestGeneration || 0) + 1;
   state.study = createStudyState(); state.study.requestGeneration = generation;
@@ -45,6 +66,7 @@ function newStudy() {
   if ((state.study.pendingRuns.length || state.study.openStudyId || state.study.draft.start !== null) && !saveCurrentStudy({ silent: true })) {
     setStudyMessage("Complete the current study's range and sources before starting another study."); return false;
   }
+  cancelPendingStudy();
   const dirty = state.study.dirty;
   const generation = state.study.requestGeneration + 1;
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
@@ -197,6 +219,7 @@ function openStudy(id) {
   if (!item) return;
   if (typeof stopStudyPlayback === "function") stopStudyPlayback();
   const previous = state.study;
+  cancelPendingStudy(previous);
   state.study = createStudyState(item.settings);
   state.study.draft = studyCopy(Object.fromEntries(["name", "start", "end", "sources", "settings", "notes", "corrected_chord"].map((field) => [field, item[field]])));
   state.study.openStudyId = id; state.study.selectedRunId = item.selected_run_id;
@@ -205,6 +228,7 @@ function openStudy(id) {
 }
 function deleteStudy(id) {
   if (state.study.openStudyId === id) {
+    cancelPendingStudy();
     if (typeof stopStudyPlayback === "function") stopStudyPlayback();
     const generation = state.study.requestGeneration + 1;
     state.study = createStudyState(studySeedSettings()); state.study.requestGeneration = generation;
@@ -234,12 +258,18 @@ async function analyzeStudySelection() {
   // or original recording ID. Capture the actual requested source references.
   const sourceRef = StemManifest.takeIdentity;
   const takeRefs = inputs.sources.map(name => sourceRef(available[name]));
+  const receipts=Object.fromEntries(inputs.sources.flatMap(name=>{
+    const value=available[name]?.content_sha256;
+    return typeof value==="string"&&/^[a-f0-9]{64}$/i.test(value)?[[name,value.toLowerCase()]]:[];
+  }));
   const current = () => state.study === owner && state.audio === audio && audio.exists !== false && studyAudioIdentity() === identity && generation === owner.requestGeneration;
   const sameTakes = () => {
     const latest = studyOriginalSources();
     return inputs.sources.every((name, i) => takeRefs[i] === sourceRef(latest[name]));
   };
   if (!inputs.settings.song_key) inputs.settings.song_key = studySeedSettings().song_key;
+  const controller=window.chordPilot.isWebRuntime&&typeof AbortController!=="undefined"?new AbortController():null;
+  if(controller)pendingStudyControllers.set(owner,controller);
   owner.busy = true; owner.message = "Analyzing selected interval…"; renderStudy();
   if (typeof updateButtons === "function") updateButtons();
   if (typeof syncPrototypeWorkspace === "function") syncPrototypeWorkspace();
@@ -253,14 +283,14 @@ async function analyzeStudySelection() {
       .filter(name => name !== "full_mix").map(name => [name, available[name][key] ?? null]));
     const hashes = Object.fromEntries(inputs.sources.filter(name => name !== "full_mix" && available[name]?.content_sha256).map(name => [name,available[name].content_sha256]));
     if (Object.keys(hashes).length) request.requestedTakeHashes = hashes;
-    const result = await window.chordPilot.analyzeRange(request);
+    const result = await window.chordPilot.analyzeRange(request,...(controller?[{signal:controller.signal}]:[]));
     if (!current()) return;
     if (!sameTakes()) {
       owner.message = "The selected source take changed during analysis. Analyze the selection again.";
       setStatus(owner.message);
       return;
     }
-    const run = { ...studyCopy(result), id: crypto.randomUUID(), created_at: new Date().toISOString() };
+    const run = { ...studyCopy(result), ...(Object.keys(receipts).length?{take_receipts:receipts}:{}), id: crypto.randomUUID(), created_at: new Date().toISOString() };
     owner.pendingRuns.push(run); owner.selectedRunId = run.id; owner.dirty = true;
     owner.message = "Selection analyzed. Save Study to name this passage.";
     appendLog(`study: ${inputs.start.toFixed(3)}–${inputs.end.toFixed(3)}s → ${result.chord}`);
@@ -272,6 +302,7 @@ async function analyzeStudySelection() {
       setStatus(owner.message);
     }
   } finally {
+    if (pendingStudyControllers.get(owner)===controller)pendingStudyControllers.delete(owner);
     if (state.study === owner && generation === owner.requestGeneration) {
       owner.busy = false; renderStudy();
       if (typeof updateButtons === "function") updateButtons();
@@ -381,7 +412,11 @@ function renderStudyResult() {
   const confidenceLine = studyText("p", `Chord match score ${formatChordScore(run.chord_confidence)} · Pitch focus ${Math.round(run.pitch_confidence * 100)}%`, "study-muted");
   confidenceLine.title = "Heuristic ranking scores, not calibrated probabilities of correctness.";
   container.append(confidenceLine, studyText("p", "Scores rank chord matches; they are not probabilities of correctness.", "study-muted"));
-  container.append(studyText("p", matches ? "Saved analysis snapshot · Original audio" : "This result uses earlier inputs. Analyze again for the current selection.", matches ? "study-muted" : "study-stale"));
+  const takeStatus=studyRunTakeStatus(run);
+  const takeMessage=takeStatus==="changed"?"This result uses an earlier source take. Analyze again for the current recording."
+    : !matches?"This result uses earlier inputs. Analyze again for the current selection."
+    : takeStatus==="unknown"?"Saved analysis snapshot · Current source receipt unverified":"Saved analysis snapshot · Original audio";
+  container.append(studyText("p",takeMessage,matches&&takeStatus!=="changed"?"study-muted":"study-stale"));
   const exactPitches = Array.isArray(run.evidence?.detected_pitches);
   const bassMidi = measuredBassMidi(run.bass_reference, run.bass_reference?.detected_pitches || run.source_evidence?.bass?.detected_pitches || []);
   const piano = createPianoEvidence({ chord: run.chord, evidence: run.evidence }, run.chord, { exactPitches, pitchClassesOnly: !exactPitches, bassMidi, bassNote: run.bass_reference?.note, focusEvidence: true });

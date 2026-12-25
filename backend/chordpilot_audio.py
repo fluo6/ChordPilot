@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from chordpilot_common import *
 from chordpilot_wav import IncompleteWav, read_complete_wav
-from chordpilot_cache import decoded_wav_cache_path, cache_key, verify_source_cache_key
+from chordpilot_cache import decoded_wav_cache_path, cache_key, verify_source_cache_key, file_fingerprint, verify_file_fingerprint
 
 def audio_duration(path: Path) -> float:
     # A missing legacy input can still be an editable draft. A present
@@ -50,21 +50,52 @@ def valid_cached_pcm_wav(path: Path, rate: int, channels: int) -> bool:
         return False
 
 
+def decoded_receipt_path(path: Path) -> Path:
+    return path.with_suffix(".pcm.json")
+
+
+def verified_decoded_identity(path: Path, rate: int, channels: int, source_key: str) -> dict[str, Any] | None:
+    # A complete header and length do not establish that the samples are the
+    # ones decoded for this source. Old unreceipted entries are cache misses.
+    try:
+        receipt = json.loads(decoded_receipt_path(path).read_text(encoding="utf8"))
+        identity = file_fingerprint(path)
+        if receipt != {"source_key": source_key, "rate": rate, "channels": channels, **{key: identity[key] for key in ("size", "sha256")}}:
+            return None
+        return identity if valid_cached_pcm_wav(path, rate, channels) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def read_verified_decoded_wav(path: Path, rate: int, channels: int, source_key: str, identity=None):
+    expected = identity or verified_decoded_identity(path, rate, channels, source_key)
+    if expected is None:
+        raise RuntimeError("Decoded audio cache changed; retry decoding.")
+    sr, data = read_complete_wav(path)
+    verify_file_fingerprint(path, expected)
+    return sr, data
+
+
 def publish_decoded_wav(source: Path, destination: Path, rate: int, channels: int, source_key: str, decode) -> None:
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".decode-") as staging:
         pending = Path(staging) / "audio.wav"
         decode(source, pending, rate, channels)
         if not valid_cached_pcm_wav(pending, rate, channels):
             raise RuntimeError("Audio decoder did not produce a complete PCM WAV.")
+        identity = file_fingerprint(pending)
+        receipt = Path(staging) / "audio.pcm.json"
+        receipt.write_text(json.dumps({"source_key": source_key, "rate": rate, "channels": channels, **{key: identity[key] for key in ("size", "sha256")}}, sort_keys=True), encoding="utf8")
         verify_source_cache_key(source, source_key)
         try:
             pending.replace(destination)
+            receipt.replace(decoded_receipt_path(destination))
         except OSError:
             # A concurrent successful writer can win while Windows has the
-            # destination open. Accept only a complete cache in that case.
-            if not valid_cached_pcm_wav(destination, rate, channels):
+            # destination open. Accept only a verified complete cache.
+            if verified_decoded_identity(destination, rate, channels, source_key) is None:
                 raise
-
+        if verified_decoded_identity(destination, rate, channels, source_key) is None:
+            raise RuntimeError("Decoded audio cache changed during publication; retry decoding.")
 
 def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
     scipy_io = __import__("scipy.io.wavfile", fromlist=["read"])
@@ -86,7 +117,8 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
             raise RuntimeError("Non-WAV analysis needs bundled ffmpeg or ffmpeg on PATH.")
         source_key = cache_key(path)
         decoded_path = decoded_wav_cache_path(path, target_sr, source_key=source_key)
-        if not valid_cached_pcm_wav(decoded_path, target_sr, 1):
+        identity = verified_decoded_identity(decoded_path, target_sr, 1, source_key)
+        if identity is None:
             log(f"decode: ffmpeg -> temp WAV ({decoded_path.name})")
             def decode(source, output, rate, channels):
                 command = [
@@ -101,7 +133,8 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
         else:
             log(f"decode: using cached WAV {decoded_path.name}")
         log("audio: loading decoded WAV")
-        sr, data = scipy_io.read(str(decoded_path))
+        sr, data = read_verified_decoded_wav(decoded_path, target_sr, 1, source_key, identity)
+        verify_source_cache_key(path, source_key)
         audio = pcm_to_float(data, np)
         sr = target_sr
 

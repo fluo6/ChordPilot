@@ -15,6 +15,36 @@ import chordpilot_analysis as analysis
 
 
 class AnalysisUtilityTests(unittest.TestCase):
+    def test_fast_optional_vocal_lyrics_cache_is_bound_to_generated_source_receipt(self):
+        import hashlib,json
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);source=root/"song.bin";source.write_bytes(b"source")
+            vocal=root/"generated-vocal.wav";vocal.write_bytes(b"voice-A")
+            def lyrics(*_):
+                return {"ok":True,"source":"vocals stem","source_path":str(vocal),
+                    "source_content_sha256":hashlib.sha256(vocal.read_bytes()).hexdigest(),"lines":[],"engine":"fixture"}
+            opts={"known_key":"C","lyrics_enabled":True,"lyrics_source":"vocals","structure_enabled":False}
+            builtin={"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C."}]}
+            with patch.object(analysis,"estimate_builtin",return_value=builtin),patch.object(analysis,"waveform_peaks",return_value=[]),patch.object(analysis,"generate_lyrics_reference",side_effect=lyrics) as infer:
+                first=analysis.analyze(str(source),"fast",opts)
+                warm=analysis.analyze(str(source),"fast",opts)
+                self.assertEqual(first["lyrics"],warm["lyrics"]);self.assertEqual(infer.call_count,1)
+                stat=vocal.stat();vocal.write_bytes(b"voice-B");os.utime(vocal,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                fresh=analysis.analyze(str(source),"fast",opts)
+                self.assertNotEqual(fresh["lyrics"]["source_content_sha256"],first["lyrics"]["source_content_sha256"])
+                self.assertEqual(infer.call_count,2)
+                cache=list((root/"analysis").glob("*.json"))[0];prior=cache.read_bytes();dump=json.dump
+                def mutate(payload,*args,**kwargs):
+                    value=dump(payload,*args,**kwargs)
+                    if isinstance(payload,dict) and payload.get("lyrics",{}).get("ok"):
+                        current=vocal.stat();vocal.write_bytes(b"voice-C");os.utime(vocal,ns=(current.st_atime_ns,current.st_mtime_ns))
+                    return value
+                with patch.object(analysis,"read_analysis_cache",return_value=None),patch.object(json,"dump",side_effect=mutate):
+                    with self.assertRaisesRegex(RuntimeError,"Lyrics source changed"):
+                        analysis.analyze(str(source),"fast",opts)
+                self.assertEqual(cache.read_bytes(),prior)
+                self.assertFalse(list(cache.parent.glob("*.tmp")))
+
     def test_structure_failure_keeps_successful_chords_and_reports_unavailability(self):
         builtin={'duration':4,'tempo':120,'key':'G','bars':[{'number':1,'start':0,'chord':'G'}]}
         with patch.object(analysis,'estimate_builtin',return_value=builtin), \
@@ -57,10 +87,11 @@ class AnalysisUtilityTests(unittest.TestCase):
 
     def test_build_bars_uses_grid_and_caps_count(self):
         bars = analysis.build_bars(10, 120, "4/4", None)
-        self.assertEqual(len(bars), 8)
-        self.assertEqual([bar.number for bar in bars], list(range(1, 9)))
-        self.assertEqual([bar.start for bar in bars[:3]], [0.0, 2.0, 4.0])
-        self.assertEqual(bars[4].repeat_start, False)
+        self.assertEqual(len(bars), 5)
+        self.assertEqual([bar.number for bar in bars], list(range(1, 6)))
+        self.assertEqual([bar.start for bar in bars], [0.0, 2.0, 4.0, 6.0, 8.0])
+        self.assertTrue(all(bar.start < 10 for bar in bars))
+        self.assertEqual([bar.start for bar in analysis.build_bars(1.1,120,"4/4",None)],[0.0])
         self.assertEqual(len(analysis.build_bars(10000, 60, "4/4", None)), 160)
 
     def test_build_bars_uses_sufficient_beat_grid(self):
@@ -120,7 +151,7 @@ class AnalysisUtilityTests(unittest.TestCase):
              patch.object(analysis, "waveform_peaks", return_value=[]), \
              patch.object(analysis, "append_history"):
             result = analysis.analyze("missing.wav", "fast", {"use_cache": False})
-        self.assertEqual(len(result["bars"]), 8)
+        self.assertEqual([bar["start"] for bar in result["bars"]], [0., 2., 4., 6.])
         self.assertTrue(all(bar["chord"] == "N.C." for bar in result["bars"]))
         self.assertIn("decode failed", result["bars"][0]["notes"])
 
@@ -172,6 +203,7 @@ class AnalysisUtilityTests(unittest.TestCase):
         samples = np.zeros(22050 * 2, dtype=np.float32)
         stems_result = {"stems": [{"name": "drums", "path": "d.wav"}, {"name": "other", "path": "o.wav"}]}
         with patch.object(analysis, "load_audio", return_value=(samples, 22050)), \
+             patch.object(analysis, "audio_duration", return_value=2.0), \
              patch.object(analysis, "estimate_rhythm", return_value={"tempo": 120, "tempo_exact": 120.0, "beat_times": [0.0, 0.5, 1.0, 1.5]}), \
              patch.object(analysis, "estimate_bars_from_audio", return_value=[{"number": 1, "start": 0.0, "_chroma": np.ones(12)}]), \
              patch.object(analysis, "duration_weighted_cell_chroma", return_value=np.ones(12)), \
@@ -274,6 +306,30 @@ class HighQualityCacheIdentityTests(unittest.TestCase):
                 self.assertEqual(fresh["bars"][0]["notes"],"other take")
                 self.assertEqual(len(calls),2)
 
+    def test_hq_stem_replaced_during_cache_serialization_keeps_previous_payload(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);source=root/"mix.bin";source.write_bytes(b"original")
+            stems=[]
+            for name in analysis.STEM_NAMES:
+                file=root/(name+".wav");file.write_bytes(b"component-A");stems.append({"name":name,"path":str(file)})
+            result={"duration":4,"tempo":120,"key":"C","bars":[{"start":0,"number":1,"chord":"N.C."}]}
+            opts={"known_key":"C","structure_enabled":False,"use_cache":True}
+            with patch.object(analysis,"run_demucs",return_value={"ok":True,"stems":stems}),patch.object(analysis,"estimate_high_quality_from_stems",return_value=result),patch.object(analysis,"waveform_peaks",return_value=[]):
+                analysis.analyze(str(source),"hq",opts)
+                cache=list((root/"analysis").glob("*.json"))[0]; prior=cache.read_bytes()
+                dump=json.dump
+                def mutate(payload,*args,**kwargs):
+                    outcome=dump(payload,*args,**kwargs)
+                    if isinstance(payload,dict) and "_cache_stem_fingerprints" in payload:
+                        file=root/"bass.wav";stat=file.stat();file.write_bytes(b"component-B");os.utime(file,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                    return outcome
+                with patch.object(analysis,"read_analysis_cache",return_value=None),patch.object(json,"dump",side_effect=mutate):
+                    with self.assertRaisesRegex(RuntimeError,"Stem files changed"):
+                        analysis.analyze(str(source),"hq",opts)
+                self.assertEqual(cache.read_bytes(),prior)
+                self.assertFalse(list(cache.parent.glob("*.tmp")))
+
     def test_hq_does_not_publish_when_a_selected_stem_changes_during_estimation(self):
         import os
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
@@ -315,3 +371,64 @@ class FallbackClockCacheTests(unittest.TestCase):
                     result=analysis.analyze(str(source),"fast",{"known_key":"C","structure_enabled":False})
                 self.assertEqual(result["duration"],4)
                 self.assertEqual(estimate.call_count,0 if old_duration == 4 else 1)
+
+
+    def test_fallback_cache_with_bars_outside_matching_recording_duration_is_recomputed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/"recording.bin";source.write_bytes(b"fixture")
+            cached={"duration":10,"analysis_engine":{"duration":"fallback"},"bars":[{"start":x} for x in range(0,16,2)]}
+            with patch.object(analysis,"read_analysis_cache",return_value=cached), \
+                 patch.object(analysis,"audio_duration",return_value=10.0), \
+                 patch.object(analysis,"estimate_builtin",side_effect=RuntimeError("estimator unavailable")), \
+                 patch.object(analysis,"estimate_with_librosa",return_value={}), \
+                 patch.object(analysis,"waveform_peaks",return_value=[]), \
+                 patch.object(analysis,"append_history"), patch.object(analysis,"write_analysis_cache"):
+                result=analysis.analyze(str(source),"fast",{"known_key":"C","structure_enabled":False})
+            self.assertEqual([bar["start"] for bar in result["bars"]],[0.,2.,4.,6.,8.])
+            self.assertTrue(all(bar.get("chord")=="N.C." for bar in result["bars"]))
+
+    def test_copied_legacy_cache_cannot_override_explicit_request_clock_and_source(self):
+        from chordpilot_cache import analysis_cache_path
+        cases=[
+            ({"analysis_start":.14},{"options":{"analysis_start":0}},False),
+            ({"analysis_start":.14},{"options":{"analysis_start":.2}},False),
+            ({"analysis_start":.14},{},False),
+            ({"analysis_start":.14},{"options":{"analysis_start":.14}},True),
+            ({},{"options":{"analysis_start":.14}},False),
+            ({},{"options":{}},True),
+            ({},{},True),
+            ({},{"options":{"bar_phase":1}},False),
+            ({},{"mode":"high-quality"},False),
+        ]
+        for requested,engine,eligible in cases:
+            with self.subTest(requested=requested,engine=engine),tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+                source=Path(directory)/"recording.bin";source.write_bytes(b"fixture")
+                request={"known_key":"C","structure_enabled":False,**requested}
+                suffix=analysis.options_cache_suffix(analysis.normalize_analysis_options(request))
+                mode=(f"fast-{suffix}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1"
+                    f"-low-reference-v2-bass-f0-v2-rhythm-v2-opening-v1-structure-{analysis.STRUCTURE_VERSION}")
+                if requested.get("analysis_start"):mode+="-sample-start-v2"
+                # A copied, unreceipted historical payload placed into the
+                # current request's cache slot: only metadata can catch it.
+                old={"duration":4,"analysis_engine":engine,"source_path":str(source),"bars":[],"legacy_marker":True}
+                cache=analysis_cache_path(source,mode);cache.write_text(__import__("json").dumps(old))
+                builtin={"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":requested.get("analysis_start",0),"chord":"N.C."}]}
+                with patch.object(analysis,"estimate_builtin",return_value=builtin) as estimate,patch.object(analysis,"waveform_peaks",return_value=[]),patch.object(analysis,"append_history"):
+                    result=analysis.analyze(str(source),"fast",request)
+                self.assertEqual(bool(result.get("legacy_marker")),eligible)
+                self.assertEqual(estimate.call_count,0 if eligible else 1)
+
+    def test_explicit_different_legacy_cache_source_path_is_recomputed(self):
+        from chordpilot_cache import analysis_cache_path
+        for source_matches in (False,True):
+            with self.subTest(source_matches=source_matches),tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+                source=Path(directory)/"recording.bin";source.write_bytes(b"fixture")
+                opts={"known_key":"C","structure_enabled":False}
+                suffix=analysis.options_cache_suffix(analysis.normalize_analysis_options(opts))
+                mode=(f"fast-{suffix}-waveform-v2-spectrum-v3-tail-v1-pitches-v1-overtones-v1"
+                    f"-low-reference-v2-bass-f0-v2-rhythm-v2-opening-v1-structure-{analysis.STRUCTURE_VERSION}")
+                old={"duration":4,"analysis_engine":{},"source_path":str(source.parent/"sub"/".."/source.name if source_matches else source.with_name("other.bin")),"bars":[],"legacy_marker":True}
+                analysis_cache_path(source,mode).write_text(__import__("json").dumps(old))
+                with patch.object(analysis,"estimate_builtin",return_value={"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C."}]}),patch.object(analysis,"waveform_peaks",return_value=[]),patch.object(analysis,"append_history"):
+                    result=analysis.analyze(str(source),"fast",opts)
+                self.assertEqual(bool(result.get("legacy_marker")),source_matches)

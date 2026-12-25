@@ -6,11 +6,13 @@ async function refreshSongStructure() {
   const currentGrid=()=>({duration:chart.duration,bars:chart.bars.map(bar=>({start:bar.start})),bar_alignment:chart.analysis_engine?.bar_alignment || 'unverified bar grid'});
   const grid=currentGrid();
   const basis=JSON.stringify(grid);
+  const owner=typeof beginRendererAnalysisJob==='function'?beginRendererAnalysisJob():null;
+  const owned=()=>!owner||rendererAnalysisCurrent(owner);
   setAnalysisActive(true,'Detecting song structure…');renderSongStructureControls();
   try {
     const expectedSourceHash=savedAudioFingerprint(audio,chart);
-    const result=await window.chordPilot.analyzeStructure({audioPath:audio.path,grid,...(expectedSourceHash?{expectedSourceHash}:{})});
-    if(state.chart!==chart || state.audio!==audio || audio.exists===false)return;
+    const result=await window.chordPilot.analyzeStructure({audioPath:audio.path,grid,...(expectedSourceHash?{expectedSourceHash}:{})},...(owner?.args||[]));
+    if(!owned() || state.chart!==chart || state.audio!==audio || audio.exists===false)return;
     if(basis!==JSON.stringify(currentGrid())){
       setStatus('Bar timing changed during structure analysis. Run it again on the current grid.');return;
     }
@@ -24,9 +26,9 @@ async function refreshSongStructure() {
     SongStructure.project(chart);renderBars();
     setStatus(`Detected ${result.analysis.segments.length} sections · experimental${chart.structure.manual_segments ? ' · your section edits remain active' : ''}`);
   } catch(error) {
-    if(state.chart===chart && state.audio===audio){if(isOriginalSourceUnverified(error))markOriginalSourceUnverified();setStatus(error.message);appendLog(`structure: ${error.message}`);}
+    if(owned() && state.chart===chart && state.audio===audio){if(isOriginalSourceUnverified(error))markOriginalSourceUnverified();setStatus(error.message);appendLog(`structure: ${error.message}`);}
   } finally {
-    setAnalysisActive(false);renderSongStructureControls();
+    if(!owner||endRendererAnalysisJob(owner)){setAnalysisActive(false);renderSongStructureControls();}
   }
 }
 
@@ -103,7 +105,7 @@ function renderSongStructureControls() {
   naming.value=SongStructure.displayMode(chart);naming.disabled=!SongStructure.ensure(chart);
   const display=row ? `${SongStructure.label(row,SongStructure.displayMode(chart))} · ${formatSeconds(row.start)}–${formatSeconds(row.end)} s · ${row.origin || 'automatic'}` : 'No editable section';
   const projected=row && row.start>0 && row.start!==Number(chart?.bars?.find(item=>Number(item.start)>=row.start)?.start);
-  const details=[typeof analysis?.status==='string'?analysis.status.replace(/_/g,' '):null,chart?.structure?.stale?'timing basis changed':null,
+  const details=[typeof analysis?.status==='string'?analysis.status.replace(/_/g,' '):null,chart?.structure?.stale?(chart.structure.stale_reason === 'source identity changed' ? 'source identity changed' : 'timing basis changed'):null,
     projected?'section time lies inside a bar; chart heading uses the following bar':null,
     chart?.structure?.manual_segments && analysis?.status==='estimated'?'manual sections active; estimates available':null,
     Number.isFinite(score)?`repeat similarity ${score.toFixed(2)} (evidence score)`:null];

@@ -279,9 +279,23 @@ async function prepareChartPrint(stillCurrent = () => true) {
   if (state.chartRenderer !== 'table' && elements.chartPreview?.clientWidth === 0) {
     throw Error('Open the Charts panel before exporting a PDF.');
   }
+  // A prompt to run transcription is not a score. Refuse to produce a
+  // successful one-page placeholder PDF when its notation does not exist.
+  if (['melody','numbered'].includes(state.chartRenderer) && !state.chart?.melody?.ok) {
+    throw Error('Analyse Melody before exporting this score as PDF.');
+  }
+  if (state.chartRenderer === 'drums' && !state.chart?.drums?.ok) {
+    throw Error('Analyse Drums before exporting this score as PDF.');
+  }
+  if (state.chartRenderer === 'numbered' && typeof numberedChartKey === 'function' && !numberedChartKey(state.chart)) {
+    throw Error('Select a valid song key before exporting the numbered score.');
+  }
   if(typeof setCompactChartPrinting==='function')setCompactChartPrinting(true);
   try {
     renderChartPreview();
+    if (state.chartRenderer === 'numbered' && elements.chartPreview?.querySelector?.('.numbered-chart-warning')) {
+      throw Error('The numbered score could not be rendered for PDF export.');
+    }
     const alphaWidth=typeof prepareAlphaTabPrint==='function'?await prepareAlphaTabPrint(stillCurrent):null;
     if (!stillCurrent()) return;
     await document.fonts.ready;

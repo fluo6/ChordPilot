@@ -45,6 +45,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     export_parser.add_argument('--midi-track', choices=['all','melody'], default='all',
                                help='Track selection for reviewed contour export only.')
 
+    export_parser.add_argument('--protected-path', action='append', default=[], help='Additional current project input path never to overwrite.')
     export_parser.add_argument('--generated-accompaniment', action='store_true', help='Add saved chord symbols as generated piano in the combined reviewed MIDI.')
 
     velocity_parser = subparsers.add_parser("export-reviewed-drum-velocity", help="Apply separately reviewed velocities to a saved session.")
@@ -107,7 +108,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                                  reviewed_melody_contour=args.reviewed_melody_contour, midi_track=args.midi_track,
                                  edited_midi_projection=args.edited_midi_projection,
                                  reviewed_drum_velocities=args.reviewed_drum_velocities,
-                                 generated_accompaniment=args.generated_accompaniment))
+                                 generated_accompaniment=args.generated_accompaniment, protected_paths=args.protected_path))
         elif args.command == "import-vocal-pair":
             from chordpilot_vocal_pair import import_pair
             source, pair, output = map(Path, (args.session_path, args.pair_root, args.new_directory))
@@ -143,9 +144,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             session, output = Path(args.session_path), Path(args.output_path)
             if output.suffix.lower() != ".json":
                 raise ValueError("Choose a new .json review template file.")
-            template = make_drum_velocity_template(session.read_bytes())
-            with output.open("x", encoding="utf-8") as handle:
-                handle.write(json.dumps(template, indent=2) + "\n")
+            raw = session.read_bytes()
+            template = make_drum_velocity_template(raw)
+            receipts = {session: export_receipt(raw)}
+            publish_new_export(output, (json.dumps(template, indent=2) + "\n").encode("utf-8"), lambda: verify_export_receipts(receipts))
             respond({"ok": True, "output": str(output), "eligible_attacks": len(template["hits"]),
                      "excluded_ambiguous_attacks": template["excluded_ambiguous_attacks"]})
         elif args.command == "export-reviewed-drum-velocity":
@@ -153,21 +155,22 @@ def main(argv: Iterable[str] | None = None) -> int:
             source, evidence, output = map(Path, (args.session_path, args.review_path, args.output_path))
             if output.suffix.lower() != ".mid":
                 raise ValueError("Choose a new .mid output file.")
-            payload, count = reviewed_drum_midi(source.read_bytes(), json.loads(evidence.read_text(encoding="utf8")))
-            with output.open("xb") as handle:
-                handle.write(payload)
+            raw, reviewed = source.read_bytes(), evidence.read_bytes()
+            payload, count = reviewed_drum_midi(raw, json.loads(reviewed.decode("utf8")))
+            receipts = {source: export_receipt(raw), evidence: export_receipt(reviewed)}
+            publish_new_export(output, payload, lambda: verify_export_receipts(receipts))
             respond({"ok": True, "output": str(output), "reviewed_attacks": count})
         elif args.command == "export-saved-click":
             from chordpilot_saved_click import render_saved_click
             source, output = Path(args.session_path), Path(args.output_path)
             if output.suffix.lower() != ".wav":
                 raise ValueError("Click guide output must be a new .wav file.")
-            session = json.loads(source.read_text(encoding="utf-8-sig"))
+            raw = source.read_bytes()
+            session = json.loads(raw.decode("utf-8-sig"))
             if not isinstance(session, dict) or not isinstance(session.get("chart"), dict):
                 raise ValueError("A ChordPilot saved session with a chart is required.")
             payload = render_saved_click(session["chart"], args.grouping)
-            with output.open("xb") as f:
-                f.write(payload)
+            publish_new_export(output, payload, lambda: verify_export_receipts({source: export_receipt(raw)}))
             respond({"ok": True, "output": str(output), "grouping": args.grouping})
         else:
             parser.print_help(sys.stderr)

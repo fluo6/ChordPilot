@@ -8,6 +8,8 @@ async function runDrumJob(prepare = false, force = false) {
   const take = StemManifest.drumLane(bundle), identity = StemManifest.takeIdentity(take);
   const current = () => state.chart === chart && state.audio === audio && audio.exists !== false && (prepare ? chart.stems === bundle
     : StemManifest.takeIdentity(StemManifest.drumLane(chart.stems)) === identity);
+  const owner=typeof beginRendererAnalysisJob==="function"?beginRendererAnalysisJob():null;
+  const owned=()=>!owner||rendererAnalysisCurrent(owner);
   const label = prepare ? 'Preparing stems' : 'Analysing drums';
   state.drumBusy = true; state.drumError = null;
   setAnalysisActive(true, `${label}…`);updateButtons();
@@ -15,9 +17,10 @@ async function runDrumJob(prepare = false, force = false) {
   try {
     if (prepare) {
       const opts = typeof collectAnalysisOptions === 'function' ? collectAnalysisOptions() : undefined;
-      const stems = await window.chordPilot.prepareStems(audioPath, opts, savedAudioFingerprint(audio, chart));
+      const stems = await window.chordPilot.prepareStems(audioPath, opts, savedAudioFingerprint(audio, chart),...(owner?.args||[]));
       if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
-      if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
+      if (!owned() || !current()) { finishJob(job, `${label} finished for the previous session`); return; }
+      if(typeof invalidatePreviewForStemReplacement==="function")invalidatePreviewForStemReplacement(bundle,stems);
       chart.stems = stems;
       StemManifest.updatePreparedTrackReviews(chart,bundle,stems);
       renderStems(stems);
@@ -30,15 +33,16 @@ async function runDrumJob(prepare = false, force = false) {
       const key = window.chordPilot.isWebRuntime ? "id" : "path";
       request[key === "id" ? "expectedStemIds" : "expectedStemPaths"] = {drums:take?.[key] ?? null};
       if (take?.content_sha256) request.requestedTakeHashes = {drums:take.content_sha256};
-      const result = await window.chordPilot.analyzeDrums(request);
+      const result = await window.chordPilot.analyzeDrums(request,...(owner?.args||[]));
       if (!result?.ok || !Array.isArray(result.events)) throw new Error(result?.error || 'Drum analysis returned no result.');
-      if (!current()) { finishJob(job, `${label} finished for the previous session`); return; }
+      if (!owned() || !current()) { finishJob(job, `${label} finished for the previous session`); return; }
       if (chart.drums?.previous_reviews) result.previous_reviews = chart.drums.previous_reviews;
       chart.drums = result;
       setStatus(`Drum sheet ready: ${result.events.length} estimated hits${result.cached ? ' · cached' : ''}`);
     }
     finishJob(job, `${label} complete`);
   } catch (error) {
+    if(!owned()){finishJob(job,`${label} cancelled after changing project`);return;}
     appendLog(`drums: ${error.message}`);finishJob(job, `${label} failed: ${error.message}`, 'error');
     if (current()) {
       if (isOriginalSourceUnverified(error)) markOriginalSourceUnverified();
@@ -46,7 +50,7 @@ async function runDrumJob(prepare = false, force = false) {
       setStatus(error.message);showErrorDialog(prepare ? 'Stem Separation' : 'Drum Analysis',error.message);
     }
   } finally {
-    state.drumBusy = false;setAnalysisActive(false);updateButtons();renderBars();renderHome();
+    if(!owner||endRendererAnalysisJob(owner)){state.drumBusy = false;setAnalysisActive(false);updateButtons();renderBars();renderHome();}
   }
 }
 

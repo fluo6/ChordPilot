@@ -44,12 +44,36 @@ const StemManifest = (() => {
     return takeIdentity(before) === takeIdentity(after);
   }
 
+  // Keep generated text as historical evidence, but never present a known
+  // contradictory take receipt as a current transcription. A FAST run can
+  // have a detached vocal source (no bundle row), so absence alone is not
+  // proof that that historical result is stale.
+  function markLyricSourceReview(chart, audio, previousBundle) {
+    const lyric = chart?.lyrics;
+    if (!lyric?.ok || lyric.source_content_sha256 == null || lyric.stale) return;
+    const expected = typeof lyric.source_content_sha256 === "string" &&
+      /^[a-f0-9]{64}$/i.test(lyric.source_content_sha256) ? lyric.source_content_sha256.toLowerCase() : null;
+    let changed = !expected;
+    if (lyric.source === "vocals stem") {
+      const known = bundle => rows(bundle?.stems).some(row => row?.name === "vocals");
+      if (known(chart.stems) || known(previousBundle)) {
+        changed ||= contentHash(combinedVocalLane(chart.stems)) !== expected;
+      }
+    } else if (lyric.source === "full mix") {
+      const actual = audio?.content_sha256;
+      changed ||= audio?.sourceMismatch === true ||
+        (typeof actual === "string" && /^[a-f0-9]{64}$/i.test(actual) && actual.toLowerCase() !== expected);
+    }
+    if (changed) chart.lyrics = {...lyric, stale:true};
+  }
+
   function updatePreparedTrackReviews(chart, before, after) {
     const vocal = chart.melody?.source === "vocals_lead" ? isolatedLeadLane : combinedVocalLane;
     for (const [kind, lane] of [["drums", drumLane], ["melody", vocal]]) {
       if (chart[kind]) chart[kind] = {...chart[kind],
         stale: Boolean(chart[kind].stale || !sameAnalysisTake(lane(before), lane(after), true))};
     }
+    markLyricSourceReview(chart, null, before);
   }
 
   function combinedVocalLane(bundle) {
@@ -124,6 +148,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, updatePreparedTrackReviews };
+  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, updatePreparedTrackReviews, markLyricSourceReview };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

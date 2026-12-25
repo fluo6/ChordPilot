@@ -1658,3 +1658,148 @@ test("cold reopen quarantines a known component rewritten during final original 
  const retry=(await services.readSessionFile(saved)).session.chart;
  assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
 });
+
+test("desktop reopen preserves manual sections but marks contradictory automatic source metadata stale", async t=>{
+  const {root,services}=makeServices(t);
+  const {createHash}=require("node:crypto");
+  const source=path.join(root,"source.wav"), session=path.join(root,"song.json");
+  fs.writeFileSync(source,"current source");
+  const sha=createHash("sha256").update("current source").digest("hex");
+  const manual=[{id:"m",start:0,end:2,label:"Keep manual"}];
+  const payload={app:"ChordPilot",version:1,audio:{path:source,content_sha256:sha},chart:{duration:2,bars:[{start:0,number:1,chord:"N.C."}],structure:{version:1,analysis:{source_hash:"a".repeat(64),segments:[{id:"a",start:0,end:2,role:null,group:"A"}]},manual_segments:manual,stale:false}}};
+  fs.writeFileSync(session,JSON.stringify(payload));
+  const bytes=fs.readFileSync(session,"utf8");
+  const opened=(await services.readSessionFile(session)).session;
+  assert.equal(opened.audio.exists,true);
+  assert.equal(opened.chart.structure.stale,true);
+  assert.deepEqual(opened.chart.structure.manual_segments,manual);
+  assert.deepEqual(opened.chart.structure.analysis,payload.chart.structure.analysis);
+  assert.equal(fs.readFileSync(session,"utf8"),bytes);
+  // The original saved evidence survives; exact matching identity can reopen without a new stale flag.
+  payload.chart.structure.analysis.source_hash=sha;fs.writeFileSync(session,JSON.stringify(payload));
+  assert.equal((await services.readSessionFile(session)).session.chart.structure.stale,false);
+});
+
+test("Passage Lab refuses duplicate physical stem paths but allows distinct identical files",async t=>{
+ let spawns=0;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){spawns++;return fakeChild({stdout:JSON.stringify({ok:true})});}});
+ const original=path.join(root,"source.wav"),stem=path.join(root,"take.wav"),copy=path.join(root,"copy.wav");
+ for(const file of [original,stem,copy])fs.writeFileSync(file,"opaque");
+ const hard=path.join(root,"hard.wav"),aliases=[stem,path.join(root,".",path.basename(stem))];
+ try{fs.linkSync(stem,hard);aliases.push(hard);}catch(_){}
+ for(const duplicate of aliases)await assert.rejects(services.analyzeRange({audioPath:original,sourcePaths:{bass:stem,other:duplicate},start:.1,end:.5}),/same audio file/);
+ assert.equal(spawns,0);
+ await services.analyzeRange({audioPath:original,sourcePaths:{bass:stem,other:copy},start:.1,end:.5});
+ assert.equal(spawns,1);
+});
+
+test("chart and session export cannot overwrite optional lyric source media",async t=>{
+ let spawned=0;
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:"python"}],spawnImpl(){spawned++;return fakeChild({stdout:'{"ok":true}'});}});
+ const source=path.join(root,"recording.wav"),voice=path.join(root,"optional-vocals.wav");
+ fs.writeFileSync(source,"original recording");fs.writeFileSync(voice,"original vocals");
+ const chart={bars:[],lyrics:{ok:true,source:"vocals stem",source_path:voice}};
+ await assert.rejects(services.exportChart({chart,format:"json",outputPath:voice}),/different destination/);
+ await assert.rejects(services.writeSessionFile(voice,{app:"ChordPilot",version:1,audio:{path:source},chart}),/different destination/);
+ assert.equal(spawned,0);assert.equal(fs.readFileSync(voice,"utf8"),"original vocals");
+});
+
+test('renderer native audio export cannot write to generated lyric input or active preview aliases',async t=>{
+ let spawned=0;
+ const {root,services}=makeServices(t,{spawnImpl(_command,args){spawned++;fs.writeFileSync(args.at(-1),'new export');return fakeChild({stdout:''});}});
+ const input=path.join(root,'mix.wav'),lyric=path.join(root,'lyrics.wav'),preview=path.join(root,'preview.wav'),alias=path.join(root,'alias.wav');
+ for(const file of [input,lyric,preview])fs.writeFileSync(file,'original:'+path.basename(file));
+ fs.linkSync(preview,alias);
+ const state={audio:{path:input},chart:{lyrics:{source_path:lyric}},audioPreview:{path:preview}};
+ const {loadScript}=require('./helpers/load-script');
+ let destination=lyric,errors=[];
+ const api=loadScript('src/renderer/actions.js',['exportAudioTrack'],{
+  state, window:{chordPilot:{isWebRuntime:false,exportAudioTrack(source){return services.exportAudioTrack({...source,outputPath:destination,format:'wav'});}}},
+  beginLoading:()=>()=>{},setStatus(){},showErrorDialog(_title,message){errors.push(message);}
+ });
+ for(const target of [lyric,preview,alias]){
+  destination=target;await api.exportAudioTrack({path:input,sourcePath:input});
+ }
+ assert.equal(spawned,0);
+ assert.equal(errors.length,3);
+ assert.ok(errors.every(error=>/different destination/i.test(error)));
+ assert.equal(fs.readFileSync(lyric,'utf8'),'original:lyrics.wav');
+ assert.equal(fs.readFileSync(preview,'utf8'),'original:preview.wav');
+ assert.equal(fs.readFileSync(alias,'utf8'),'original:preview.wav');
+ destination=path.join(root,'new.wav');await api.exportAudioTrack({path:input,sourcePath:input});
+ assert.equal(spawned,1);assert.equal(fs.readFileSync(destination,'utf8'),'new export');
+});
+
+test("cold native reopen flags generated vocal receipt after same-path replacement, preserves cues and retries", async t=>{
+ const {root,services}=makeServices(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ const audio=path.join(root,"source.wav"), vocal=path.join(root,"vocals.wav"),drum=path.join(root,"drums.wav"),file=path.join(root,"saved.json");
+ fs.writeFileSync(audio,"master");fs.writeFileSync(vocal,"voice-one");fs.writeFileSync(drum,"drum-one");
+ const lyrics={ok:true,source:"vocals stem",source_path:vocal,source_content_sha256:sha("voice-one"),lines:[{start:0,end:1,text:"opaque auto"}]};
+ const bars=[{start:0,lyrics:"opaque auto",lyrics_source:"auto"},{start:1,lyrics:"opaque manual",lyrics_source:"manual"}];
+ fs.writeFileSync(file,JSON.stringify({audio:{path:audio,content_sha256:sha("master")},chart:{duration:2,bars,lyrics,stems:{ok:true,stems:[{name:"vocals",path:vocal,content_sha256:sha("voice-one")},{name:"drums",path:drum,content_sha256:sha("drum-one")}]}}}));
+ const raw=fs.readFileSync(file);
+ fs.writeFileSync(drum,"drum-two");
+ assert.notEqual((await services.readSessionFile(file)).session.chart.lyrics.stale,true);
+ fs.writeFileSync(vocal,"voice-two");
+ const changed=(await services.readSessionFile(file)).session.chart;
+ assert.equal(changed.lyrics.stale,true);assert.deepEqual(changed.lyrics.lines,lyrics.lines);assert.deepEqual(changed.bars,bars);
+ fs.writeFileSync(vocal,"voice-one");
+ assert.notEqual((await services.readSessionFile(file)).session.chart.lyrics.stale,true);
+ assert.deepEqual(fs.readFileSync(file),raw);
+});
+
+test("session publication rejects a destination linked to an input during its staged write",async t=>{
+ const {root,services}=makeServices(t);
+ const source=path.join(root,'voice.wav'),dest=path.join(root,'save.json');
+ fs.writeFileSync(source,'source-intact');
+ const write=fs.writeFileSync;
+ const interceptor=t.mock.method(fs,'writeFileSync',(handle,...args)=>{
+  const result=write(handle,...args);
+  if(typeof handle==='number'&&!fs.existsSync(dest))fs.linkSync(source,dest);
+  return result;
+ });
+ await assert.rejects(services.writeSessionFile(dest,{app:'ChordPilot',version:1,chart:{lyrics:{source_path:source}}}),/different destination/);
+ interceptor.mock.restore();
+ assert.equal(fs.readFileSync(source,'utf8'),'source-intact');
+ assert.equal(fs.readFileSync(dest,'utf8'),'source-intact');
+ assert.ok(!fs.readdirSync(root).some(name=>name.endsWith('.part')));
+ const next=path.join(root,'new-save.json');
+ await services.writeSessionFile(next,{app:'ChordPilot',version:1,chart:{lyrics:{source_path:source}}});
+ assert.equal(JSON.parse(fs.readFileSync(next)).chart.lyrics.source_path,source);
+});
+
+test("detached generated vocal receipts on native reopen reject observed contradictions and late replacement",async t=>{
+ const {root,services}=makeServices(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ const song=path.join(root,"song.wav"), voice=path.join(root,"detached.wav"), saved=path.join(root,"saved.json");
+ fs.writeFileSync(song,"master");fs.writeFileSync(voice,"voiceone");
+ const lyrics={ok:true,source:"vocals stem",source_path:voice,source_content_sha256:sha("voiceone"),lines:[{start:0,end:1,text:"opaque"}]};
+ const payload={audio:{path:song,content_sha256:sha("master")},chart:{duration:2,bars:[{start:0,lyrics:"opaque"}],lyrics}};
+ fs.writeFileSync(saved,JSON.stringify(payload));const original=fs.readFileSync(saved);
+ assert.notEqual((await services.readSessionFile(saved)).session.chart.lyrics.stale,true);
+ fs.writeFileSync(voice,"voicetwo");
+ assert.equal((await services.readSessionFile(saved)).session.chart.lyrics.stale,true);
+ fs.writeFileSync(voice,"voiceone");
+ const read=fs.createReadStream;let changed=false;
+ const mock=t.mock.method(fs,"createReadStream",function(file,...args){const stream=read.call(this,file,...args);if(file===song&&!changed)stream.once("end",()=>{changed=true;const stat=fs.statSync(voice);fs.writeFileSync(voice,"voicetwo");fs.utimesSync(voice,stat.atime,stat.mtime);});return stream;});
+ assert.equal((await services.readSessionFile(saved)).session.chart.lyrics.stale,true);
+ mock.mock.restore();
+ fs.writeFileSync(voice,"voiceone");
+ const retry=(await services.readSessionFile(saved)).session.chart;
+ assert.notEqual(retry.lyrics.stale,true);assert.deepEqual(retry.lyrics.lines,lyrics.lines);
+ fs.unlinkSync(voice); // missing historical detached cache is not evidence of contradictory bytes.
+ assert.notEqual((await services.readSessionFile(saved)).session.chart.lyrics.stale,true);
+ assert.deepEqual(fs.readFileSync(saved),original);
+});
+
+test("reviewed contour service carries live protected paths into final backend publication guard",async t=>{
+ let calls=[];
+ const {root,services}=makeServices(t,{pythonCandidates:[{command:'python'}],spawnImpl(_command,args){calls.push(args);return fakeChild({stdout:JSON.stringify({ok:true})});}});
+ const live=path.join(root,"current source.wav"),other=path.join(root,"preview.wav"),alias=path.join(root,"alias.mid");
+ fs.writeFileSync(live,"opaque source");fs.writeFileSync(other,"opaque preview");fs.linkSync(live,alias);
+ const payload={sessionPath:path.join(root,"old.json"),contourPath:path.join(root,"old-review.json"),outputPath:alias,track:"melody",protectedPaths:[live,other]};
+ await assert.rejects(services.exportReviewedMelodyMidi(payload),/different destination/);
+ assert.equal(calls.length,0);
+ await services.exportReviewedMelodyMidi({...payload,outputPath:path.join(root,"new.mid")});
+ assert.ok(calls[0].includes("--protected-path="+live));assert.ok(calls[0].includes("--protected-path="+other));
+ assert.equal(fs.readFileSync(live,"utf8"),"opaque source");assert.equal(fs.readFileSync(alias,"utf8"),"opaque source");
+});

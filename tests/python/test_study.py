@@ -48,6 +48,38 @@ class StudyTests(unittest.TestCase):
                 self.assertEqual(receipt["sample_sha256"],digest(audio[first:last]))
                 self.assertEqual(receipt["tail_context_sha256"],digest(audio[2*first-last:first]))
 
+    def test_selected_stem_roles_cannot_double_count_same_physical_file(self):
+        from unittest.mock import patch
+        import os
+        original=self.root/"original.bin"; original.write_bytes(b"original")
+        one=self.root/"lane.bin"; one.write_bytes(b"opaque")
+        another=self.root/"separate.bin"; another.write_bytes(b"opaque")
+        aliases=[one, self.root/"."/one.name]
+        hard=self.root/"hard.bin"
+        try:
+            os.link(one,hard);aliases.append(hard)
+        except OSError:
+            pass
+        sym=self.root/"sym.bin"
+        try:
+            sym.symlink_to(one);aliases.append(sym)
+        except OSError:
+            pass
+        sample=np.zeros(44100,dtype=np.float32)
+        with patch.object(study,"load_audio",return_value=(sample,22050)) as load:
+            for duplicate in aliases:
+                with self.subTest(duplicate=duplicate):
+                    before=load.call_count
+                    with self.assertRaisesRegex(ValueError,"same audio file"):
+                        study.analyze_range(str(original),{"bass":str(one),"other":str(duplicate)},.2,.8)
+                    self.assertEqual(load.call_count,before)
+            separate=study.analyze_range(str(original),{"bass":str(one),"other":str(another)},.2,.8)
+            self.assertEqual(set(separate["sources"]),{"bass","other"})
+            # A standalone role and original may be the same available file
+            # in direct legacy imports; duplicate selected roles are the issue.
+            solo=study.analyze_range(str(one),{"bass":str(one)},.2,.8)
+            self.assertEqual(solo["sources"],["bass"])
+
     def test_recording_gate_checks_note_frames_not_selection_average_with_rests(self):
         from chordpilot_bass import bass_noise_floor, bass_note_events
         t = np.arange(self.sr*2)/self.sr

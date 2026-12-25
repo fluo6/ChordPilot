@@ -189,7 +189,16 @@ function buildLane(lane, options) {
       exportBtn.className = "lane-export";
       exportBtn.textContent = "Export";
       exportBtn.title = `Export ${options.name} as WAV, MP3, FLAC, or M4A`;
-      exportBtn.addEventListener("click", () => exportAudioTrack(exportSource));
+      exportBtn.addEventListener("click", () => {
+        // A queued click can outlive the DOM row that showed the take.
+        const live=state.stemPlayers.find(item=>item.stem?.name===options.name);
+        const current=audioExportSourceForLane(options.name,live);
+        if(!current||current.path!==exportSource.path||current.expectedTrackHash!==exportSource.expectedTrackHash||
+            current.expectedSourceHash!==exportSource.expectedSourceHash){
+          setStatus("The selected audio take changed. Export from the current lane.");return;
+        }
+        exportAudioTrack(exportSource);
+      });
       controls.appendChild(exportBtn);
     }
     label.appendChild(controls);
@@ -473,6 +482,7 @@ function audioExportSourceForLane(name, player) {
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - preview mix`
     } : state.audio?.exists === false ? null : {
       path: state.audio?.path,
+      ...(state.audio?.content_sha256?{expectedSourceHash:state.audio.content_sha256}:{}),
       label: `${state.chart?.title || state.audio?.name || "ChordPilot"} - full mix`
     };
     return source?.path ? source : null;

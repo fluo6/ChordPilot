@@ -42,6 +42,14 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(bar_index_at_time(bars, 6, 6), 2)
         self.assertIsNone(bar_index_at_time([], 1, 6))
 
+    def test_apply_lyrics_excludes_empty_interval_at_source_endpoint(self):
+        bars = [{"start": 0}, {"start": 2}]
+        apply_lyrics_to_bars(bars, [
+            {"start": 3.9, "end": 4, "text": "opaque in-range"},
+            {"start": 4, "end": 4, "text": "opaque endpoint"},
+        ], 4)
+        self.assertEqual(bars[1]["lyrics"], "opaque in-range")
+
     def test_apply_lyrics_groups_by_midpoint_and_preserves_existing_empty_policy(self):
         bars = [{"start": 0}, {"start": 2, "lyrics": "manual"}, {"start": 4}]
         lines = [
@@ -78,6 +86,30 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(select_lyrics_source(source, stems, {"lyrics_source": "auto"}), (Path("vocals.wav"), "vocals stem"))
         self.assertEqual(select_lyrics_source(source, stems, {"lyrics_source": "vocals"}), (Path("vocals.wav"), "vocals stem"))
         self.assertEqual(select_lyrics_source(source, stems, {"lyrics_source": "full_mix"}), (source, "full mix"))
+
+    def test_optional_generated_vocal_receipt_cannot_bind_replaced_bytes(self):
+        import hashlib,os
+        sha=lambda x:hashlib.sha256(x).hexdigest()
+        for stage in ("before","during","stable"):
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as directory:
+                source=Path(directory)/"master.wav";source.write_bytes(b"master")
+                vocal=Path(directory)/"vocal.wav";vocal.write_bytes(b"voice-A")
+                row={"name":"vocals","path":str(vocal),"content_sha256":sha(b"voice-A")}
+                if stage=="before":vocal.write_bytes(b"voice-B")
+                def transcribe(*args):
+                    if stage=="during":
+                        stat=vocal.stat();vocal.write_bytes(b"voice-B");os.utime(vocal,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                    return [{"start":0,"end":1,"text":"opaque fixture"}],"en"
+                with patch("chordpilot_stems.run_demucs",return_value={"ok":True,"stems":[row]}), \
+                     patch.object(lyrics_mod.importlib.util,"find_spec",return_value=True), \
+                     patch.object(lyrics_mod,"transcribe_with_faster_whisper",side_effect=transcribe) as first, \
+                     patch.object(lyrics_mod,"transcribe_with_openai_whisper") as second:
+                    result=lyrics_mod.generate_lyrics_reference(source,None,{"lyrics_source":"vocals"},2.)
+                    second.assert_not_called()
+                self.assertEqual(result["ok"],stage=="stable")
+                self.assertEqual(first.call_count,0 if stage=="before" else 1)
+                if stage=="stable":self.assertEqual(result["source_content_sha256"],sha(b"voice-A"))
+                else:self.assertEqual(result["lines"],[])
 
     def test_unavailable_payload_is_structured(self):
         result = lyrics_unavailable("not installed")
@@ -158,6 +190,29 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(lines[0]["text"], "line one")
         self.assertEqual((empty_lines, empty_lang), ([], "en"))
 
+    def test_both_lyric_engines_keep_intervals_inside_submillisecond_source_tail(self):
+        duration=1.0034
+        rows=[{"start":.3,"end":.31,"text":"fixture"},
+              {"start":.98,"end":2.,"text":"fixture"},
+              {"start":duration,"end":duration+.1,"text":"fixture"},
+              {"start":1.2,"end":1.5,"text":"fixture"}]
+        class FakeFast:
+            def __init__(self,*args,**kwargs):pass
+            def transcribe(self,*args,**kwargs):
+                return [types.SimpleNamespace(**r) for r in rows],types.SimpleNamespace(language="en")
+        class FakeOpen:
+            def transcribe(self,*args,**kwargs):
+                return {"segments":rows,"language":"en"}
+        modules={"faster_whisper":types.SimpleNamespace(WhisperModel=FakeFast),
+                 "whisper":types.SimpleNamespace(load_model=lambda *args,**kwargs:FakeOpen())}
+        with patch.dict(sys.modules,modules),patch.object(lyrics_mod,"load_lyrics_audio",return_value=[0]),patch.object(lyrics_mod,"resolve_lyrics_device",return_value="cpu"):
+            for transcribe in (lyrics_mod.transcribe_with_faster_whisper,lyrics_mod.transcribe_with_openai_whisper):
+                with self.subTest(engine=transcribe.__name__):
+                    result,_=transcribe(Path("opaque.wav"),"tiny",duration,"en")
+                    self.assertEqual(len(result),2)
+                    self.assertEqual([(r["start"],r["end"]) for r in result],[(.3,.35),(.98,duration)])
+                    self.assertTrue(all(0<=r["start"]<r["end"]<=duration for r in result))
+
     def test_load_lyrics_audio_falls_back_to_path_string_if_decode_fails(self):
         import chordpilot_audio
         target = Path("missing.mp3")
@@ -167,3 +222,11 @@ class LyricsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LyricSourceIntervalTests(unittest.TestCase):
+    def test_in_range_midpoint_does_not_authorize_out_of_source_interval(self):
+        bars=[{"start":0},{"start":2}]
+        lines=[{"start":-1,"end":3,"text":"opaque bad start"},{"start":1,"end":4.2,"text":"opaque bad end"},
+               {"start":1,"end":1.5,"text":17},{"start":0,"end":0,"text":"opaque initial"},{"start":3.9,"end":4,"text":"opaque tail"}]
+        apply_lyrics_to_bars(bars,lines,4)
+        self.assertEqual([b["lyrics"] for b in bars],["opaque initial","opaque tail"])

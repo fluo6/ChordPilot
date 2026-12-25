@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld("chordPilot", {
   exportReviewedDrumVelocity: () => ipcRenderer.invoke("chart:exportReviewedDrumVelocity"),
   prepareDrumVelocityReview: () => ipcRenderer.invoke("chart:exportReviewedDrumVelocity", true),
   exportChart: (chart, format, printRequest, protectedPaths) => ipcRenderer.invoke("chart:export", { chart, format, printRequest, protectedPaths }),
-  exportReviewedMelodyMidi: (track, editedProjection, combinedMode) => ipcRenderer.invoke("chart:exportReviewedMelodyMidi", track, editedProjection, combinedMode),
+  exportReviewedMelodyMidi: (track, editedProjection, combinedMode, protectedPaths) => ipcRenderer.invoke("chart:exportReviewedMelodyMidi", track, editedProjection, combinedMode, protectedPaths),
   importVocalPair: () => ipcRenderer.invoke("session:importVocalPair"),
   generateVocalPair: () => ipcRenderer.invoke("session:importVocalPair", true),
   cancelVocalGeneration: () => ipcRenderer.invoke("session:cancelVocalGeneration"),

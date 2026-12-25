@@ -39,6 +39,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
       exportCalls.push(payload);
       return payload;
     },
+    async exportReviewedMelodyMidi(payload) { chartExportCalls.push(payload); return payload; },
     async exportChart(payload) {
       chartExportCalls.push(payload);
       return payload;
@@ -391,4 +392,40 @@ test("new native audio selection supersedes a session still verifying its record
  assert.equal((await handlers.get("audio:choose")(owner)).path,"new.wav");
  release(); assert.equal(await old,null);
  assert.deepEqual(commits,[]);
+});
+
+test("native PDF publication rejects a late alias to a protected source",async t=>{
+ const root=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"cp-pdf-late-alias-"));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const source=path.join(root,'voice.wav'),dest=path.join(root,'export.wav');
+ fs.writeFileSync(source,'source-intact');
+ const {handlers}=loadElectronExportHandler({root});
+ const write=fs.writeFileSync;
+ t.mock.method(fs,'writeFileSync',(handle,...args)=>{
+  const result=write(handle,...args);
+  if(typeof handle==='number'&&!fs.existsSync(dest))fs.linkSync(source,dest);
+  return result;
+ });
+ await assert.rejects(handlers.get('chart:export')({}, {chart:{title:'Song',lyrics:{source_path:source}},format:'pdf',printRequest:'test'}),/different destination/);
+ assert.equal(fs.readFileSync(source,'utf8'),'source-intact');
+ assert.equal(fs.readFileSync(dest,'utf8'),'source-intact');
+ assert.ok(!fs.readdirSync(root).some(name=>name.endsWith('.part')));
+});
+
+test("reviewed contour chooser retains live project protection across old saved review and cancellation",async t=>{
+ const root=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"cp-active-review-"));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const live=path.join(root,"live.wav"),session=path.join(root,"old-session.json"),review=path.join(root,"old-review.json");
+ fs.writeFileSync(live,"opaque-live");
+ const {handlers,chartExportCalls}=loadElectronExportHandler({root,selections:[session,review]});
+ await handlers.get("chart:exportReviewedMelodyMidi")({},"melody",null,undefined,[live]);
+ assert.deepEqual(Array.from(chartExportCalls[0].protectedPaths),[live]);
+ assert.equal(chartExportCalls[0].sessionPath,session);
+ assert.equal(chartExportCalls[0].contourPath,review);
+ for(const [selections,cancelSave] of [[[session],false],[[session,review],true]]){
+  const cancelled=loadElectronExportHandler({root,selections,cancelSave});
+  assert.equal(await cancelled.handlers.get("chart:exportReviewedMelodyMidi")({},"melody",null,undefined,[live]),null);
+  assert.equal(cancelled.chartExportCalls.length,0);
+ }
+ assert.equal(fs.readFileSync(live,"utf8"),"opaque-live");
 });

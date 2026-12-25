@@ -170,6 +170,9 @@ def _known_export_inputs(payload):
     values = [audio.get("path"), audio.get("coverPath")] if isinstance(audio, dict) else []
     if isinstance(chart, dict):
         values.append(chart.get("source_path"))
+        lyrics = chart.get("lyrics")
+        if isinstance(lyrics, dict):
+            values.append(lyrics.get("source_path"))
     if isinstance(bundle, dict):
         for key in ("stems", "extra_stems"):
             rows = bundle.get(key)
@@ -199,18 +202,26 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                  reviewed_melody_contour: str | None = None, midi_track: str = 'all',
                  edited_midi_projection: str | None = None,
                  reviewed_drum_velocities: str | None = None,
-                 generated_accompaniment: bool = False) -> dict[str, Any]:
+                 generated_accompaniment: bool = False, protected_paths: list[str] | None = None) -> dict[str, Any]:
     input_bytes = Path(chart_path).read_bytes()
     chart = json.loads(input_bytes.decode("utf8"))
     if not isinstance(chart, dict):
         raise ValueError("Chart data must be an object.")
     destination = Path(output_path)
-    inputs = [Path(chart_path), *_known_export_inputs(chart)]
+    inputs = [Path(chart_path), *_known_export_inputs(chart), *(Path(value) for value in (protected_paths or []) if value),
+              *(Path(value) for value in (reviewed_melody_contour, edited_midi_projection, reviewed_drum_velocities) if value)]
     _require_separate_export(destination, inputs)
     format_key = format_name.lower()
 
     contour, velocities = None, None
     result = {}
+    receipts = {}
+    if reviewed_melody_contour is not None:
+        receipts[Path(chart_path)] = export_receipt(input_bytes)
+    def remember(path, raw):
+        receipts[Path(path)] = export_receipt(raw)
+    def verify_review():
+        verify_export_receipts(receipts)
     if generated_accompaniment and reviewed_drum_velocities is None:
         raise ValueError('Generated accompaniment here requires the combined reviewed export.')
     if reviewed_drum_velocities is not None:
@@ -222,6 +233,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
             evidence = handle.read(8 * 1024 * 1024 + 1)
         if len(evidence) > 8 * 1024 * 1024:
             raise ValueError('Reviewed drum velocities exceed 8 MiB.')
+        remember(reviewed_drum_velocities, evidence)
         _, velocities = match_reviewed_drums(input_bytes, json.loads(evidence))
         result['reviewed_attacks'] = len(velocities)
     if edited_midi_projection is not None and reviewed_melody_contour is None:
@@ -236,13 +248,15 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         melody = chart.get('melody')
         if isinstance(melody, dict) and unavailable_saved_review_component(chart, melody.get('source')):
             raise ValueError('Contour export requires current saved vocal melody.')
-        contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'))
+        contour = load_melody_contour(reviewed_melody_contour, input_bytes, chart.get('melody'), on_read=remember)
         inputs.append(Path(reviewed_melody_contour))
         if reviewed_drum_velocities is not None:
             inputs.append(Path(reviewed_drum_velocities))
         if edited_midi_projection is not None:
             inputs.append(Path(edited_midi_projection))
-            projection = json.loads(Path(edited_midi_projection).read_bytes())
+            projection_bytes = Path(edited_midi_projection).read_bytes()
+            remember(edited_midi_projection, projection_bytes)
+            projection = json.loads(projection_bytes)
             def grid(value):
                 bars = value.get('bars')
                 if not isinstance(bars, list) or any(not isinstance(bar, dict) for bar in bars):
@@ -302,14 +316,14 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         if generated_accompaniment and edited_midi_projection is None:
             chart["accompaniment_events"] = _saved_piano_events(chart)
         midi = render_midi(chart, reviewed_melody_contour=contour, reviewed_drum_velocities=velocities)
-        with destination.open("xb") as handle:
-            handle.write(midi)
+        publish_new_export(destination, midi, verify_review)
     else:
         # Write beside the target so replacement never truncates a linked source
         # or exposes a partial chart if rendering or writing fails.
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chordpilot-export-") as directory:
             staged = Path(directory) / "chart"
             _write_chart(chart, format_key, staged, contour)
+            verify_review()
             _require_separate_export(destination, inputs)
             staged.replace(destination)
 

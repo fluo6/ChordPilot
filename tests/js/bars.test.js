@@ -235,3 +235,29 @@ test('keyboard focus on a dense chord measure selects individual timed events wi
  const pointer={...event,currentTarget:{matches:()=>false},prevented:false,stopped:false};
  api.handleMeasureChordKey(pointer,0);assert.equal(pointer.prevented,false);assert.equal(calls.length,1);
 });
+
+test("stale generated lyric reference is not used for current timed highlighting",()=>{
+ const value={duration:4,bars:[
+  {number:1,start:0,lyrics:"opaque auto",lyrics_source:"auto"},
+  {number:2,start:2,lyrics:"opaque manual",lyrics_source:"manual"}],
+  lyrics:{ok:true,stale:true,lines:[{start:0,end:1,text:"opaque auto"}]}};
+ const r=load(value);
+ assert.match(r.lyricSummaryText(),/different or unavailable take/);
+ assert.equal(r.lyricReferenceLinesForBar(0).length,0);
+ assert.deepEqual(plain(r.lyricEntries()).map(row=>row.text),["opaque manual"]);
+ assert.equal(r.barLyricText(value.bars[0]),"opaque auto");
+});
+
+test("invalid saved lyric clocks cannot create active seek regions or bar references",()=>{
+ const value={duration:4,bars:[{start:0},{start:2}],lyrics:{ok:true,lines:[
+  {start:NaN,end:1,text:"bad nan"},{start:-1,end:.2,text:"bad negative"},
+  {start:1,end:0,text:"bad reversed"},{start:4,end:4,text:"bad endpoint"},
+  {start:3,end:9,text:"bad overflow"},{start:true,end:2,text:"bad boolean"},
+  {start:0,end:0,text:"valid initial cue"},{start:3.8,end:4,text:"valid tail"}
+ ]}};
+ const r=load(value);
+ assert.deepEqual(plain(r.lyricEntries()).map(x=>[x.text,x.start,x.end]),[["valid initial cue",0,0],["valid tail",3.8,4]]);
+ assert.deepEqual(plain(r.lyricReferenceLinesForBar(0)).map(x=>x.text),["valid initial cue"]);
+ assert.deepEqual(plain(r.lyricReferenceLinesForBar(1)).map(x=>x.text),["valid tail"]);
+ assert.equal(value.lyrics.lines.length,8);
+});

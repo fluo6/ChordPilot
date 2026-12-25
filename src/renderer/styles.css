@@ -167,6 +167,8 @@ body.loading {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.web-session-row.has-download { grid-template-columns: minmax(0, 1fr) auto auto; }
+
 .web-session-choice {
   cursor: pointer;
   display: grid;
