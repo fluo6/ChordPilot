@@ -12,13 +12,15 @@ def _number(value):
     return type(value) in (int, float) and isfinite(value)
 
 
-def load_melody_contour(path, session_bytes, melody):
+def load_melody_contour(path, session_bytes, melody, *, on_read=None):
     if not isinstance(melody, dict) or not melody.get('ok') or melody.get('stale') or melody.get('source') not in ('vocals', 'vocals_lead'):
         raise ValueError('Contour export requires current saved vocal melody.')
     with Path(path).open('rb') as handle:
         raw = handle.read(_LIMIT + 1)
     if len(raw) > _LIMIT:
         raise ValueError('Melody contour is over 8 MiB.')
+    if on_read is not None:
+        on_read(Path(path), raw)
     data = json.loads(raw)
     if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1
             or data.get('usage') != 'review-evidence-only'):

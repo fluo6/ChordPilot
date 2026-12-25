@@ -38,6 +38,48 @@ class CacheTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Source changed"):
                     cache.file_fingerprint(path)
 
+    def test_analysis_cache_rejects_cross_mode_source_and_valid_json_mutation(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory)
+            source=root/"song.bin";source.write_bytes(b"A")
+            another=root/"other.bin";another.write_bytes(b"B")
+            payload={"analysis_engine":{},"duration":11,"bars":[]}
+            cache.write_analysis_cache(source,payload,"zero")
+            saved=cache.analysis_cache_path(source,"zero")
+            original=saved.read_bytes()
+            wrong_mode=cache.analysis_cache_path(source,"pre-roll")
+            wrong_source=cache.analysis_cache_path(another,"zero")
+            wrong_mode.write_bytes(original)
+            wrong_source.write_bytes(original)
+            self.assertIsNone(cache.read_analysis_cache(source,"pre-roll"))
+            self.assertIsNone(cache.read_analysis_cache(another,"zero"))
+            damaged=json.loads(original)
+            damaged["duration"]=12
+            saved.write_text(json.dumps(damaged))
+            self.assertIsNone(cache.read_analysis_cache(source,"zero"))
+            saved.write_bytes(original)
+            result=cache.read_analysis_cache(source,"zero")
+            self.assertEqual(result["duration"],11)
+            self.assertNotIn("_cache_receipt",result)
+            self.assertEqual(saved.read_bytes(),original)
+            self.assertNotIn("_cache_receipt",payload)
+
+    def test_source_rewrite_during_cache_serialization_keeps_previous_published_payload(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+            source=Path(directory)/"source.bin"; source.write_bytes(b"source-A")
+            key=cache.cache_key(source)
+            cache.write_analysis_cache(source,{"analysis_engine":{},"marker":"old"},"fast",source_key=key)
+            final=cache.analysis_cache_path(source,"fast",source_key=key); prior=final.read_bytes()
+            dump=json.dump
+            def mutate(*args,**kwargs):
+                result=dump(*args,**kwargs)
+                stat=source.stat();source.write_bytes(b"source-B");os.utime(source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                return result
+            with patch.object(cache.json,"dump",side_effect=mutate),self.assertRaisesRegex(RuntimeError,"Source changed"):
+                cache.write_analysis_cache(source,{"analysis_engine":{},"marker":"new"},"fast",source_key=key)
+            self.assertEqual(final.read_bytes(),prior)
+            self.assertFalse(list(final.parent.glob("*.tmp")))
+
     def test_long_algorithm_revisions_round_trip_without_windows_path_overflow(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/'analysis').mkdir();source=root/'song.wav';source.write_bytes(b'audio')
@@ -61,6 +103,19 @@ class CacheTests(unittest.TestCase):
                 cache.cache_root()
             for child in ("decoded", "analysis", "stems", "history"):
                 self.assertTrue((configured / child).is_dir())
+
+    def test_invalid_optional_history_directory_does_not_block_core_caches(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory)
+            (root/"history").write_text("occupied")
+            self.assertEqual(cache.cache_root(),root)
+            for child in ("analysis","decoded","stems"):
+                self.assertTrue((root/child).is_dir())
+            source=root/"source.bin";source.write_bytes(b"A")
+            cache.write_analysis_cache(source,{"analysis_engine":{},"duration":1},"fast")
+            self.assertEqual(cache.read_analysis_cache(source)["duration"],1)
+            cache.append_history({"title":"valid"})
+            self.assertEqual((root/"history").read_text(),"occupied")
 
     def test_cache_root_keeps_temp_default_without_environment(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -156,6 +211,28 @@ class CacheTests(unittest.TestCase):
                 cache.analysis_cache_path(source, "fast").write_text("not json", encoding="utf8")
                 self.assertIsNone(cache.read_analysis_cache(source, "fast"))
 
+    def test_unavailable_diagnostic_history_does_not_discard_valid_analysis_or_cache(self):
+        import chordpilot_analysis as analysis
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);source=root/"song.bin";source.write_bytes(b"opaque")
+            history=cache.cache_root()/"history"/"analysis-history.jsonl"
+            # An occupied path deterministically reproduces unwritable history
+            # on POSIX and Windows without requiring elevated privileges.
+            history.mkdir()
+            prediction={"duration":4,"tempo":120,"key":"C","bars":[{"number":1,"start":0,"chord":"N.C."}]}
+            with patch.object(analysis,"estimate_builtin",return_value=prediction) as infer, patch.object(analysis,"waveform_peaks",return_value=[]):
+                first=analysis.analyze(str(source),"fast",{"known_key":"C"})
+                second=analysis.analyze(str(source),"fast",{"known_key":"C"})
+                self.assertEqual(first["bars"],second["bars"])
+                self.assertEqual(infer.call_count,1)
+                self.assertEqual(second["analysis_engine"]["cache"],"analysis cache hit")
+                self.assertTrue(history.is_dir())
+                history.rmdir()
+                retry=analysis.analyze(str(source),"fast",{"known_key":"C"})
+                self.assertEqual(retry["bars"],first["bars"])
+                self.assertEqual(infer.call_count,1)
+                self.assertEqual(len(history.read_text().splitlines()),1)
+
     def test_append_history_writes_summary_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -169,6 +246,126 @@ class CacheTests(unittest.TestCase):
 
 
 class AudioTests(unittest.TestCase):
+    def test_valid_pcm_cache_with_swapped_same_size_bytes_must_be_regenerated(self):
+        from types import SimpleNamespace
+        import numpy as np
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            source = Path(directory) / "input.bin"
+            source.write_bytes(b"opaque decoder input")
+            def write_pcm(output, rate, channels, sample):
+                with wave.open(str(output), "wb") as wav:
+                    wav.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+                    wav.writeframes(struct.pack("<h", sample) * 32 * channels)
+            def mono_decode(command, **kwargs):
+                write_pcm(command[-1], 22050, 1, 123)
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+            def stereo_decode(path, output, rate, channels):
+                write_pcm(output, rate, channels, 456)
+            for role in ("mono", "stereo"):
+                with self.subTest(role=role):
+                    if role == "mono":
+                        dest = cache.decoded_wav_cache_path(source, 22050)
+                        rate, channels = 22050, 1
+                        load = lambda: audio.load_audio(source)[0]
+                        decoder_patch = patch.object(audio.subprocess, "run", side_effect=mono_decode)
+                    else:
+                        dest = stems.demucs_source_wav_path(source, 44100)
+                        rate, channels = 44100, 2
+                        load = lambda: stems.load_demucs_mix(source, 44100)
+                        decoder_patch = patch.object(stems, "decode_to_wav", side_effect=stereo_decode)
+                    with patch.object(audio, "resolve_ffmpeg", return_value="ffmpeg"), decoder_patch as decoder:
+                        first = load()
+                        self.assertEqual(decoder.call_count, 1)
+                        self.assertTrue(np.array_equal(first, load()))
+                        self.assertEqual(decoder.call_count, 1)
+                        before = dest.stat()
+                        write_pcm(dest, rate, channels, -100)
+                        os.utime(dest, ns=(before.st_atime_ns, before.st_mtime_ns))
+                        self.assertEqual(dest.stat().st_size, before.st_size)
+                        self.assertTrue(audio.valid_cached_pcm_wav(dest, rate, channels))
+                        repaired = load()
+                        self.assertTrue(np.array_equal(first, repaired))
+                        self.assertEqual(decoder.call_count, 2)
+                        self.assertTrue(np.array_equal(first, load()))
+                        self.assertEqual(decoder.call_count, 2)
+
+    def test_decode_receipt_migration_interruption_and_cross_source_pair(self):
+        from types import SimpleNamespace
+        import numpy as np
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root = Path(directory)
+            a, b = root / "a.bin", root / "b.bin"
+            a.write_bytes(b"A")
+            b.write_bytes(b"B")
+            # Legacy valid-looking PCM must not be accepted and remains intact.
+            legacy = root / "decoded" / f"{cache.cache_key(a)}-22050.wav"
+            legacy.parent.mkdir(exist_ok=True)
+            def write_pcm(output, sample):
+                with wave.open(str(output), "wb") as wav:
+                    wav.setparams((1, 2, 22050, 0, "NONE", "not compressed"))
+                    wav.writeframes(struct.pack("<h", sample) * 32)
+            write_pcm(legacy, -11)
+            before = legacy.read_bytes()
+            def decode(command, **kwargs):
+                write_pcm(command[-1], 123 if Path(command[command.index("-i") + 1]) == a else 456)
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+            with patch.object(audio, "resolve_ffmpeg", return_value="ffmpeg"), patch.object(audio.subprocess, "run", side_effect=decode) as decoder:
+                first_a, _ = audio.load_audio(a)
+                first_b, _ = audio.load_audio(b)
+                self.assertFalse(np.array_equal(first_a, first_b))
+                self.assertEqual(legacy.read_bytes(), before)
+                pa, pb = cache.decoded_wav_cache_path(a, 22050), cache.decoded_wav_cache_path(b, 22050)
+                pa.write_bytes(pb.read_bytes())
+                audio.decoded_receipt_path(pa).write_bytes(audio.decoded_receipt_path(pb).read_bytes())
+                repaired, _ = audio.load_audio(a)
+                self.assertTrue(np.array_equal(repaired, first_a))
+                self.assertEqual(decoder.call_count, 3)
+                # Interrupted publication after waveform rename, before receipt.
+                audio.decoded_receipt_path(pa).unlink()
+                replace = Path.replace
+                def interrupted(path, target):
+                    if Path(target) == audio.decoded_receipt_path(pa):
+                        raise OSError("interrupted receipt publication")
+                    return replace(path, target)
+                with patch.object(Path, "replace", interrupted):
+                    with self.assertRaisesRegex(OSError, "interrupted receipt"):
+                        audio.load_audio(a)
+                self.assertFalse(audio.decoded_receipt_path(pa).exists())
+                recovered, _ = audio.load_audio(a)
+                self.assertTrue(np.array_equal(recovered, first_a))
+                self.assertEqual(decoder.call_count, 5)
+                self.assertTrue(np.array_equal(audio.load_audio(a)[0], first_a))
+                self.assertEqual(decoder.call_count, 5)
+                self.assertEqual(legacy.read_bytes(), before)
+
+    def test_decoded_waveform_mutation_during_read_is_rejected(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            source=Path(directory)/"take.bin"
+            source.write_bytes(b"A")
+            def decode(command, **kwargs):
+                with wave.open(command[-1], "wb") as wav:
+                    wav.setparams((1,2,22050,0,"NONE","not compressed"))
+                    wav.writeframes(bytes(64))
+                return SimpleNamespace(returncode=0,stderr="",stdout="")
+            with patch.object(audio, "resolve_ffmpeg", return_value="ffmpeg"), patch.object(audio.subprocess, "run", side_effect=decode):
+                audio.load_audio(source)
+                dest=cache.decoded_wav_cache_path(source,22050)
+                read=audio.read_complete_wav
+                def changed(path):
+                    result=read(path)
+                    old=Path(path).stat()
+                    with Path(path).open("r+b") as handle:
+                        handle.seek(-2,2)
+                        handle.write(b"\x01\x00")
+                    os.utime(path, ns=(old.st_atime_ns,old.st_mtime_ns))
+                    return result
+                with patch.object(audio, "read_complete_wav", side_effect=changed):
+                    with self.assertRaisesRegex(RuntimeError,"Source changed"):
+                        audio.load_audio(source)
+                self.assertEqual(float(audio.load_audio(source)[0][-1]),0)
+                self.assertTrue(audio.verified_decoded_identity(dest,22050,1,cache.cache_key(source)))
+
     def test_failed_decoders_do_not_publish_partial_mono_or_stereo_cache(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
@@ -761,22 +958,89 @@ class CoherentStemBundlesTests(unittest.TestCase):
                     stems._separate_stems(source,root/"private", "htdemucs", None, None, "htdemucs")
             self.assertFalse(decoded.exists())
 
+    def test_legacy_four_stem_inventory_is_not_rebound_during_metadata_read(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root=Path(directory)
+            song=root/"song.bin"
+            song.write_bytes(b"source")
+            legacy=cache.stems_cache_dir(song)/"htdemucs_6s"/"nested"
+            self.write_bundle(legacy,stems.STEM_NAMES)
+            bass=legacy/"bass.wav"
+            original=bass.read_bytes()
+            original_stat=bass.stat()
+            info=stems.stem_info
+            def late_change(name,path):
+                result=info(name,path)
+                if name=="other":
+                    with bass.open("r+b") as handle:
+                        handle.seek(-2,2)
+                        handle.write(b"\x01\x00")
+                    os.utime(bass,ns=(original_stat.st_atime_ns,original_stat.st_mtime_ns))
+                return result
+            with patch.object(stems,"stem_info",side_effect=late_change):
+                with self.assertRaisesRegex(RuntimeError,"bundle changed"):
+                    stems.run_demucs(song,{"vocal_separator":"demucs"})
+            bass.write_bytes(original)
+            recovered=stems.run_demucs(song,{"vocal_separator":"demucs"})
+            self.assertTrue(recovered["ok"])
+            self.assertEqual(next(row["content_sha256"] for row in recovered["stems"] if row["name"]=="bass"),cache.file_fingerprint(bass)["sha256"])
+            self.assertFalse((legacy/stems.STEM_INVENTORY).exists())
+
+    def test_cli_fallback_rejects_decoded_input_mutation_before_publication(self):
+        from subprocess import CompletedProcess
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+            root=Path(directory)
+            song=root/"song.bin"
+            song.write_bytes(b"original source")
+            before=song.read_bytes()
+            def write_decode(source, output, rate, channels):
+                with wave.open(str(output), "wb") as wav:
+                    wav.setparams((channels,2,rate,0,"NONE","not compressed"))
+                    wav.writeframes(bytes(128))
+            change=True
+            def cli(cmd, **kwargs):
+                decoded=Path(cmd[-1])
+                if change:
+                    old=decoded.stat()
+                    with decoded.open("r+b") as handle:
+                        handle.seek(-2,2)
+                        handle.write(b"\x01\x00")
+                    os.utime(decoded,ns=(old.st_atime_ns,old.st_mtime_ns))
+                self.write_bundle(Path(cmd[cmd.index("--out") + 1])/"z",stems.STEM_NAMES)
+                return CompletedProcess(cmd,0,"","")
+            with patch.object(stems,"ensure_demucs_available"), patch.object(stems,"resolve_demucs_command",return_value=["demucs"]), patch.object(stems,"resolve_demucs_device",return_value="cpu"), patch.object(stems,"run_demucs_internal",side_effect=RuntimeError("internal unavailable")), patch.object(stems,"decode_to_wav",side_effect=write_decode) as decoder, patch.object(stems.subprocess,"run",side_effect=cli):
+                with self.assertRaisesRegex(RuntimeError,"Source changed"):
+                    stems.run_demucs(song,{"vocal_separator":"demucs"})
+                self.assertFalse(any(cache.stems_cache_dir(song).rglob("stem-inventory.json")))
+                self.assertEqual(song.read_bytes(),before)
+                change=False
+                result=stems.run_demucs(song,{"vocal_separator":"demucs"})
+                self.assertTrue(result["ok"])
+                self.assertEqual(decoder.call_count,2)
+                warm=stems.run_demucs(song,{"vocal_separator":"demucs"})
+                self.assertEqual(warm["stems"],result["stems"])
+                self.assertEqual(decoder.call_count,2)
+
     def test_cli_fallback_does_not_publish_files_abandoned_by_the_internal_attempt(self):
         from subprocess import CompletedProcess
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
             root = Path(directory)
             song = root / "song.wav"
             song.touch()
             def fail_internal(_input, output, _model, **_kwargs):
                 self.write_bundle(output / "a", stems.STEM_NAMES)
                 raise RuntimeError("simulated internal error after writing four files")
+            def decode_fixture(source, output, rate, channels):
+                with wave.open(str(output), "wb") as wav:
+                    wav.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+                    wav.writeframes(bytes(128))
             def complete_cli(cmd, **kwargs):
                 self.write_bundle(Path(cmd[cmd.index("--out") + 1]) / "z", [*stems.STEM_NAMES, *stems.AUX_STEM_NAMES])
                 return CompletedProcess(cmd, 0, "", "")
             with patch.object(stems, "stems_cache_dir", return_value=root / "cache"), \
                  patch.object(stems, "ensure_demucs_available"), \
                  patch.object(stems, "resolve_demucs_command", return_value=["demucs"]), \
-                 patch.object(stems, "demucs_decoded_source", return_value=song), \
+                 patch.object(stems, "decode_to_wav", side_effect=decode_fixture), \
                  patch.object(stems, "resolve_demucs_device", return_value="cpu"), \
                  patch.object(stems, "run_demucs_internal", side_effect=fail_internal), \
                  patch.object(stems.subprocess, "run", side_effect=complete_cli):

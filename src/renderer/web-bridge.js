@@ -15,7 +15,8 @@
     return payload;
   };
 
-  const postJson = (url, payload) => requestJson(url, {
+  const postJson = (url, payload, options = {}) => requestJson(url, {
+    ...(options.signal ? {signal:options.signal}:{}),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
@@ -123,7 +124,8 @@
     return browserSession(await uploadFile("/api/sessions/import", "session", file,{signal}));
   }
 
-  async function downloadFrom(url, filename) {
+  async function downloadFrom(url, filename, current = () => true) {
+    if (!current()) return false;
     const response = await fetch(url);
     if (!response.ok) {
       let payload = {};
@@ -131,6 +133,12 @@
       throw new Error(payload?.error?.message || `Download failed (${response.status})`);
     }
     const blob = await response.blob();
+    if (!current()) return false;
+    if(!filename){
+      const header=response.headers?.get?.("content-disposition")||"";
+      const utf=/filename\*=UTF-8''([^;]+)/i.exec(header),ascii=/filename="([^"]+)"/i.exec(header);
+      try{filename=utf?decodeURIComponent(utf[1]):ascii?.[1];}catch(_){filename=ascii?.[1];}
+    }
     const objectUrl = browserWindow.URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = objectUrl;
@@ -143,6 +151,7 @@
       anchor.remove();
       browserWindow.setTimeout(() => browserWindow.URL.revokeObjectURL(objectUrl), 0);
     }
+    return true;
     return true;
   }
 
@@ -170,26 +179,26 @@
 
   browserWindow.chordPilot = {
     isWebRuntime: true,
-    async analyzeStructure(payload = {}) {
-      const {result}=await postJson('/api/analyze-structure',{mediaId:mediaId(payload.audioPath),grid:payload.grid,expectedSourceHash:payload.expectedSourceHash});
+    async analyzeStructure(payload = {}, options = {}) {
+      const {result}=await postJson('/api/analyze-structure',{mediaId:mediaId(payload.audioPath),grid:payload.grid,expectedSourceHash:payload.expectedSourceHash},options);
       return result;
     },
 
-    async analyzeDrums(payload = {}) {
-      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash});
+    async analyzeDrums(payload = {}, options = {}) {
+      const result = await postJson('/api/analyze-drums',{mediaId:mediaId(payload.audioPath),force:payload.force === true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash},options);
       return result.result;
     },
 
-    async analyzeMelody(payload = {}) {
-      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})});
+    async analyzeMelody(payload = {}, options = {}) {
+      const {result}=await postJson('/api/analyze-melody',{mediaId:mediaId(payload.audioPath),force:payload.force===true,expectedStemIds:payload.expectedStemIds,requestedTakeHashes:payload.requestedTakeHashes,expectedSourceHash:payload.expectedSourceHash,...(payload.language?{language:payload.language}:{}),...(payload.melodySource==='vocals_lead'?{melodySource:payload.melodySource}:{})},options);
       return result;
     },
-    async prepareStems(audioPath, options, expectedSourceHash) {
+    async prepareStems(audioPath, options, expectedSourceHash, request = {}) {
       const result = await postJson('/api/prepare-stems', {
         mediaId: mediaId(audioPath),
         expectedSourceHash,
         ...(options ? { options } : {})
-      });
+      },request);
       return browserChart({stems:result.stems}).stems;
     },
 
@@ -197,12 +206,12 @@
       return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/relink-stems`, { mediaId: mediaId(chosenPath), ...(verifyOnly ? { verifyOnly: true } : {}) });
     },
 
-    async analyzeRange(payload = {}) {
+    async analyzeRange(payload = {}, options = {}) {
       const result = await postJson("/api/analyze-range", {
         mediaId: mediaId(payload.audioPath), sources: payload.sources,
         expectedStemIds: payload.expectedStemIds, requestedTakeHashes: payload.requestedTakeHashes, expectedSourceHash: payload.expectedSourceHash,
         start: payload.start, end: payload.end, options: payload.options || {}
-      });
+      }, options);
       return result.result;
     },
 
@@ -235,24 +244,24 @@
       return payload.metadata;
     },
 
-    async processAudio(payload = {}) {
+    async processAudio(payload = {}, options = {}) {
       const result = await postJson("/api/preview", {
         mediaId: mediaId(payload.audioPath),
         semitones: payload.semitones,
         tempoRate: payload.tempoRate,
         expectedSourceHash: payload.expectedSourceHash, expectedTrackHash:payload.expectedTrackHash
-      });
+      }, options);
       return browserMedia(result.preview);
     },
 
-    async exportAudioTrack(payload = {}) {
+    async exportAudioTrack(payload = {}, current = () => true) {
       const result = await postJson("/api/exports/audio", {
         mediaId: mediaId(payload.sourcePath || payload.path),
         filename: payload.label,
         format: payload.format || "wav",
         expectedSourceHash: payload.expectedSourceHash, expectedTrackHash:payload.expectedTrackHash
       });
-      await downloadFrom(result.downloadUrl, result.filename);
+      if (!await downloadFrom(result.downloadUrl, result.filename, current)) return null;
       return { path: mediaIdFromUrl(result.downloadUrl), format: result.format };
     },
 
@@ -262,18 +271,18 @@
       return { response: 0, checkboxChecked: false };
     },
 
-    async analyze(audioPath, mode = "fast", options = {}, expectedSourceHash) {
-      const result = await postJson("/api/analyze", { mediaId: mediaId(audioPath), mode, options, expectedSourceHash });
+    async analyze(audioPath, mode = "fast", options = {}, expectedSourceHash, request = {}) {
+      const result = await postJson("/api/analyze", { mediaId: mediaId(audioPath), mode, options, expectedSourceHash },request);
       return browserChart(result.chart);
     },
 
-    async exportChart(chart, format) {
+    async exportChart(chart, format, current = () => true) {
       const json = JSON.stringify({ chart, format });
       const file = new Blob([json], {type: "application/json"});
       const result = file.size > 10 * 1024 * 1024
         ? await uploadFile("/api/exports/chart", "chart", file)
         : await requestJson("/api/exports/chart", {method:"POST",headers:{"Content-Type":"application/json"},body:json});
-      await downloadFrom(result.downloadUrl, result.filename);
+      if (!await downloadFrom(result.downloadUrl, result.filename, current)) return null;
       return { path: mediaIdFromUrl(result.downloadUrl), format: result.format };
     },
 
@@ -286,8 +295,15 @@
         : await requestJson("/api/sessions", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: json
         });
-      await downloadFrom(result.downloadUrl, result.filename || "chordpilot-session.chordpilot-session.json");
+      // The server save is already committed. A browser file-transfer
+      // failure must not discard the receipt or force duplicate sessions.
+      try { await downloadFrom(result.downloadUrl, result.filename || "chordpilot-session.chordpilot-session.json"); }
+      catch(error) { return {path:result.id,downloadError:String(error.message||"Download failed")}; }
       return { path: result.id };
+    },
+
+    async downloadSavedSession(sessionId, current = () => true) {
+      return downloadFrom(`/api/sessions/${encodeURIComponent(mediaId(sessionId))}/download`, undefined, current);
     },
 
     async openSession() {
@@ -303,6 +319,7 @@
         ...initial,
         onRefresh: loadState,
         onImport: importSessionFile,
+        onDownload: (id,current) => browserWindow.chordPilot.downloadSavedSession(id,current),
         onDelete: async (id) => {
           await browserWindow.chordPilot.deleteSession(id);
           return loadState();

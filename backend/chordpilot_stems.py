@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from chordpilot_common import *
-from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks, valid_cached_pcm_wav, publish_decoded_wav
+from chordpilot_audio import audio_duration, load_audio, pcm_to_float, resolve_ffmpeg, waveform_peaks, verified_decoded_identity, read_verified_decoded_wav, publish_decoded_wav
 from chordpilot_cache import cache_key, cache_root, stems_cache_dir, verify_source_cache_key, file_fingerprint, verify_file_fingerprint
 
 AUX_STEM_NAMES = ["piano", "guitar"]
@@ -326,14 +326,18 @@ def run_demucs(path: Path, options: dict[str, Any] | None = None) -> dict[str, A
         manifest = directory / STEM_INVENTORY
         versioned = directory.is_relative_to(cache_dir / "bundles-v3")
         receipt = manifest.read_bytes() if versioned else None
+        leaf = files["other"].parent
+        # A complete legacy four-stem cache lacks a published historical
+        # inventory. Freeze the observed bytes before reading any lane, then
+        # verify the entire set at return; do not rewrite the legacy directory.
+        expected = json.loads(receipt) if versioned else _stem_inventory(leaf)
         payload = _build_stems_payload(engine, directory, files, **kwargs)
-        if versioned:
-            expected = json.loads(receipt)
-            rows = payload["stems"] + payload.get("extra_stems", [])
-            if (manifest.read_bytes() != receipt or expected != _stem_inventory(directory)
-                    or {row["name"]: row.get("content_sha256") for row in rows}
-                    != {name: row["sha256"] for name, row in expected.items()}):
-                raise RuntimeError("Published stem bundle changed during preparation; retry.")
+        rows = payload["stems"] + payload.get("extra_stems", [])
+        if ((versioned and manifest.read_bytes() != receipt)
+                or expected != _stem_inventory(leaf)
+                or {row["name"]: row.get("content_sha256") for row in rows}
+                != {name: row["sha256"] for name, row in expected.items()}):
+            raise RuntimeError("Published stem bundle changed during preparation; retry.")
         verify_source_cache_key(path, source_key)
         return payload
 
@@ -431,7 +435,11 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
         if not demucs_command:
             raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
 
+        decoded_source_key = cache_key(demucs_input)
         source = demucs_decoded_source(demucs_input, 44100)
+        decoded_identity = verified_decoded_identity(source, 44100, 2, decoded_source_key)
+        if decoded_identity is None:
+            raise RuntimeError("Decoded audio cache changed; retry decoding.")
 
         device = resolve_demucs_device()
         log(f"stems: running Demucs separation on {device.upper()}")
@@ -449,9 +457,13 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
                 str(source),
             ]
         completed = subprocess.run(_cli_cmd(device), capture_output=True, text=True, env=demucs_env())
+        verify_file_fingerprint(source, decoded_identity)
+        verify_source_cache_key(demucs_input, decoded_source_key)
         if completed.returncode != 0 and device == "cuda" and "out of memory" in (completed.stderr or "").lower():
             log("demucs: CUDA OOM in CLI; retrying on CPU")
             completed = subprocess.run(_cli_cmd("cpu"), capture_output=True, text=True, env=demucs_env())
+            verify_file_fingerprint(source, decoded_identity)
+            verify_source_cache_key(demucs_input, decoded_source_key)
         if completed.stdout:
             for line in completed.stdout.splitlines():
                 if line.strip():
@@ -492,7 +504,7 @@ def ensure_demucs_available() -> None:
     raise RuntimeError("Demucs is not installed. Install it with `python -m pip install demucs` or set CHORDPILOT_DEMUCS.")
 
 def demucs_source_wav_path(path: Path, target_sr: int, *, source_key: str | None = None) -> Path:
-    return cache_root() / "decoded" / f"{source_key or cache_key(path)}-{target_sr}-stereo.wav"
+    return cache_root() / "decoded" / f"{source_key or cache_key(path)}-{target_sr}-stereo-verified-v1.wav"
 
 def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> None:
     ffmpeg = resolve_ffmpeg()
@@ -521,7 +533,7 @@ def decode_to_wav(path: Path, output: Path, target_sr: int, channels: int) -> No
 def demucs_decoded_source(path: Path, target_sr: int) -> Path:
     source_key = cache_key(path)
     source = demucs_source_wav_path(path, target_sr, source_key=source_key)
-    if not valid_cached_pcm_wav(source, target_sr, 2):
+    if verified_decoded_identity(source, target_sr, 2, source_key) is None:
         log(f"demucs: decoding stereo source {source.name}")
         publish_decoded_wav(path, source, target_sr, 2, source_key, decode_to_wav)
     return source
@@ -530,8 +542,10 @@ def demucs_decoded_source(path: Path, target_sr: int) -> Path:
 def load_demucs_mix(path: Path, target_sr: int) -> Any:
     scipy_io = __import__("scipy.io.wavfile", fromlist=["read"])
     np = __import__("numpy")
+    source_key = cache_key(path)
     source = demucs_decoded_source(path, target_sr)
-    sr, data = scipy_io.read(str(source))
+    sr, data = read_verified_decoded_wav(source, target_sr, 2, source_key)
+    verify_source_cache_key(path, source_key)
     if sr != target_sr:
         raise RuntimeError(f"Demucs source decode returned {sr} Hz, expected {target_sr} Hz")
     audio = pcm_to_float(data, np)

@@ -57,3 +57,15 @@ class ExactMillisecondCropTests(unittest.TestCase):
                     self.assertEqual(actual["beat_times"], [start])
                     with self.assertRaises(analysis.AnalysisStartError):
                         analysis.estimate_rhythm(audio[:-1], sr, None, {"analysis_start":start})
+
+    def test_one_second_remaining_at_off_millisecond_exact_pcm_boundary(self):
+        for sr, first in ((22050,1004),(44100,1004),(48000,1002)):
+            with self.subTest(sr=sr):
+                start = first / sr
+                audio = bytes(first + sr)
+                with patch.object(analysis, "_estimate_rhythm", return_value={"beat_times":[0]}) as engine:
+                    actual = analysis.estimate_rhythm(audio,sr,None,{"analysis_start":start})
+                    self.assertEqual(len(engine.call_args.args[0]),sr)
+                    self.assertEqual(actual["beat_times"],[round(start,3)])
+                    with self.assertRaises(analysis.AnalysisStartError):
+                        analysis.estimate_rhythm(audio[:-1],sr,None,{"analysis_start":start})

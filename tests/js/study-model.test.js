@@ -162,3 +162,11 @@ test("Passage Lab distinguishes replaced audio and unverified legacy inputs afte
   assert.equal(changed({other:{...other,sample_sha256:"unknown"},bass}).comparison, "unverified");
   assert.equal(m.compareStudyRuns(result(),result()).comparison, "unverified");
 });
+
+test("saved Passage Lab take receipts survive serialization independently of local paths",()=>{
+ const m=loadScript('src/renderer/study-model.js',['normalizeStudyRun']);
+ const run={id:'r',...result(),take_receipts:{bass:'a'.repeat(64)},source_path:'/old/local.wav'};
+ const restored=m.normalizeStudyRun(JSON.parse(JSON.stringify(run)));
+ assert.deepEqual(plain(restored.take_receipts),{bass:'a'.repeat(64)});
+ assert.equal(restored.source_path,undefined);
+});

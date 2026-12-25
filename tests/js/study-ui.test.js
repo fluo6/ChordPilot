@@ -10,7 +10,7 @@ function environment(overrides = {}) {
   const state = { audio: { path: "song", url: "original" }, chart: { detected_key: "C", key: "D", stems: { ok: true, stems: [{ name: "bass", url: "bass-original" }, { name: "other", url: "other-original" }] } }, studies: [], study: helpers.createStudyState(), currentView: "song", editorPanel: "study", ...overrides.state };
   const elements = { audioPlayer: { duration: 10 }, studyPanel: null };
   let panel;
-  const loaded = loadScript("src/renderer/study.js", ["studyCurrentMoment", "openChordEventStudy", "handleStudyWaveScroll", "zoomStudyWaveform", "handleStudyWaveWheel", "handleStudyRangeClick", "startStudyWaveDrag", "moveStudyWaveDrag", "finishStudyWaveDrag", "setStudyRange", "resetStudyState", "studySaveToken", "analyzeStudySelection", "saveCurrentStudy", "openStudy", "newStudy", "selectStudyRun", "studyCurrentRun", "renderStudyChordOverlaps"], {
+  const loaded = loadScript("src/renderer/study.js", ["studyCurrentMoment", "openChordEventStudy", "handleStudyWaveScroll", "zoomStudyWaveform", "handleStudyWaveWheel", "handleStudyRangeClick", "startStudyWaveDrag", "moveStudyWaveDrag", "finishStudyWaveDrag", "setStudyRange", "resetStudyState", "studySaveToken", "analyzeStudySelection", "saveCurrentStudy", "openStudy", "newStudy", "selectStudyRun", "studyCurrentRun", "renderStudyChordOverlaps", "studyRunTakeStatus"], {
     ...helpers, state, elements, savedAudioFingerprint,isOriginalSourceUnverified, StemManifest: require("../../src/renderer/stem-manifest"),
     window: { chordPilot: overrides.bridge || {} },
     crypto: { randomUUID: (() => { let id = 0; return () => `id${++id}`; })() },
@@ -526,4 +526,40 @@ test("late Passage Lab result cannot enter history after the same source becomes
  env.state.audio.exists=false;
  finish({chord:"C",range:[1,2]});await task;
  assert.equal(env.state.study.pendingRuns.length,0);assert.equal(env.state.study.busy,false);
+});
+
+test("stored Passage Lab evidence separates a replaced same-name lane from a historical snapshot",async()=>{
+ const env=environment({bridge:{async analyzeRange(p){return {range:[1,2],sources:p.sources,chord:"C",algorithm_version:"local-study-v10",chord_confidence:.7,pitch_confidence:.6};}}});
+ const row=env.state.chart.stems.stems[0];row.content_sha256="a".repeat(64);env.setStudyRange(1,2);env.state.study.draft.sources=["bass"];
+ await env.analyzeStudySelection();const run=env.state.study.pendingRuns[0];
+ assert.deepEqual(plain(run.take_receipts),{bass:"a".repeat(64)});
+ assert.equal(env.studyRunTakeStatus(run),"same");
+ env.state.chart.stems.stems[0]={...row,id:"new-location",url:"other-url"};
+ assert.equal(env.studyRunTakeStatus(run),"same"); // identical content remains valid after relocation
+ env.state.chart.stems.stems[0].content_sha256="b".repeat(64);
+ assert.equal(env.studyRunTakeStatus(run),"changed");
+ assert.equal(env.studyRunTakeStatus({...run,take_receipts:undefined}),"unknown");
+ assert.equal(env.studyRunTakeStatus({...run,take_receipts:{bass:"bogus"}}),"unknown");
+ env.state.chart.stems.stems=[];assert.equal(env.studyRunTakeStatus(run),"unknown");
+});
+
+test("abandoning a browser Passage Lab request aborts its pending fetch and the fresh owner can retry",async()=>{
+ let signal,started=0;
+ const env=environment({globals:{AbortController},bridge:{isWebRuntime:true,analyzeRange(payload,options){
+  started++;signal=options?.signal;
+  if(started===1)return new Promise((resolve,reject)=>signal?.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+  return Promise.resolve({chord:"C",range:[3,4],sources:payload.sources});
+ }}});
+ env.setStudyRange(1,2);const old=env.analyzeStudySelection();
+ assert.ok(signal&&!signal.aborted);env.resetStudyState();assert.ok(signal.aborted);await old;
+ env.setStudyRange(3,4);await env.analyzeStudySelection();
+ assert.equal(started,2);assert.equal(env.state.study.pendingRuns.length,1);assert.equal(env.state.study.busy,false);
+});
+
+test("a committed browser session save remains in history after local file download failed",async()=>{
+ const state={chart:{title:"Song"},audio:{path:"original"},sessionPath:null,study:{dirty:true,pendingRuns:[]}},jobs=[],statuses=[],remember=[];
+ const f=loadScript("src/renderer/actions.js",["saveSession"],{state,window:{chordPilot:{async saveSession(){return {path:"committed-id",downloadError:"blocked"};}}},
+  beginLoading:()=>()=>{},setStatus:x=>statuses.push(x),rememberSession:(id)=>remember.push(id),addJob:(text,status)=>jobs.push([text,status]),showErrorDialog:()=>assert.fail("not a save error")});
+ f.context.buildSessionPayload=()=>({audio:state.audio,chart:state.chart});await f.saveSession();
+ assert.equal(state.sessionPath,"committed-id");assert.deepEqual(remember,["committed-id"]);assert.equal(jobs[0][1],"done");assert.match(statuses.at(-1),/saved on server.*download failed/i);
 });

@@ -848,3 +848,77 @@ test("web cold reopen quarantines a verified stem rewritten during final origina
  const retry=(await storage.openSession(saved.id)).session.chart;
  assert.equal(retry.stems.stems[0].exists,true);assert.notEqual(retry.drums.stale,true);
 });
+
+test("web reopen retains but flags contradictory structure source evidence",async t=>{
+  const {root,storage}=await makeStorage(t);
+  const {createHash}=require("node:crypto");
+  const file=path.join(root,"source.wav");fs.writeFileSync(file,"current source");
+  const sha=createHash("sha256").update("current source").digest("hex");
+  const audio=await storage.registerExisting({sourcePath:file,kind:"source",originalName:"source.wav"});
+  const manual=[{id:"m",start:0,end:2,label:"Keep manual"}];
+  const structure={version:1,analysis:{source_hash:"b".repeat(64),segments:[{id:"a",start:0,end:2,role:null,group:"A"}]},manual_segments:manual,stale:false};
+  const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{...audio,content_sha256:sha},chart:{duration:2,bars:[{start:0,number:1,chord:"N.C."}],structure}});
+  const before=storage.portableSession(saved.id);
+  const reopened=createStorage({root});await reopened.initialize();
+  const value=(await reopened.openSession(saved.id)).session;
+  assert.equal(value.audio.exists,true);
+  assert.equal(value.chart.structure.stale,true);
+  assert.deepEqual(value.chart.structure.manual_segments,manual);
+  assert.deepEqual(value.chart.structure.analysis,structure.analysis);
+  assert.deepEqual(reopened.portableSession(saved.id),before);
+});
+
+test("web cold reopen marks generated vocal receipt stale while preserving manual cues and exact retry",async t=>{
+ const {root,storage}=await makeStorage(t),sha=x=>require("node:crypto").createHash("sha256").update(x).digest("hex");
+ async function reg(name,kind,bytes){const f=path.join(root,name);fs.writeFileSync(f,bytes);return storage.registerExisting({sourcePath:f,kind,originalName:name});}
+ const audio=await reg("original.wav","source","master"),vocals=await reg("v.wav","stem","voice-one"),drums=await reg("d.wav","stem","drum-one");
+ const lyrics={ok:true,source:"vocals stem",source_content_sha256:sha("voice-one"),lines:[{start:0,end:1,text:"opaque auto"}]};
+ const bars=[{start:0,lyrics:"opaque auto",lyrics_source:"auto"},{start:1,lyrics:"opaque manual",lyrics_source:"manual"}];
+ const saved=await storage.saveSession({app:"ChordPilot",version:1,audio:{id:audio.id,content_sha256:sha("master")},chart:{duration:2,bars,lyrics,stems:{ok:true,stems:[{name:"drums",id:drums.id,content_sha256:sha("drum-one")},{name:"vocals",id:vocals.id,content_sha256:sha("voice-one")}]}}});
+ const raw=JSON.stringify(storage.portableSession(saved.id)),voice=storage.resolveMedia(vocals.id).path;
+ fs.writeFileSync(storage.resolveMedia(drums.id).path,"drum-two");
+ assert.notEqual((await storage.openSession(saved.id)).session.chart.lyrics.stale,true);
+ fs.writeFileSync(voice,"voice-two");
+ const changed=(await storage.openSession(saved.id)).session.chart;
+ assert.equal(changed.lyrics.stale,true);assert.deepEqual(changed.lyrics.lines,lyrics.lines);assert.deepEqual(changed.bars,bars);
+ fs.writeFileSync(voice,"voice-one");
+ assert.notEqual((await storage.openSession(saved.id)).session.chart.lyrics.stale,true);
+ assert.equal(JSON.stringify(storage.portableSession(saved.id)),raw);
+});
+
+test("verified audio registration rejects a changed final staging copy and retains prior media",async t=>{
+ const {root,storage}=await makeStorage(t);
+ const source=path.join(root,"stem.wav");fs.writeFileSync(source,"old take");
+ const prior=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"});
+ const before=storage.summary(),copy=fs.copyFileSync;let changed=false;
+ const injected=t.mock.method(fs,"copyFileSync",(from,to,...args)=>{
+  copy(from,to,...args);
+  if(from!==source&&to.endsWith(".part")&&!changed){
+    changed=true;const stat=fs.statSync(to);fs.writeFileSync(to,"bad take");fs.utimesSync(to,stat.atime,stat.mtime);
+  }
+ });
+ await assert.rejects(storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"}),/changed/i);
+ injected.mock.restore();
+ assert.equal(changed,true);assert.deepEqual(storage.summary(),before);
+ assert.deepEqual(fs.readdirSync(path.join(root,"tmp")),[]);
+ assert.equal(fs.readFileSync(storage.resolveMedia(prior.id).path,"utf8"),"old take");
+ assert.equal(fs.readFileSync(source,"utf8"),"old take");
+ const retry=await storage.registerExisting({sourcePath:source,kind:"stem",originalName:"bass.wav"});
+ assert.equal(fs.readFileSync(storage.resolveMedia(retry.id).path,"utf8"),"old take");
+});
+
+test("unpublished uploaded audio is rechecked at final storage publication",async t=>{
+ const {root,storage}=await makeStorage(t);
+ const temp=storage.createTempPath(".wav");fs.writeFileSync(temp,"old take");
+ const before=storage.summary(),copy=fs.copyFileSync;
+ const inject=t.mock.method(fs,"copyFileSync",(from,to,...args)=>{
+  copy(from,to,...args);
+  if(from===temp){const stat=fs.statSync(to);fs.writeFileSync(to,"bad take");fs.utimesSync(to,stat.atime,stat.mtime);}
+ });
+ await assert.rejects(storage.commitMedia({tempPath:temp,kind:"source",originalName:"song.wav"}),/changed/i);
+ inject.mock.restore();
+ assert.deepEqual(storage.summary(),before);assert.equal(fs.readFileSync(temp,"utf8"),"old take");
+ const record=await storage.commitMedia({tempPath:temp,kind:"source",originalName:"song.wav"});
+ assert.equal(fs.readFileSync(storage.resolveMedia(record.id).path,"utf8"),"old take");
+ assert.equal(fs.existsSync(temp),false);
+});

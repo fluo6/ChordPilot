@@ -1,10 +1,10 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, verifyStemContent } = require("../runtime/source-identity");
+const { markContradictoryStructureSource, savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, verifyStemContent } = require("../runtime/source-identity");
 const { approvedOnlineCover } = require("../runtime/cover-art");
 const { sessionSchemaError } = require("../runtime/session-schema");
-const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane } = require("../renderer/stem-manifest");
+const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane, markLyricSourceReview } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
 const ANALYSIS_CACHE_DIRECTORIES = ["decoded", "analysis", "stems", "history"];
@@ -554,7 +554,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     }));
   }
 
-  async function commitMedia({ tempPath, originalName, kind = "generated" } = {}) {
+  async function commitMedia({ tempPath, originalName, kind = "generated", expectedContentHash = null } = {}) {
     if (!tempPath) {
       throw new StorageError("TEMP_FILE_REQUIRED", "A temporary media file is required.");
     }
@@ -578,10 +578,17 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
 
     try {
       ensureDirectory(directoryKey);
+      const checkAudio = kind === "source" || kind === "stem";
+      const changed = () => new StorageError("MEDIA_CHANGED", "Source audio changed while publishing the take. Prepare the current take again.");
+      const digest = async file => {
+        try { return await audioContentHash(file); } catch (_) { throw changed(); }
+      };
+      const expected = checkAudio ? expectedContentHash || await digest(sourcePath) : null;
       fs.copyFileSync(sourcePath, destinationPart, fs.constants.COPYFILE_EXCL);
       if (!readableMediaFile(destinationPart)) throw new StorageError("TEMP_FILE_MISSING", "The temporary media file is unavailable.");
       ensureDirectory(directoryKey);
       fsyncFile(destinationPart);
+      if (expected && await digest(destinationPart) !== expected) throw changed();
       ensureDirectory(directoryKey);
       fs.renameSync(destinationPart, destination);
       ensureDirectory(directoryKey);
@@ -629,6 +636,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     const name = sanitizeName(resolvedOriginalName, "media");
     const extension = extensionFor(name, sourceExtension);
     const tempPath = createTempPath(`.${extension}.part`);
+    let expectedContentHash = null;
     try {
       if (copy) {
         ensureDirectory("tmp");
@@ -640,6 +648,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
           try { return await audioContentHash(file); } catch (_) { throw changed(); }
         };
         const before = checkAudio ? await digest(sourcePath) : null;
+        expectedContentHash = before;
         fs.copyFileSync(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
         if (checkAudio) {
           const [original, copied] = await Promise.all([digest(sourcePath), digest(tempPath)]);
@@ -657,7 +666,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
         }
       }
       fsyncFile(tempPath);
-      return await commitMedia({ tempPath, originalName: name, kind });
+      return await commitMedia({ tempPath, originalName: name, kind, expectedContentHash });
     } catch (error) {
       try {
         removeOwnedFile("tmp", tempPath);
@@ -1029,6 +1038,8 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       }
     }
     verifyComponents(session.chart);
+    markContradictoryStructureSource(session);
+    markLyricSourceReview(session.chart, session.audio);
     return session;
   }
 

@@ -58,6 +58,43 @@ class StructureContractTests(unittest.TestCase):
             self.assertTrue(all(row.get('role') is None and row.get('label') is None for row in result['analysis']['segments']))
         self.assertEqual(first,second)
 
+    def test_structure_cache_rejects_wrong_source_manual_and_outside_clock(self):
+        import copy,json,os,wave
+        import chordpilot_cache as cache
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            source=Path(directory)/"source.wav"
+            with wave.open(str(source),"wb") as wav:
+                wav.setparams((1,2,8000,0,"NONE","not compressed"))
+                wav.writeframes(bytes(8000*2*4))
+            grid={"duration":4,"bars":[{"start":0},{"start":2}]}
+            with patch.object(structure,"analyze_structure_audio",wraps=structure.analyze_structure_audio) as infer:
+                first=structure.analyze_structure(source,grid)
+                f=next((cache.cache_root()/"analysis").glob("*.json"))
+                self.assertEqual(structure.analyze_structure(source,grid),first)
+                self.assertEqual(infer.call_count,1)
+                for kind in ("wrong-source","manual","outside","role","overflow"):
+                    with self.subTest(kind=kind):
+                        bad=copy.deepcopy(first)
+                        if kind=="wrong-source":
+                            bad["analysis"]["source_hash"]="0"*64
+                        elif kind=="manual":
+                            bad["manual_segments"]=[{"id":"manual","start":0,"end":4,"label":"Manual"}]
+                        elif kind=="outside":
+                            bad["analysis"]["segments"][-1]["end"]=6
+                        elif kind=="overflow":
+                            bad["analysis"]["segments"][-1]["end"]=10**400
+                        else:
+                            bad["analysis"]["segments"][0]["role"]="chorus"
+                        # Deliberately supply a legacy entry without the new
+                        # analysis receipt, so source/automatic guards run too.
+                        f.write_text(json.dumps({"analysis_engine":{},"structure":bad}))
+                        fresh=structure.analyze_structure(source,grid)
+                        self.assertEqual(fresh["analysis"]["source_hash"],first["analysis"]["source_hash"])
+                        self.assertIsNone(fresh["manual_segments"])
+                        self.assertTrue(structure.validate_segments(fresh["analysis"]["segments"],4))
+                        self.assertTrue(all(row.get("role") is None for row in fresh["analysis"]["segments"]))
+                self.assertEqual(infer.call_count,6)
+
     def test_honest_empty_structure_and_boundary_ownership(self):
         self.assertIsNotNone(structure, 'source-time structure module is missing')
         chart = {'duration': 8, 'bars': [{'start': 0}, {'start': 4}]}
@@ -79,6 +116,14 @@ class StructureContractTests(unittest.TestCase):
                      [{'id':'a','start':0,'end':3},{'id':'b','start':4,'end':8}]):
             self.assertFalse(structure.validate_segments(rows, 8))
         self.assertTrue(structure.validate_segments([], 0))
+
+    def test_extreme_json_integer_grid_and_boolean_duration_do_not_crash(self):
+        self.assertFalse(structure.validate_segments([{"id":"a","start":0,"end":10**400}],10**400))
+        self.assertFalse(structure.validate_segments([{"id":"a","start":0,"end":1}],True))
+        result=structure.analyze_structure_audio(np.zeros(8000),8000,
+            {"duration":10**400,"bars":[{"start":0},{"start":10**400}]})
+        self.assertTrue(structure.validate_segments(result["analysis"]["segments"],1))
+        self.assertEqual(result["analysis"]["grid_basis"],"fixed-time fallback")
 
     def test_audio_changes_produce_a_b_a_without_a_pop_template(self):
         detect = getattr(structure, 'analyze_structure_audio', None)

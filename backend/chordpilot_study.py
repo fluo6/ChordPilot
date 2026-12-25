@@ -67,9 +67,18 @@ def analyze_range(audio_path: str, source_paths: dict[str, str], start: float,
     # loading the first lane. The UI runtime's checks must not be the only
     # protection against a different recording/take entering one result.
     original_path = Path(audio_path)
+    selected = []
     for name, filename in source_paths.items():
-        if not Path(filename).is_file():
+        file = Path(filename)
+        if not file.is_file():
             raise FileNotFoundError(f"Selected source {name} is unavailable.")
+        identity = file.stat()
+        resolved = file.resolve()
+        for previous_name, previous_path, previous_identity in selected:
+            same_inode = identity.st_ino != 0 and identity.st_ino == previous_identity.st_ino and identity.st_dev == previous_identity.st_dev
+            if resolved == previous_path or same_inode:
+                raise ValueError(f"Selected sources {previous_name} and {name} refer to the same audio file. Choose distinct stems.")
+        selected.append((name, resolved, identity))
     identities = {file: file_fingerprint(file) for file in
                   dict.fromkeys(Path(p).absolute() for p in [audio_path, *source_paths.values()])}
     original, original_sr = load_audio(original_path)

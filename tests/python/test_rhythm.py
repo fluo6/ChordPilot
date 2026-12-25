@@ -23,6 +23,7 @@ class BeatTrackingTests(unittest.TestCase):
             measured = {'tempo': 120, 'beat_times': [.25, .75, 1.25]}
             with self.subTest(expected=expected), \
                  patch.object(analysis, 'load_audio', side_effect=lambda path: (bleed if path == drums else accompaniment, sr)), \
+                 patch.object(analysis, 'audio_duration', return_value=5.0), \
                  patch.object(analysis, 'estimate_rhythm', return_value=measured.copy()) as rhythm, \
                  patch.object(analysis, 'estimate_bars_from_audio', return_value=[]), \
                  patch.object(analysis, 'normalize_bars_chords'), patch.object(analysis, 'attach_timed_chord_events'):
@@ -42,6 +43,20 @@ class BeatTrackingTests(unittest.TestCase):
         self.assertEqual(result['rhythm_source'], 'full mix')
         self.assertIs(rhythm.call_args.args[0], mix)
         self.assertIs(bars.call_args.args[0], other)
+
+    def test_hq_rejects_materially_misaligned_lanes_before_timing_or_chord_estimation(self):
+        source, drums, other, bass = (Path(name) for name in ("mix.wav","drums.wav","other.wav","bass.wav"))
+        stems={"stems":[{"name":name,"path":str(p)} for name,p in (("drums",drums),("other",other),("bass",bass))]}
+        for lengths in ((4,6,4,4),(4,4,6,4),(4,6,6,4),(4,4,4,6)):
+            with self.subTest(lengths=lengths), patch.object(analysis,"load_audio",side_effect=lambda p:(np.zeros(dict(zip((source,drums,other,bass),lengths))[p]*1000),1000)), \
+                 patch.object(analysis,"audio_duration",return_value=lengths[0]), \
+                 patch.object(analysis,"estimate_rhythm",return_value={"tempo":120,"beat_times":[]}) as rhythm, \
+                 patch.object(analysis,"estimate_bars_from_audio",return_value=[]), \
+                 patch.object(analysis,"normalize_bars_chords"), patch.object(analysis,"attach_timed_chord_events"), \
+                 patch.object(analysis,"add_bass_reference_to_bars"):
+                with self.assertRaisesRegex(RuntimeError,"source clock"):
+                    analysis.estimate_high_quality_from_stems(source,stems,{"rhythm_engine":"onset"})
+                rhythm.assert_not_called()
 
     def track(self, times, tempo=120, offset=0):
         envelope = np.zeros(round((times[-1] + 1) * 100))

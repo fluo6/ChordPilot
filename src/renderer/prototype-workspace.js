@@ -321,11 +321,15 @@ function renderPrototypeJobs() {
   prototypeRows(document.getElementById('prototypeJobDetail'),[['Job',selected?.message||'Select a job'],['Status',({done:'Completed',error:'Failed',running:'Processing'}[selected?.status])||selected?.status||'Idle'],['Recorded',selected?.time],['Input',selected?.input||'Not recorded'],['Duration',selected?.duration||'Not reported']]);
   document.querySelectorAll('[data-prototype-log-filter]').forEach(button=>button.classList.toggle('active-control',button.dataset.prototypeLogFilter===prototypeWorkspace.logFilter));
 }
+function abandonPrototypeTargets(){
+  prototypeWorkspace.runOwner=null;prototypeWorkspace.running=false;
+  syncPrototypeWorkspace();
+}
 async function runPrototypeTargets() {
   const selected=new Set([...document.querySelectorAll('[data-prototype-target]:checked')].map(input=>input.value));
   const firstAnalysis=!hasChart();
   if(prototypeWorkspace.running||state.isAnalyzing||state.drumBusy||state.melodyBusy||state.study?.busy||!state.audio?.path||state.audio.exists===false||!selected.size||(firstAnalysis&&!selected.has('chords')))return;
-  prototypeWorkspace.running=true;
+  const owner={};prototypeWorkspace.runOwner=owner;prototypeWorkspace.running=true;
   setAnalysisSetupOpen(false, false);syncPrototypeWorkspace();
   openEditorPanel('log');const audio=state.audio;
   try{
@@ -341,11 +345,11 @@ async function runPrototypeTargets() {
     if(selected.has('drums'))tasks.push(()=>analyzeDrums());
     if(selected.has('melody'))tasks.push(()=>analyzeMelody());
     for(const task of tasks){
-      if(state.audio!==audio)break;const previousJob=state.jobs[0];await task();
+      if(prototypeWorkspace.runOwner!==owner||state.audio!==audio)break;const previousJob=state.jobs[0];await task();
       if(state.jobs[0]!==previousJob&&state.jobs[0]?.status==='error')break;
     }
-  }catch(error){showErrorDialog('Analysis targets',error.message);}
-  finally{prototypeWorkspace.running=false;syncPrototypeWorkspace();}
+  }catch(error){if(prototypeWorkspace.runOwner===owner)showErrorDialog('Analysis targets',error.message);}
+  finally{if(prototypeWorkspace.runOwner===owner){prototypeWorkspace.runOwner=null;prototypeWorkspace.running=false;syncPrototypeWorkspace();}}
 }
 function arrangePrototypeSource() {
   if(!prototypeWorkspace.ready)return;

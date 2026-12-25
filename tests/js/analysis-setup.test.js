@@ -246,3 +246,17 @@ for(const scenario of ['split','merge autos','manual collision','manual and auto
     else {assert.equal(env.state.jobs[0].status,'done');assert.deepEqual(env.state.chart.bars.filter(b=>b.lyrics||b.lyrics_source==='manual').map(b=>cue(b.start,b.lyrics,b.lyrics_source||'')),expected);assert.equal(JSON.stringify(env.state.chart.lyrics),ref);}
   });
 }
+
+test("abandoning multi-target run cannot stop the next song's chain or continue old targets",async()=>{
+ const env=environment(['drums','melody']);const pending=[];
+ env.context.AbortController=AbortController;env.context.window.chordPilot.isWebRuntime=true;
+ env.context.window.chordPilot.analyzeDrums=(...args)=>new Promise((resolve,reject)=>pending.push({args,resolve,reject}));
+ let melodies=0;env.context.window.chordPilot.analyzeMelody=async()=>{melodies++;return {ok:true,events:[]};};
+ const old=env.run();while(!pending.length)await new Promise(r=>setImmediate(r));
+ env.context.abandonRendererAnalysis();assert.equal(pending[0].args.at(-1).signal.aborted,true);
+ env.state.audio={...env.state.audio,path:"other.wav"};env.state.chart={...env.state.chart,bars:[{chord:'Dm'}]};
+ const next=env.run();while(pending.length<2)await new Promise(r=>setImmediate(r));
+ pending[0].reject(Error("abandoned"));await old;
+ assert.equal(env.state.isAnalyzing,true);assert.equal(melodies,0);
+ pending[1].resolve({ok:true,events:[]});await next;assert.equal(melodies,1);assert.equal(env.state.isAnalyzing,false);
+});

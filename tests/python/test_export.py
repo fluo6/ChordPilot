@@ -685,3 +685,22 @@ class Post76ExportKeyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OptionalExportInputProtectionTests(unittest.TestCase):
+    def test_lyrics_and_explicit_review_input_paths_cannot_be_export_destinations(self):
+        import tempfile,json
+        from pathlib import Path
+        from chordpilot_export import export_chart
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            chart=root/"chart.json";voice=root/"vocals.wav"
+            contour=root/"contour.json";edited=root/"edited.json";drums=root/"drums.json"
+            for p in (voice,contour,edited,drums):p.write_bytes(b"opaque original")
+            chart.write_text(json.dumps({"bars":[],"lyrics":{"ok":True,"source_path":str(voice)}}))
+            with self.assertRaisesRegex(ValueError,"separate output"):
+                export_chart(str(chart),"json",str(voice))
+            for opt,target in (("reviewed_melody_contour",contour),("edited_midi_projection",edited),("reviewed_drum_velocities",drums)):
+                with self.subTest(opt=opt), self.assertRaisesRegex(ValueError,"separate output"):
+                    export_chart(str(chart),"midi",str(target),**{opt:str(target)})
+            self.assertTrue(all(p.read_bytes()==b"opaque original" for p in (voice,contour,edited,drums)))

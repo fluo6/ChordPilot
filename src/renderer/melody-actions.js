@@ -9,11 +9,14 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
     ...(source==='vocals_lead'?[StemManifest.takeIdentity(StemManifest.isolatedLeadLane(value))]:[])];
   const identity=JSON.stringify(takes(bundle));
   const current=()=>state.chart===chart&&state.audio===audio&&audio.exists!==false&&(prepare?chart.stems===bundle:JSON.stringify(takes(chart.stems))===identity);
+  const owner=typeof beginRendererAnalysisJob==="function"?beginRendererAnalysisJob():null;
+  const owned=()=>!owner||rendererAnalysisCurrent(owner);
   const label=prepare?'Preparing vocal stem':'Analysing vocal melody';
   state.melodyBusy=true;state.melodyError=null;setAnalysisActive(true,`${label}…`);updateButtons();renderBars();const job=addJob(label,'running');
   try {
-    if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts,savedAudioFingerprint(audio,chart));
-      if(!stems?.ok)throw Error(stems?.error || 'Stem preparation failed.');if(!current()){finishJob(job,`${label} finished for the previous session`);return;}
+    if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts,savedAudioFingerprint(audio,chart),...(owner?.args||[]));
+      if(!stems?.ok)throw Error(stems?.error || 'Stem preparation failed.');if(!owned()||!current()){finishJob(job,`${label} finished for the previous session`);return;}
+      if(typeof invalidatePreviewForStemReplacement==="function")invalidatePreviewForStemReplacement(bundle,stems);
       chart.stems=stems;StemManifest.updatePreparedTrackReviews(chart,bundle,stems);
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
@@ -27,9 +30,9 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
       const hashes={};
       for(const [name,row] of [["vocals",StemManifest.combinedVocalLane(chart.stems)],["vocals_lead",source==="vocals_lead" && StemManifest.isolatedLeadLane(chart.stems)]]) if(row?.content_sha256)hashes[name]=row.content_sha256;
       if(Object.keys(hashes).length)request.requestedTakeHashes=hashes;
-      const result=await window.chordPilot.analyzeMelody(request);
+      const result=await window.chordPilot.analyzeMelody(request,...(owner?.args||[]));
       if(!result?.ok||!Array.isArray(result.events))throw Error(result?.error || 'Melody analysis returned no result.');
-      if(!current()){finishJob(job,`${label} finished for the previous session`);return;}
+      if(!owned()||!current()){finishJob(job,`${label} finished for the previous session`);return;}
       if(chart.melody?.previous_reviews)result.previous_reviews=chart.melody.previous_reviews;
       const archived=[...(chart.melody?.previous_voice_reviews || [])];
       if(result.fingerprint && chart.melody?.voice_review?.melody_fingerprint===result.fingerprint &&
@@ -46,9 +49,9 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
       chart.melody=result;setStatus(`Lead sheet ready: ${result.events.length} estimated vocal notes${result.cached?' · cached':''}${result.source_fallback?' · isolated lead unavailable; used combined vocals':estimate?' · lead estimate (may include backing voices)':result.source==='vocals_lead'?' · isolated lead':''}`);
     }
     finishJob(job,`${label} complete`);
-  }catch(error){appendLog(`melody: ${error.message}`);finishJob(job,`${label} failed: ${error.message}`,'error');
+  }catch(error){if(!owned()){finishJob(job,`${label} cancelled after changing project`);return;}appendLog(`melody: ${error.message}`);finishJob(job,`${label} failed: ${error.message}`,'error');
     if(current()){if(isOriginalSourceUnverified(error))markOriginalSourceUnverified();state.melodyError={chart,message:error.message};setStatus(error.message);showErrorDialog('Melody Analysis',error.message);}
-  }finally{state.melodyBusy=false;setAnalysisActive(false);updateButtons();renderBars();renderHome();}
+  }finally{if(!owner||endRendererAnalysisJob(owner)){state.melodyBusy=false;setAnalysisActive(false);updateButtons();renderBars();renderHome();}}
 }
 async function analyzeMelody(force=false,source='vocals'){return runMelodyJob(false,force,source);}
 async function prepareMelodyStems(){return runMelodyJob(true);}

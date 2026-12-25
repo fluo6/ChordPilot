@@ -76,6 +76,33 @@ class MelodyTests(unittest.TestCase):
                 melody.analyze_melody(str(stem), True, 'en'); self.assertEqual(infer.call_count, 5)
                 self.assertEqual(first['events'][0]['midi'], 60)
 
+    def test_melody_model_input_mutations_cannot_republish_prior_cache(self):
+        for component in ("weights", "config", "source", "new-source"):
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
+                root=Path(directory)
+                stem=root/"vocals.wav";stem.write_bytes(b"voice")
+                weights=root/"model.pt";weights.write_bytes(b"model-A")
+                config=root/"config.yaml";config.write_text("model: A")
+                source=root/"source";source.mkdir();script=source/"inference.py";script.write_text("model_A")
+                with patch.object(melody,"model_files",return_value=(source,weights)), patch.object(melody,"infer_events",return_value=(1.,[],[])):
+                    first=melody.analyze_melody(str(stem))
+                prior=root/"melody"/(first["fingerprint"]+".json")
+                before=prior.read_bytes()
+                def mutate(*args):
+                    if component=="new-source":
+                        (source/"new.py").write_text("new")
+                    else:
+                        path={"weights":weights,"config":config,"source":script}[component]
+                        stat=path.stat()
+                        data=path.read_bytes()
+                        path.write_bytes(data[:-1]+b"B")
+                        os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                    return 2.,[],[]
+                with patch.object(melody,"model_files",return_value=(source,weights)), patch.object(melody,"infer_events",side_effect=mutate):
+                    with self.assertRaisesRegex(RuntimeError,"Source changed|Model source changed"):
+                        melody.analyze_melody(str(stem),force=True)
+                self.assertEqual(prior.read_bytes(),before)
+
     def test_source_rewrite_during_transcription_preserves_prior_cache(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR": directory}):
             root = Path(directory)
@@ -97,6 +124,89 @@ class MelodyTests(unittest.TestCase):
                         melody.analyze_melody(str(stem), force=True)
                 self.assertEqual(prior.read_bytes(), before)
                 self.assertEqual(list(prior.parent.glob("*.json")), [prior])
+
+    def test_syntactically_valid_but_malformed_cached_melody_is_recomputed(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);stem=root/"voice.wav";stem.write_bytes(b"opaque")
+            weights=root/"model.pt";weights.write_bytes(b"model")
+            (root/"config.yaml").write_text("model: test")
+            source=root/"source";source.mkdir();(source/"inference.py").write_text("opaque")
+            with patch.object(melody,"model_files",return_value=(source,weights)),patch.object(melody,"infer_events",return_value=(2.,[],[])) as infer:
+                good=melody.analyze_melody(str(stem));cached=root/"melody"/(good["fingerprint"]+".json")
+                cases=[{"events":["invalid"]},{"events":[None]},{"duration":True},{"duration":10**400},
+                       {"events":[{"start":False,"end":1,"midi":60}]},
+                       {"events":[{"start":0,"end":1,"midi":True}]},
+                       {"events":[{"start":0,"end":1,"midi":60.0}]}]
+                for row in cases:
+                    with self.subTest(row=row):
+                        cached.write_text(json.dumps({**good,**row}))
+                        before=infer.call_count
+                        result=melody.analyze_melody(str(stem))
+                        self.assertFalse(result["cached"])
+                        self.assertEqual(infer.call_count,before+1)
+                        self.assertEqual(result["events"],[])
+                self.assertTrue(melody.analyze_melody(str(stem))["cached"])
+
+    def test_new_melody_cache_receipt_rejects_valid_looking_event_mutation_and_preserves_legacy(self):
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);stem=root/"voice.wav";stem.write_bytes(b"opaque")
+            weights=root/"model.pt";weights.write_bytes(b"model");(root/"config.yaml").write_text("model: test")
+            source=root/"source";source.mkdir();(source/"inference.py").write_text("opaque")
+            result=(2.,[],[{"start":0,"end":1,"midi":60}])
+            with patch.object(melody,"model_files",return_value=(source,weights)),patch.object(melody,"infer_events",return_value=result) as infer:
+                first=melody.analyze_melody(str(stem));path=root/"melody"/(first["fingerprint"]+".json")
+                receipt=json.loads(path.read_text());self.assertIn("_cache_receipt",receipt)
+                changed=json.loads(path.read_text());changed["events"][0]["end"]=.9
+                path.write_text(json.dumps(changed));self.assertFalse(melody.analyze_melody(str(stem))["cached"])
+                self.assertEqual(infer.call_count,2)
+                wrong=json.loads(path.read_text());wrong["_cache_receipt"]["fingerprint"]="other"
+                path.write_text(json.dumps(wrong));self.assertFalse(melody.analyze_melody(str(stem))["cached"])
+                valid=path.read_bytes()
+                replace=Path.replace
+                def interrupt(self,target):
+                    if Path(target)==path:raise OSError("interrupted publication")
+                    return replace(self,target)
+                with patch.object(Path,"replace",interrupt),self.assertRaisesRegex(OSError,"interrupted"):
+                    melody.analyze_melody(str(stem),force=True)
+                self.assertEqual(path.read_bytes(),valid)
+                self.assertFalse(list(path.parent.glob("*.tmp")))
+                legacy=json.loads(valid);legacy.pop("_cache_receipt");path.write_text(json.dumps(legacy))
+                self.assertTrue(melody.analyze_melody(str(stem))["cached"])
+
+    def test_legacy_melody_cache_explicit_metadata_must_match_model_and_request(self):
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory);stem=root/"voice.wav";stem.write_bytes(b"opaque")
+            weights=root/"model.pt";weights.write_bytes(b"model");(root/"config.yaml").write_text("model: test")
+            source=root/"source";source.mkdir();(source/"inference.py").write_text("opaque")
+            with patch.object(melody,"model_files",return_value=(source,weights)),patch.object(melody,"infer_events",return_value=(2.,[],[])):
+                good=melody.analyze_melody(str(stem),language="en");path=root/"melody"/(good["fingerprint"]+".json")
+                legacy={key:value for key,value in good.items() if key not in ("model","source","language","schema_version")}
+                for changes in ({"ok":"yes"},{"model":"different"},{"source":"vocals_lead"},{"language":"zh"},{"schema_version":99}):
+                    with self.subTest(changes=changes):
+                        path.write_text(json.dumps({**legacy,**changes}))
+                        self.assertFalse(melody.analyze_melody(str(stem),language="en")["cached"])
+                path.write_text(json.dumps(legacy))
+                self.assertTrue(melody.analyze_melody(str(stem),language="en")["cached"])
+
+    def test_stem_or_model_change_during_cache_serialization_preserves_prior(self):
+        for component in ("stem","weights","config","source"):
+            with self.subTest(component=component),tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{"CHORDPILOT_CACHE_DIR":directory}):
+                root=Path(directory);stem=root/"voice.wav";stem.write_bytes(b"opaque-A")
+                weights=root/"model.pt";weights.write_bytes(b"model-A")
+                config=root/"config.yaml";config.write_text("model: A")
+                source=root/"source";source.mkdir();script=source/"inference.py";script.write_text("opaque-A")
+                with patch.object(melody,"model_files",return_value=(source,weights)),patch.object(melody,"infer_events",return_value=(2.,[],[])):
+                    good=melody.analyze_melody(str(stem));final=root/"melody"/(good["fingerprint"]+".json");prior=final.read_bytes()
+                    dump=json.dump
+                    def mutate(*args,**kwargs):
+                        result=dump(*args,**kwargs)
+                        path={"stem":stem,"weights":weights,"config":config,"source":script}[component]
+                        stat=path.stat();path.write_bytes(path.read_bytes()[:-1]+b"B");os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                        return result
+                    with patch.object(melody.json,"dump",side_effect=mutate),self.assertRaisesRegex(RuntimeError,"Source changed"):
+                        melody.analyze_melody(str(stem),force=True)
+                    self.assertEqual(final.read_bytes(),prior)
+                    self.assertFalse(list(final.parent.glob("*.tmp")))
 
     def test_silence_does_not_initialize_the_model(self):
         import numpy as np

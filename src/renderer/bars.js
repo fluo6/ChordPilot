@@ -461,18 +461,29 @@ function barLyricText(bar) {
   return String(bar?.lyrics || "").trim();
 }
 
+// Retain historical text in imported/saved sessions, but only expose
+// well-formed source-clock references as clickable timed regions.
+function currentLyricReferenceLines() {
+  const result = state.chart?.lyrics;
+  if (result?.stale || !Array.isArray(result?.lines)) return [];
+  const duration = Number.isFinite(state.chart.duration) ? state.chart.duration : Infinity;
+  return result.lines.filter(line => line && typeof line.text === "string" && line.text.trim()
+    && Number.isFinite(line.start) && Number.isFinite(line.end)
+    && line.start >= 0 && line.start < duration && line.end >= line.start && line.end <= duration);
+}
+
 function lyricEntries() {
   if (!hasChart()) {
     return [];
   }
 
   const manualOverrides = state.chart.bars.some((bar) => barLyricText(bar) && bar.lyrics_source === "manual");
-  const referenceLines = Array.isArray(state.chart.lyrics?.lines) ? state.chart.lyrics.lines : [];
+  const referenceLines = currentLyricReferenceLines();
   if (!manualOverrides && referenceLines.length) {
     return referenceLines
       .map((line) => ({
-        start: Number(line.start) || 0,
-        end: Number(line.end) || Number(line.start) + secondsPerBar(),
+        start: line.start,
+        end: line.end,
         text: String(line.text || "").trim(),
         confidence: Number(line.confidence)
       }))
@@ -483,7 +494,7 @@ function lyricEntries() {
     .map((bar, index) => ({
       start: Number(bar.start) || 0,
       end: barEndTime(index) || Number(bar.start) + secondsPerBar(),
-      text: barLyricText(bar),
+      text: state.chart.lyrics?.stale && bar.lyrics_source === "auto" ? "" : barLyricText(bar),
       confidence: Number.isFinite(Number(bar.lyric_confidence)) ? Number(bar.lyric_confidence) : null
     }))
     .filter((line) => line.text);
@@ -494,9 +505,12 @@ function lyricSummaryText() {
     return "";
   }
   const result = state.chart.lyrics;
+  if (result?.stale) return "Saved detected lyrics are from a different or unavailable take. Refresh lyrics to verify timing; manual cues retained.";
   if (result?.ok) {
     const language = result.language ? `${result.language_mode === "specified" ? "specified" : "detected"} ${result.language}` : "auto language";
-    return `${result.lines?.length || 0} detected lines from ${result.source || "audio"} - ${language} - ${result.engine || "lyrics engine"}`;
+    const valid = currentLyricReferenceLines().length, invalid = (Array.isArray(result.lines) ? result.lines.length : 0) - valid;
+    return `${valid} detected lines from ${result.source || "audio"} - ${language} - ${result.engine || "lyrics engine"}` +
+      (invalid ? ` - ${invalid} invalid saved timings excluded` : "");
   }
   if (result?.error) {
     return `Lyrics unavailable: ${result.error}`;
@@ -525,13 +539,13 @@ function renderLyricsReferencePanel() {
   elements.lyricsReferencePanel.appendChild(header);
 
   const result = state.chart.lyrics;
-  const lines = Array.isArray(result?.lines) ? result.lines : [];
+  const lines = currentLyricReferenceLines();
   if (lines.length) {
     const list = document.createElement("div");
     list.className = "lyrics-reference-list";
     lines.slice(0, 16).forEach((line) => {
-      const start = Number(line.start) || 0;
-      const end = Number(line.end) || start;
+      const start = line.start;
+      const end = line.end;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "lyrics-reference-line";
@@ -580,15 +594,15 @@ function lyricReferenceLinesForBar(index) {
   if (!hasChart() || index < 0) {
     return [];
   }
-  const lines = Array.isArray(state.chart.lyrics?.lines) ? state.chart.lyrics.lines : [];
+  const lines = currentLyricReferenceLines();
   if (!lines.length) {
     return [];
   }
   const start = Number(state.chart.bars[index]?.start) || 0;
   const end = barEndTime(index) || start + secondsPerBar();
   return lines.filter((line) => {
-    const lineStart = Number(line.start) || 0;
-    const lineEnd = Number(line.end) || lineStart;
+    const lineStart = line.start;
+    const lineEnd = line.end;
     return Math.max(start, lineStart) < Math.min(end, lineEnd) || (lineStart >= start && lineStart < end);
   });
 }

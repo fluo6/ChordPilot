@@ -4,7 +4,7 @@ from chordpilot_common import *
 from chordpilot_audio import audio_duration, load_audio, waveform_peaks
 from chordpilot_cache import read_analysis_cache, write_analysis_cache, append_history, cache_key, verify_source_cache_key, file_fingerprint
 from chordpilot_chords import *
-from chordpilot_lyrics import generate_lyrics_reference, apply_lyrics_to_bars
+from chordpilot_lyrics import generate_lyrics_reference, apply_lyrics_to_bars, verified_lyrics_source
 from chordpilot_stems import run_demucs
 from chordpilot_bass import bass_note_events, bass_reference_from_events
 from chordpilot_structure import empty_structure, project_sections, analyze_structure, source_identity, STRUCTURE_VERSION
@@ -42,7 +42,13 @@ def estimate_rhythm(audio: Any, sr: int, np: Any, options: dict[str, Any] | None
     # in integers: e.g. .14 * 22050 is 3087.0000000000005, not sample 3088.
     # Preserve the submillisecond direct-call contract when not on that grid.
     ms = round(start * 1000)
-    first_sample = (ms * sr + 999) // 1000 if start == ms / 1000 else math.ceil(start * sr)
+    nearest = round(start * sr)
+    if start == ms / 1000:
+        first_sample = (ms * sr + 999) // 1000
+    elif start == nearest / sr:
+        first_sample = nearest
+    else:
+        first_sample = math.ceil(start * sr)
     if len(audio) - first_sample < sr:
         raise AnalysisStartError("Analysis start must leave at least one second of audio.")
     offset = first_sample / float(sr)
@@ -350,20 +356,38 @@ def estimate_high_quality_from_stems(source_path: Path, stems_result: dict[str, 
     rhythm_selection = 'drum stem available' if rhythm_name == 'drums' else 'no drum stem; full mix fallback'
     if model_rhythm:
         rhythm_selection = 'joint beat/downbeat model uses full mix'
+    log(f"hq: estimating chord tones from {chord_source}")
+    chord_audio, chord_sr = (rhythm_audio, rhythm_sr) if chord_path == rhythm_path else load_audio(chord_path)
+    if rhythm_path == source_path:
+        source_duration = len(rhythm_audio) / float(rhythm_sr)
+    elif chord_path == source_path:
+        source_duration = len(chord_audio) / float(chord_sr)
+    else:
+        source_duration = audio_duration(source_path)
+
+    def verify_lane_clock(audio, sr, name):
+        # Normal resampling can round a tail by one sample. A material
+        # discrepancy is not an aligned take and must not define chart time.
+        if not len(audio) or abs(len(audio)/float(sr)-source_duration) > max(.001,2/float(sr)):
+            raise RuntimeError(f"HQ {name} length differs from the original source clock; prepare aligned stems again.")
+
+    verify_lane_clock(rhythm_audio, rhythm_sr, rhythm_name)
+    verify_lane_clock(chord_audio, chord_sr, chord_source)
+    if bass_path:
+        bass_audio, bass_sr = (rhythm_audio,rhythm_sr) if bass_path == rhythm_path else (
+            (chord_audio,chord_sr) if bass_path == chord_path else load_audio(bass_path))
+        verify_lane_clock(bass_audio, bass_sr, "bass stem")
+
     log(f'hq: estimating beat grid from {rhythm_name} ({rhythm_selection})')
     rhythm_result = estimate_rhythm(rhythm_audio, rhythm_sr, np, options)
     rhythm_result.update({'rhythm_source': rhythm_name, 'rhythm_selection': rhythm_selection})
     tempo = int(rhythm_result.get("tempo") or 120)
     beat_times = rhythm_result.get("beat_times") or []
-
-    log(f"hq: estimating chord tones from {chord_source}")
-    chord_audio, chord_sr = (rhythm_audio, rhythm_sr) if chord_path == rhythm_path else load_audio(chord_path)
     bars = estimate_bars_from_audio(chord_audio, chord_sr, tempo, "4/4", beat_times, np, chord_source, options, rhythm_result.get('downbeat_times'), rhythm_result.get('measure_grid'))
     duration = len(chord_audio) / float(chord_sr)
 
     if bass_path:
         log("chords: Tracking bass notes")
-        bass_audio, bass_sr = load_audio(bass_path)
         add_bass_reference_to_bars(bars, bass_audio, bass_sr, np, "bass stem", start=float(options.get("analysis_start", 0)))
 
     log("chords: Estimating the key and bar chords")
@@ -741,14 +765,17 @@ def estimate_bass_reference(audio: Any, sr: int, start: float, end: float, np: A
 def build_bars(duration: float, tempo: int, time_signature: str, beat_times: list[float] | None, phase: int = 0) -> list[Bar]:
     beats_per_bar = parse_beats_per_bar(time_signature)
     seconds_per_bar = (60.0 / max(tempo, 1)) * beats_per_bar
-    estimated_count = max(8, min(160, int(math.ceil(duration / seconds_per_bar))))
+    estimated_count = max(1, min(160, int(math.ceil(duration / seconds_per_bar))))
 
     starts: list[float] = []
     if beat_times:
         starts = [start for start in measured_bar_starts(beat_times, beats_per_bar, phase) if start < duration]
 
     if not starts:
-        starts = [round(index * seconds_per_bar, 3) for index in range(estimated_count)]
+        # Unlike a manual form draft, this fallback has a decoded source clock.
+        # Do not append placeholder measures after its end.
+        starts = [round(index * seconds_per_bar, 3) for index in range(estimated_count)
+                  if round(index * seconds_per_bar, 3) < round(duration, 3)]
 
     bars: list[Bar] = []
 
@@ -814,6 +841,40 @@ def analysis_stem_fingerprints(stems_result: dict[str, Any] | None):
         return None
 
 
+def _cached_request_matches(cached, path, mode, options):
+    """Check explicit historical metadata without requiring every old field.
+
+    Cache paths already bind source identity and request mode. An unreceipted
+    old payload may, however, have been copied to another slot. Preserve
+    metadata-less zero-start drafts, but never accept missing pre-roll
+    provenance for a nonzero selection.
+    """
+    engine = cached.get("analysis_engine")
+    engine = engine if isinstance(engine, dict) else {}
+    saved_mode = engine.get("mode")
+    if saved_mode is not None and saved_mode != mode:
+        return False
+    saved_options = engine.get("options")
+    if saved_options is not None and not isinstance(saved_options, dict):
+        return False
+    saved_options = saved_options or {}
+    if saved_options.get("analysis_start", 0) != options.get("analysis_start", 0):
+        return False
+    if any(saved_options[key] != options[key] or isinstance(saved_options[key], bool) != isinstance(options[key], bool)
+           for key in saved_options.keys() & options.keys()):
+        return False
+    saved_path = cached.get("source_path")
+    if saved_path is not None and saved_path != "":
+        if not isinstance(saved_path,str):
+            return False
+        try:
+            if Path(saved_path).resolve() != path.resolve():
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+    return True
+
+
 def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | None = None) -> dict[str, Any]:
     path = Path(path_text)
     requested_key = str((raw_options or {}).get("known_key") or "").strip()
@@ -839,6 +900,9 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         log("analyze: source file not found; using fallback draft")
     elif options.get("use_cache", True):
         cached = read_analysis_cache(path, cache_mode, source_key=source_key)
+        if cached and not _cached_request_matches(cached,path,normalized_mode,display_options):
+            log("cache: saved request metadata differs from current source or settings; recomputing analysis")
+            cached = None
         if cached:
             cached_lyrics = cached.get("lyrics") if isinstance(cached.get("lyrics"), dict) else None
             cached_stems = cached.get("stems")
@@ -849,14 +913,20 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
             # a failed decode. Revalidate only this exceptional cache type,
             # keeping legitimate no-chord drafts and ordinary cache hits.
             cached_engine = cached.get("analysis_engine")
-            stale_clock = (isinstance(cached_engine, dict) and cached_engine.get("duration") == "fallback"
-                           and cached.get("duration") != round(audio_duration(path), 3))
+            stale_clock = False
+            if isinstance(cached_engine, dict) and cached_engine.get("duration") == "fallback":
+                verified_duration = round(audio_duration(path), 3)
+                stale_clock = cached.get("duration") != verified_duration or any(
+                    isinstance(bar, dict) and isinstance(bar.get("start"), (int, float))
+                    and not 0 <= bar["start"] < verified_duration
+                    for bar in (cached.get("bars") if isinstance(cached.get("bars"), list) else [])
+                )
             if stale_clock:
-                log("cache: fallback duration differs from decoded recording; recomputing analysis")
+                log("cache: fallback clock differs from decoded recording; recomputing analysis")
             elif stale_stems or (options.get("require_stems") and not has_complete_stems(cached)):
                 log("cache: stem files missing or changed; recomputing analysis")
-            elif options.get("lyrics_enabled") and not (cached_lyrics and cached_lyrics.get("ok")):
-                log("cache: cached lyrics missing or failed; recomputing analysis")
+            elif options.get("lyrics_enabled") and not (cached_lyrics and cached_lyrics.get("ok") and verified_lyrics_source(cached_lyrics)):
+                log("cache: cached lyrics missing, changed or failed; recomputing analysis")
             else:
                 verify_source_cache_key(path, source_key)
                 # Older HQ caches have private per-file fingerprints but
@@ -1000,11 +1070,16 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
 
     should_cache = normalized_mode == "fast" or stems_result is None or bool(stems_result.get("ok"))
     verify_source_cache_key(path, source_key)
-    if stems_result and stems_result.get("ok") and analysis_stem_fingerprints(stems_result) != stem_identity:
-        raise RuntimeError("Stem files changed during analysis; prepare the current take again.")
+    def verify_components():
+        if stems_result and stems_result.get("ok") and analysis_stem_fingerprints(stems_result) != stem_identity:
+            raise RuntimeError("Stem files changed during analysis; prepare the current take again.")
+        if not verified_lyrics_source(payload.get("lyrics")):
+            raise RuntimeError("Lyrics source changed during analysis; prepare the current take again.")
+    verify_components()
     if source_key is not None and should_cache and options.get("use_cache", True):
         # Internal cache metadata, not part of the chart/session interchange.
         cached_payload = {**payload, "_cache_stem_fingerprints": stem_identity} if stem_identity else payload
-        write_analysis_cache(path, cached_payload, cache_mode, source_key=source_key)
+        write_analysis_cache(path, cached_payload, cache_mode, source_key=source_key,
+                             verify_inputs=verify_components if stem_identity or (payload.get("lyrics") or {}).get("source_content_sha256") is not None else None)
     append_history(payload)
     return payload

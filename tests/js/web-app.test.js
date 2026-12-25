@@ -2459,3 +2459,136 @@ test("guarded conditional byte range verifies receipt even with matching prior E
  const legacy=await fetch(url,{headers:{Range:"bytes=0-3"}});
  assert.equal(legacy.status,206);assert.equal(await legacy.text(),"repl");
 });
+
+test("web Passage Lab refuses same media registered as two selected source roles",async t=>{
+ let calls=0;
+ const services=createChordPilotServices({appRoot:path.resolve(__dirname,"../.."),pythonCandidates:[{command:"python"}],spawnImpl(){
+  calls++;const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin={write(){},end(){}};
+  queueMicrotask(()=>{child.stdout.emit("data",Buffer.from(JSON.stringify({ok:true})));child.emit("close",0);});return child;
+ }});
+ const runtime=await startTestServer(t,{services});
+ const source=await uploadFixture(runtime,"source.wav",Buffer.from("opaque-original"));
+ const file=path.join(runtime.root,"stem.wav");fs.writeFileSync(file,"opaque");
+ const stem=await runtime.storage.registerExisting({sourcePath:file,kind:"stem",originalName:"stem.wav"});
+ runtime.storage.associateStudyStems(source.id,[{name:"bass",id:stem.id},{name:"other",id:stem.id}]);
+ const response=await postJson(runtime,"/api/analyze-range",{mediaId:source.id,sources:["bass","other"],start:.1,end:.5});
+ assert.equal(response.status,422,JSON.stringify(response.body));assert.match(response.body.error.message,/same audio file/);assert.equal(calls,0);
+});
+
+test("guarded media must not reopen a changed path after verifying its digest",async t=>{
+ const runtime=await startTestServer(t);
+ const song=await uploadFixture(runtime,"track.wav",Buffer.from("original"));
+ const file=runtime.storage.resolveMedia(song.id).path,backup=file+".old";
+ const hash=require("node:crypto").createHash("sha256").update("original").digest("hex");
+ const originalCreate=fs.createReadStream,probe=await fs.promises.open(file,"r"),prototype=Object.getPrototypeOf(probe);
+ await probe.close();
+ const originalHandleCreate=prototype.createReadStream;
+ let changed=false;
+ function replacePath(){
+  if(changed)return;
+  fs.renameSync(file,backup);fs.writeFileSync(file,"replaced");changed=true;
+ }
+ // The old path-based sendFile opens a second stream with a byte range;
+ // the verified-descriptor implementation streams from the already open
+ // handle. Inject the same replacement at the start of body streaming.
+ fs.createReadStream=function(filename,options){
+  if(path.resolve(String(filename))===path.resolve(file) && options && options.end!==undefined)replacePath();
+  return originalCreate.apply(this,arguments);
+ };
+ prototype.createReadStream=function(options){
+  if(options && options.end!==undefined)replacePath();
+  return originalHandleCreate.apply(this,arguments);
+ };
+ try{
+  const r=await fetch(runtime.url+"/api/media/"+song.id+"?sha256="+hash,{headers:{Range:"bytes=0-3"}});
+  assert.equal(changed,true,"replacement was injected after hash and before body stream");
+  if(r.status===206)assert.equal(await r.text(),"orig");
+  else{assert.equal(r.status,409);assert.equal((await r.json()).error.code,"MEDIA_CHANGED");}
+  assert.equal(fs.readFileSync(file,"utf8"),"replaced");
+ }finally{fs.createReadStream=originalCreate;prototype.createReadStream=originalHandleCreate;}
+});
+
+test("verified descriptor preserves HEAD, suffix, conditional, and unsatisfiable range behavior",async t=>{
+ const runtime=await startTestServer(t);
+ const song=await uploadFixture(runtime,"track.wav",Buffer.from("original"));
+ const hash=require("node:crypto").createHash("sha256").update("original").digest("hex");
+ const url=runtime.url+"/api/media/"+song.id+"?sha256="+hash;
+ const head=await fetch(url,{method:"HEAD"});assert.equal(head.status,200);assert.equal(head.headers.get("content-length"),"8");assert.equal(await head.text(),"");
+ const etag=head.headers.get("etag");assert.ok(etag);
+ const suffix=await fetch(url,{headers:{Range:"bytes=-3"}});assert.equal(suffix.status,206);assert.equal(suffix.headers.get("content-range"),"bytes 5-7/8");assert.equal(await suffix.text(),"nal");
+ const satisfied=await fetch(url,{headers:{Range:"bytes=1-2","If-Range":etag}});assert.equal(satisfied.status,206);assert.equal(await satisfied.text(),"ri");
+ const changed=await fetch(url,{headers:{Range:"bytes=1-2","If-Range":'"not-the-track"'}});assert.equal(changed.status,200);assert.equal(await changed.text(),"original");
+ const fresh=await fetch(url,{headers:{"If-None-Match":etag,"Cache-Control":"max-age=0"}});assert.equal(fresh.status,304);assert.equal(await fresh.text(),"");
+ const unsat=await fetch(url,{headers:{Range:"bytes=8-9"}});assert.equal(unsat.status,416);assert.equal(unsat.headers.get("content-range"),"bytes */8");assert.equal((await unsat.json()).error.code,"UNSATISFIABLE_MEDIA_RANGE");
+ const multi=await fetch(url,{headers:{Range:"bytes=0-1,4-5"}});assert.equal(multi.status,200);assert.equal(await multi.text(),"original");
+});
+
+test("cancelled verified media reads stop digest work and close the descriptor before an exact retry",async t=>{
+ const runtime=await startTestServer(t);
+ const bytes=Buffer.alloc(512*1024,0x5a);
+ const song=await uploadFixture(runtime,"opaque.wav",bytes);
+ const hash=require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+ const url=runtime.url+"/api/media/"+song.id+"?sha256="+hash;
+ const probe=await fs.promises.open(runtime.storage.resolveMedia(song.id).path,"r"),prototype=Object.getPrototypeOf(probe);
+ await probe.close();
+ const original=prototype.createReadStream;
+ const controller=new AbortController();
+ let target, chunks=0, complete=false;
+ prototype.createReadStream=function(options){
+  const stream=original.call(this,options);
+  if(options?.start===0 && options.autoClose===false && !target){
+   target=this;
+   const iterator=stream[Symbol.asyncIterator].bind(stream);
+   stream[Symbol.asyncIterator]=async function*(){
+    try{
+     for await(const chunk of {[Symbol.asyncIterator]:iterator}){
+      chunks++;
+      if(chunks===1)controller.abort();
+      // Wait for the actual socket close to reach the HTTP server.
+      await new Promise(r=>setTimeout(r,30));
+      yield chunk;
+     }
+    }finally{complete=true;}
+   };
+  }
+  return stream;
+ };
+ try{
+  await assert.rejects(fetch(url,{signal:controller.signal}),{name:"AbortError"});
+  const deadline=Date.now()+5000;
+  while((!complete || target?.fd!==-1) && Date.now()<deadline)await new Promise(r=>setTimeout(r,10));
+  assert.equal(complete,true);
+  assert.equal(target?.fd,-1,"digest descriptor closed");
+  assert.ok(chunks<8,`client aborted during the first of eight chunks, but read ${chunks}`);
+  const retry=await fetch(url,{headers:{Range:"bytes=17-44"}});
+  assert.equal(retry.status,206);
+  assert.deepEqual(Buffer.from(await retry.arrayBuffer()),bytes.subarray(17,45));
+ }finally{prototype.createReadStream=original;}
+});
+
+test("upload response rejects a changed original after metadata and retires unpublished cover",async t=>{
+ const sha=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
+ let mutate=true;
+ const runtime=await startTestServer(t,{services:{async buildAudioPayload(file){
+  const content_sha256=sha(fs.readFileSync(file));
+  const coverPath=path.join(path.dirname(file),"opaque-cover.png");
+  fs.writeFileSync(coverPath,"opaque");
+  if(mutate){
+   const stat=fs.statSync(file);fs.writeFileSync(file,"RIFFxxxx");fs.utimesSync(file,stat.atime,stat.mtime);
+  }
+  return {path:file,content_sha256,coverPath};
+ }}});
+ async function upload(){
+  const form=new FormData();form.append("audio",new Blob(["RIFFdata"]),"same.wav");
+  return fetch(runtime.url+"/api/media/upload",{method:"POST",body:form});
+ }
+ const first=await upload();
+ assert.equal(first.status,409);
+ assert.equal((await first.json()).error.code,"MEDIA_CHANGED");
+ assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","media")),[]);
+ assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","generated")),[]);
+ mutate=false;const exact=await upload();assert.equal(exact.status,200);
+ const audio=(await exact.json()).audio;
+ assert.equal(audio.content_sha256,sha("RIFFdata"));
+ assert.equal(fs.readFileSync(runtime.storage.resolveMedia(audio.id).path,"utf8"),"RIFFdata");
+});

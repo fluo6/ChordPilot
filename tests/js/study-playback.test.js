@@ -243,3 +243,141 @@ test("unequal startup readiness cannot consume a short comparison before every l
   env.stopStudyPlayback();
  }
 });
+
+test("slow restart of a comparison loop mutes every lane and defers drift and boundary checks until ready",async()=>{
+ for(const slowIndex of [0,1]){
+  const env=setup();env.state.study.draft.sources=["other","full_mix"];
+  await env.playStudySelection({loop:true});const slow=env.players[slowIndex],fast=env.players[1-slowIndex];
+  let completed;const play=slow.play.bind(slow);let pending=true;slow.play=()=>{slow.paused=false;return pending?new Promise(r=>completed=()=>{pending=false;r();}):play();};
+  fast.currentTime=3;fast.events.timeupdate();await new Promise(r=>setImmediate(r));
+  assert.ok(env.players.every(p=>p.muted));assert.ok(fast.paused);
+  fast.currentTime=2.88;slow.currentTime=2.25;env.tick();assert.equal(slow.currentTime,2.25);assert.equal(fast.currentTime,2.88);
+  completed();await new Promise(r=>setImmediate(r));assert.ok(env.players.every(p=>!p.muted&&!p.paused&&p.currentTime===2.25));
+  env.stopStudyPlayback();
+ }
+});
+
+test("cancel, source replacement, or rejected decoder during pending loop restart releases both lanes",async()=>{
+ for(const mode of ["stop","replace","error"]){
+  const env=setup();env.state.study.draft.sources=["other","full_mix"];await env.playStudySelection({loop:true});
+  const [one,two]=env.players;let resolve,reject;
+  two.play=()=>new Promise((r,j)=>{resolve=r;reject=j;});
+  one.currentTime=3;one.events.timeupdate();await new Promise(r=>setImmediate(r));
+  if(mode==="stop")env.stopStudyPlayback();
+  if(mode==="replace"){env.setSources({other:{url:"replacement-other"},full_mix:{url:"original-mix"}});env.tick();}
+  if(mode==="error")reject(Error("decode error"));else resolve();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(env.isStudyPlaying(),false);assert.ok(env.players.every(p=>p.paused&&!p.src));
+ }
+});
+
+test("study speed uses the same decoder default rate and pitch preservation as main/review playback",async()=>{
+ const env=setup();env.state.study.draft.sources=["other","full_mix"];
+ const context=env.context;const {setMediaPlaybackRate}=loadScript("src/renderer/shell.js",["setMediaPlaybackRate"],{});
+ context.setMediaPlaybackRate=setMediaPlaybackRate;
+ await env.playStudySelection({loop:true});
+ assert.ok(env.players.every(p=>p.defaultPlaybackRate===.75));
+ env.players.forEach(p=>{p.preservesPitch=false;p.mozPreservesPitch=false;p.webkitPreservesPitch=false;});
+ env.state.playbackRate=1.5;env.applyStudyPlaybackSettings();
+ for(const p of env.players)assert.equal(p.defaultPlaybackRate,1.5),assert.equal(p.playbackRate,1.5),assert.ok(p.preservesPitch&&p.mozPreservesPitch&&p.webkitPreservesPitch);
+ env.stopStudyPlayback();
+});
+
+test("the final playback release keeps all comparison lanes silent until the last decoder starts", async()=>{
+ for(const phase of ["startup","loop"]){
+  const env=setup({perLane:phase==="startup"});env.state.study.draft.sources=["other","full_mix"];
+  let startup=env.playStudySelection({loop:true});
+  const [fast,slow]=env.players;
+  let finish,last=0;
+  const slowPlay=slow.play.bind(slow);
+  if(phase==="startup"){
+   const firstFast=fast.ready,firstSlow=slow.ready;
+   slow.play=()=>new Promise(resolve=>finish=()=>{slow.paused=false;resolve();});
+   firstFast();firstSlow();
+  }else{
+   await startup;
+   slow.play=()=>{if(++last===1)return slowPlay();return new Promise(resolve=>finish=()=>{slow.paused=false;resolve();});};
+   fast.currentTime=3;fast.events.timeupdate();
+  }
+  await new Promise(r=>setImmediate(r));
+  assert.equal(typeof finish,"function");
+  assert.ok(env.players.every(p=>p.muted),phase);
+  fast.currentTime=2.44;
+  finish();await startup;await new Promise(r=>setImmediate(r));
+  assert.ok(env.players.every(p=>!p.muted&&!p.paused&&p.currentTime===2.25),phase);
+  env.stopStudyPlayback();
+ }
+});
+
+test("cancelling during final release does not publish or resume a retired comparison",async()=>{
+ for(const mode of ["stop","replace","reject"]){
+  const env=setup({perLane:true});env.state.study.draft.sources=["other","full_mix"];
+  const pending=env.playStudySelection({loop:true});
+  const [fast,slow]=env.players;
+  let resolve,reject;
+  const firstFast=fast.ready,firstSlow=slow.ready;
+  slow.play=()=>new Promise((r,j)=>{resolve=()=>{slow.paused=false;r();};reject=j;});
+  firstFast();firstSlow();await new Promise(r=>setImmediate(r));
+  assert.ok(env.players.every(p=>p.muted));
+  if(mode==="stop")env.stopStudyPlayback();
+  if(mode==="replace")env.setSources({other:{url:"replacement"},full_mix:{url:"original-mix"}});
+  if(mode==="reject")reject(Error("second play failed"));else resolve();
+  assert.equal(await pending,false);
+  assert.ok(env.players.every(p=>p.paused&&!p.src));
+  assert.equal(env.isStudyPlaying(),false);
+ }
+});
+
+test("a decoder ending during silent final release must restart before any lane becomes audible",async()=>{
+ for(const phase of ["startup","loop"]){
+  const env=setup({perLane:phase==="startup"});env.state.study.draft.sources=["other","full_mix"];
+  const pending=env.playStudySelection({loop:phase==="loop"});const [fast,slow]=env.players;
+  let finish,restarts=0,calls=0;
+  const slowPlay=slow.play.bind(slow),fastPlay=fast.play.bind(fast);
+  if(phase==="startup"){
+   slow.play=()=>new Promise(resolve=>finish=()=>{slow.paused=false;resolve();});
+   fast.ready();slow.ready();
+  }else{
+   await pending;
+   slow.play=()=>++calls===1?slowPlay():new Promise(resolve=>finish=()=>{slow.paused=false;resolve();});
+   fast.currentTime=3;fast.events.timeupdate();
+  }
+  await new Promise(r=>setImmediate(r));assert.equal(typeof finish,"function");
+  fast.play=()=>{restarts++;fast.ended=false;return fastPlay();};
+  fast.currentTime=10;fast.paused=true;fast.ended=true;fast.events.ended();
+  assert.ok(env.players.every(p=>p.muted));
+  finish();assert.equal(await pending,true);await new Promise(r=>setImmediate(r));
+  assert.equal(restarts,1,phase);
+  assert.ok(env.players.every(p=>!p.paused&&!p.muted&&p.currentTime===2.25),phase);
+  env.stopStudyPlayback();
+ }
+});
+
+test("early EOF during the final silent release is not hidden by rewinding",async()=>{
+ const env=setup({perLane:true});env.state.study.draft.sources=["other","full_mix"];
+ const pending=env.playStudySelection();const [fast,slow]=env.players;
+ let finish;slow.play=()=>new Promise(r=>finish=()=>{slow.paused=false;r();});
+ fast.ready();slow.ready();await new Promise(r=>setImmediate(r));
+ fast.currentTime=2.6;fast.ended=true;fast.paused=true;fast.events.ended();
+ finish();assert.equal(await pending,false);assert.match(env.messages.at(-1),/other.*ended.*interval/);
+ assert.ok(env.players.every(p=>p.paused&&!p.src));
+});
+
+test("cancellation or take replacement during final-release recovery cannot restart old lanes",async()=>{
+ for(const mode of ["stop","replace","ends-again"]){
+  const env=setup({perLane:true});env.state.study.draft.sources=["other","full_mix"];
+  const pending=env.playStudySelection();const [fast,slow]=env.players;
+  let finish,recover;
+  slow.play=()=>new Promise(r=>finish=()=>{slow.paused=false;r();});
+  fast.ready();slow.ready();await new Promise(r=>setImmediate(r));
+  fast.play=()=>new Promise(r=>recover=()=>{fast.ended=false;fast.paused=false;r();});
+  fast.currentTime=10;fast.ended=true;fast.paused=true;fast.events.ended();
+  finish();await new Promise(r=>setImmediate(r));
+  assert.equal(typeof recover,"function");assert.ok(env.players.every(p=>p.muted));
+  if(mode==="stop")env.stopStudyPlayback();
+  if(mode==="replace")env.setSources({other:{url:"replacement"},full_mix:{url:"original-mix"}});
+  if(mode==="ends-again"){slow.ended=true;slow.paused=true;slow.currentTime=10;slow.events.ended();}
+  recover();assert.equal(await pending,false);
+  assert.ok(env.players.every(p=>p.paused&&!p.src));assert.equal(env.isStudyPlaying(),false);
+ }
+});

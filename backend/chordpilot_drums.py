@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from chordpilot_audio import load_audio
-from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint
+from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint, transcription_cache_payload, verified_transcription_cache_payload
 from chordpilot_common import log
 
 MODEL_REVISION = 'adtof-pytorch-85c192e-v1'
@@ -95,6 +95,21 @@ def infer_events(stem: Path, weights: Path):
     return duration, events_from_peaks(peaks, activations, duration)
 
 
+def valid_drum_events(events, duration) -> bool:
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    return (number(duration) and duration >= 0 and isinstance(events, list)
+            and all(isinstance(row, dict)
+                    and number(row.get("time")) and 0 <= row["time"] <= duration
+                    and row.get("instrument") in LABELS.values()
+                    and number(row.get("score")) and 0 <= row["score"] <= 1
+                    for row in events))
+
+
 def analyze_drums(stem_path: str, force: bool = False) -> dict:
     stem = Path(stem_path)
     if not stem.is_file():
@@ -102,29 +117,45 @@ def analyze_drums(stem_path: str, force: bool = False) -> dict:
     weights = model_weights()
     identity = {'stem': file_fingerprint(stem), 'weights': file_fingerprint(weights), 'model': MODEL_REVISION,
                 'keras_gru': os.environ.get('ADTOF_USE_KERAS_GRU', '0')}
+    def verify_inputs():
+        verify_file_fingerprint(stem, identity['stem'])
+        verify_file_fingerprint(weights, identity['weights'])
+
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     directory = cache_root() / 'drums'
     directory.mkdir(parents=True, exist_ok=True)
     cache = directory / f'{fingerprint}.json'
     if not force and cache.is_file():
         try:
-            result = json.loads(cache.read_text(encoding='utf8'))
-            if result.get('ok') and isinstance(result.get('events'), list):
-                verify_file_fingerprint(stem, identity['stem'])
+            result = verified_transcription_cache_payload(json.loads(cache.read_text(encoding='utf8')), 'drums', fingerprint)
+            if result is None:
+                raise ValueError('Transcription cache receipt mismatch.')
+            if (isinstance(result, dict) and result.get('ok') is True
+                    and result.get('fingerprint') == fingerprint and result.get('model') == MODEL_REVISION
+                    and valid_drum_events(result.get('events'), result.get('duration'))):
+                verify_inputs()
                 log('drums: using cached transcription')
                 return {**result, 'cached': True}
         except (OSError, ValueError):
             pass
     log('drums: loading optional ADTOF model')
     duration, events = infer_events(stem, weights)
-    verify_file_fingerprint(stem, identity['stem'])
+    verify_inputs()
+    if not valid_drum_events(events, round(duration, 4)):
+        raise ValueError('Drum predictions contain invalid event data.')
     result = {'ok': True, 'version': 1, 'model': MODEL_REVISION, 'fingerprint': fingerprint,
               'duration': round(duration, 4), 'classes': list(LABELS.values()), 'events': events, 'cached': False}
     # Replace atomically so an interrupted run cannot destroy an earlier result.
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=directory, suffix='.tmp', delete=False) as output:
-        json.dump(result, output)
         temporary = Path(output.name)
+        try:
+            json.dump(transcription_cache_payload(result, 'drums', fingerprint), output, allow_nan=False)
+        except Exception:
+            output.close()
+            temporary.unlink(missing_ok=True)
+            raise
     try:
+        verify_inputs()
         temporary.replace(cache)
     finally:
         temporary.unlink(missing_ok=True)

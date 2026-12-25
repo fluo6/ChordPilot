@@ -27,7 +27,7 @@ function previewSession() {
     master.src = path;
   }
   open("old.wav");
-  const api = loadScript("src/renderer/actions.js", ["applyAudioPreview", "resetAudioPreview", "analyzeAudio"], {
+  const api = loadScript("src/renderer/actions.js", ["applyAudioPreview", "resetAudioPreview", "analyzeAudio", "applyAnalyzedChart"], {
     state, StemManifest, elements: { audioPlayer: master, analyzeBtn: {} }, window: { chordPilot: bridge },
     hasChart: () => true, syncMetaToState: noop, ensureChartKeyState: noop, ensureChartTempoState: noop,
     tuningSemitones: () => 0, audioTempoRate: () => 1, tuningCents: () => 0, beginLoading: () => noop,
@@ -631,4 +631,32 @@ test("transformed stem stores the original source receipt and its own media iden
  assert.equal(row.id,"preview-original-path");
  assert.equal(row.source_content_sha256,old);assert.equal(row.content_sha256,next);
  assert.equal(row.source_path,"original-path");
+});
+
+test("reanalysis replacing a chart during preview cannot leave the new chart permanently busy",async()=>{
+ const f=previewSession();f.open('song.wav');let finish;
+ f.bridge.processAudio=()=>new Promise(resolve=>finish=resolve);
+ Object.assign(f.api.context,{renderMeta:noop,renderBars:noop,renderHome:noop,updateButtons:noop});
+ const old=f.api.applyAudioPreview();assert.equal(f.state.audioPreviewBusy,true);
+ const newChart={key_offset:3,bars:[]};f.api.applyAnalyzedChart(newChart);
+ assert.equal(f.state.audioPreviewBusy,false);
+ finish(preview('song.wav'));await old;
+ assert.equal(f.state.chart,newChart);assert.equal(f.master.src,'song.wav');assert.equal(f.state.audioPreviewBusy,false);
+});
+
+test("browser preview reset aborts its queued HTTP encode and exact retry is new",async()=>{
+ const f=previewSession();f.open('song.wav');f.bridge.isWebRuntime=true;f.api.context.AbortController=AbortController;let oldSignal,runs=0;
+ f.bridge.processAudio=(payload,options)=>{runs++;if(runs>1)return Promise.resolve(preview('song.wav'));oldSignal=options?.signal;return new Promise((_,reject)=>oldSignal?.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));};
+ const old=f.api.applyAudioPreview();assert.ok(oldSignal&&!oldSignal.aborted);f.api.resetAudioPreview();assert.ok(oldSignal.aborted);await old;
+ await f.api.applyAudioPreview();assert.equal(runs,2);assert.equal(f.master.src,'preview-song.wav');assert.equal(f.state.audioPreviewBusy,false);
+});
+
+test("stem preparation cancels pending preview only when take identity changed",async()=>{
+ const f=previewSession();f.open('song.wav');f.bridge.isWebRuntime=true;f.api.context.AbortController=AbortController;let signal;
+ const bundle={ok:true,stems:[{name:'bass',path:'bass.wav',url:'bass.wav',content_sha256:'a'.repeat(64)}]};f.state.chart.stems=bundle;
+ f.bridge.processAudio=(payload,options)=>{signal=options.signal;return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));};
+ const job=f.api.applyAudioPreview();
+ f.api.context.invalidatePreviewForStemReplacement(bundle,{...bundle,stems:[{...bundle.stems[0],duration:10}]});assert.equal(signal.aborted,false);
+ f.api.context.invalidatePreviewForStemReplacement(bundle,{...bundle,stems:[{...bundle.stems[0],content_sha256:'b'.repeat(64)}]});assert.equal(signal.aborted,true);
+ await job;assert.equal(f.state.audioPreviewBusy,false);assert.equal(f.master.src,'song.wav');
 });

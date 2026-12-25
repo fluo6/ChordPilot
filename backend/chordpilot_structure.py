@@ -25,8 +25,17 @@ def empty_structure(duration, status, diagnostic=None):
             'manual_segments': None, 'stale': False}
 
 
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def validate_segments(segments, duration):
-    if not isinstance(segments, list) or not isinstance(duration, (float, int)) or not math.isfinite(duration) or duration < 0:
+    if not isinstance(segments, list) or not _finite_number(duration) or duration < 0:
         return False
     if not segments:
         return duration == 0
@@ -35,7 +44,7 @@ def validate_segments(segments, duration):
         if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'] or row['id'] in ids:
             return False
         start, end = row.get('start'), row.get('end')
-        if any(isinstance(t, bool) or not isinstance(t, (float, int)) or not math.isfinite(t) for t in (start, end)):
+        if any(not _finite_number(t) for t in (start, end)):
             return False
         if start != previous or end <= start or any(row.get(key) is not None and not isinstance(row[key], str) for key in ('label', 'role', 'group')):
             return False
@@ -153,7 +162,7 @@ def group_segments(segments, features, times):
 def analyze_structure_audio(audio, sr, grid=None, grouping=True):
     import numpy as np
     started = time.perf_counter()
-    if not isinstance(sr,(int,float)) or not math.isfinite(sr) or sr <= 0:
+    if not _finite_number(sr) or sr <= 0:
         raise ValueError('Structure analysis needs a valid sample rate.')
     audio = np.asarray(audio, dtype=np.float32)
     if audio.ndim != 1 or not np.isfinite(audio).all():
@@ -161,13 +170,13 @@ def analyze_structure_audio(audio, sr, grid=None, grouping=True):
     actual_duration = len(audio) / float(sr)
     grid = grid if isinstance(grid,dict) else {}
     declared = grid.get('duration',actual_duration)
-    duration = float(declared) if isinstance(declared,(int,float)) and math.isfinite(declared) and abs(declared-actual_duration) <= .02 else actual_duration
+    duration = float(declared) if _finite_number(declared) and abs(declared-actual_duration) <= .02 else actual_duration
     result = empty_structure(duration,'estimated')
     analysis = result['analysis'];analysis['engine'] = STRUCTURE_VERSION
     if not len(audio):
         analysis['status'] = 'insufficient_evidence';return result
     raw = [bar.get('start') for bar in grid.get('bars',[]) if isinstance(bar,dict)]
-    valid_grid = bool(raw) and len(raw) <= 2048 and all(isinstance(t,(int,float)) and not isinstance(t,bool) and math.isfinite(t) and 0 <= t < duration for t in raw) and all(a < b for a,b in zip(raw,raw[1:]))
+    valid_grid = bool(raw) and len(raw) <= 2048 and all(_finite_number(t) and 0 <= t < duration for t in raw) and all(a < b for a,b in zip(raw,raw[1:]))
     if valid_grid:
         edges = sorted(set([0., *raw, duration]))
     else:
@@ -207,6 +216,32 @@ def analyze_structure_audio(audio, sr, grid=None, grouping=True):
     return result
 
 
+def _valid_cached_structure(value, path):
+    # Cache entries are automatic estimates, not an import path for manual
+    # sections or experimental role predictions from a different recording.
+    if not isinstance(value, dict) or value.get("version") != 1 or value.get("manual_segments") is not None:
+        return False
+    analysis = value.get("analysis")
+    if not isinstance(analysis, dict) or analysis.get("engine") != STRUCTURE_VERSION:
+        return False
+    rows = analysis.get("segments")
+    if not isinstance(rows, list) or not rows:
+        return False
+    last = rows[-1]
+    if not isinstance(last, dict) or not validate_segments(rows, last.get("end")):
+        return False
+    if any(row.get("role") is not None or row.get("label") is not None for row in rows):
+        return False
+    from chordpilot_audio import audio_duration
+    try:
+        # The structure engine allows a 20ms rounded chart duration to align
+        # a real grid; reject material overruns or shortfalls on reopen.
+        return (analysis.get("source_hash") == source_identity(path)["source_hash"]
+                and abs(last["end"] - audio_duration(path)) <= .02)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def analyze_structure(path, grid=None, grouping=True):
     from pathlib import Path
     from chordpilot_audio import load_audio
@@ -219,7 +254,7 @@ def analyze_structure(path, grid=None, grouping=True):
     mode = f'structure-{STRUCTURE_VERSION}-{options_cache_suffix({**safe_grid,"grouping":grouping})}'
     source_key = cache_key(path)
     cached = read_analysis_cache(path,mode,source_key=source_key)
-    if cached and cached.get('structure'):
+    if cached and _valid_cached_structure(cached.get('structure'), path):
         verify_source_cache_key(path, source_key)
         return cached['structure']
     audio,sr = load_audio(path)

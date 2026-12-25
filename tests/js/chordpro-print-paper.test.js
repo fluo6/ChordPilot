@@ -29,3 +29,17 @@ test("table print retains full labels, repeats and multiline edits without modif
   assert.ok(cells.every(c => !("printValue" in c.dataset)));
   assert.deepEqual(cells.map(c => c.querySelectorAll().map(field => field.value)), values);
 });
+
+test("unavailable transcription previews cannot be exported as misleading placeholder PDFs",async()=>{
+ for(const kind of ['melody','numbered','drums']){
+  let printed=0,rendered=0;
+  const api=loadScript('src/renderer/chart-layout.js',['prepareChartPrint'],{
+   state:{chartRenderer:kind,chart:{bars:[{}]}},elements:{chartPreview:{clientWidth:800,style:{getPropertyValue:()=>'',setProperty(){}}}},hasChart:()=>true,
+   document:{fonts:{ready:Promise.resolve()},getElementById:()=>({})},requestAnimationFrame:fn=>fn(),
+   renderChartPreview(){rendered++},setCompactChartPrinting(){printed++}
+  });
+  api.context.finishChartLayout=()=>{};
+  await assert.rejects(api.prepareChartPrint(),/analyse (melody|drums)/i);
+  assert.equal(printed,0);assert.equal(rendered,0);
+ }
+});

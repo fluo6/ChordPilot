@@ -108,3 +108,16 @@ test("unavailable restricted lane exposes a keyboard-accessible Reset mix contro
  assert.ok(button);assert.equal(button.type,"button");
  button.handlers.click();assert.equal(cleared,"bass");assert.equal(button.hidden,true);
 });
+
+test("a retired export control cannot export its old take after same-name lane replacement",()=>{
+ const element=tag=>({tag,children:[],handlers:{},style:{setProperty(){}},classList:{toggle(){}},setAttribute(){},append(...x){this.children.push(...x);},appendChild(n){this.append(n);},addEventListener(k,v){this.handlers[k]=v;}});
+ const old={stem:{name:"bass",path:"old",content_sha256:"a".repeat(64)},muted:false,lane:{mode:"base"}};
+ const state={stemPlayers:[old],chart:{title:"Song",bars:[]},audio:{path:"mix"},soloStem:null};let sent=[],notice;
+ const {buildLane}=loadScript("src/renderer/timeline.js",["buildLane"],{state,document:{createElement:element},timelineBodyWidth:()=>500,drawWaveform(){},
+  createStemVolumeInput:()=>element("input"),exportAudioTrack:x=>sent.push(x),setStatus:x=>notice=x});
+ const build=()=>{const lane=element("div");buildLane(lane,{type:"waveform",name:"bass"});return lane.children[0].children.flatMap(c=>c.children).find(c=>c.className==="lane-export");};
+ const button=build();button.handlers.click();assert.equal(sent.length,1);
+ state.stemPlayers=[{...old,stem:{...old.stem,content_sha256:"b".repeat(64)}}];button.handlers.click();
+ assert.equal(sent.length,1);assert.match(notice,/take changed/i);
+ build().handlers.click();assert.equal(sent.length,2);assert.equal(sent[1].expectedTrackHash,"b".repeat(64));
+});

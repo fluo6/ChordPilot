@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from chordpilot_audio import load_audio
-from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint
+from chordpilot_cache import cache_root, file_fingerprint, verify_file_fingerprint, transcription_cache_payload, verified_transcription_cache_payload
 from chordpilot_common import log
 
 MODEL_REVISION = 'GAME-1.0-small-code-1.0.3-decoder-1'
@@ -71,14 +71,22 @@ def append_core(events: list[dict], regions: list[dict], start: float, end: floa
 
 
 def validate_events(events: list[dict], duration: float) -> None:
-    if not math.isfinite(duration) or duration <= 0 or not isinstance(events, list):
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    if not number(duration) or duration <= 0 or not isinstance(events, list):
         raise ValueError('Invalid melody result duration or events.')
     previous = 0.
     for index, note in enumerate(events):
+        if not isinstance(note, dict):
+            raise ValueError(f'Invalid vocal note {index + 1}. Previous result is preserved.')
         start, end, midi = note.get('start'), note.get('end'), note.get('midi')
-        if (not all(isinstance(n, (int, float)) and math.isfinite(n) for n in (start, end, midi))
+        if (not number(start) or not number(end) or type(midi) is not int
                 or not 0 <= start < end <= duration + 1e-6 or start < previous - 1e-6
-                or int(midi) != midi or not 0 <= midi <= 127):
+                or not 0 <= midi <= 127):
             raise ValueError(f'Invalid or overlapping vocal note {index + 1}: {note}. Previous result is preserved.')
         previous = end
 
@@ -150,24 +158,41 @@ def analyze_melody(stem_path: str, force: bool = False, language: str = 'auto') 
         raise ValueError('Vocal stem is unavailable. Prepare stems first.')
     language = language if language in LANGUAGES else 'auto'
     source, weights = model_files()
+    model_source_files = sorted(source.rglob('*.py'))
     identity = {'stem': file_fingerprint(stem), 'weights': file_fingerprint(weights),
                 'config': file_fingerprint(weights.parent / 'config.yaml'), 'model': MODEL_REVISION, 'language': language,
-                'source': [file_fingerprint(path) for path in sorted(source.rglob('*.py'))]}
+                'source': [file_fingerprint(path) for path in model_source_files]}
+    def verify_inputs():
+        verify_file_fingerprint(stem, identity['stem'])
+        verify_file_fingerprint(weights, identity['weights'])
+        verify_file_fingerprint(weights.parent / 'config.yaml', identity['config'])
+        if sorted(source.rglob('*.py')) != model_source_files:
+            raise RuntimeError('Model source changed during transcription; retry.')
+        for path, expected in zip(model_source_files, identity['source']):
+            verify_file_fingerprint(path, expected)
+
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     directory = cache_root() / 'melody'; directory.mkdir(parents=True, exist_ok=True)
     cache = directory / f'{fingerprint}.json'
     if not force and cache.is_file():
         try:
-            result = json.loads(cache.read_text(encoding='utf8'))
+            result = verified_transcription_cache_payload(json.loads(cache.read_text(encoding='utf8')), 'melody', fingerprint)
+            if result is None:
+                raise ValueError('Transcription cache receipt mismatch.')
             validate_events(result['events'], result['duration'])
-            if result.get('ok') and result.get('fingerprint') == fingerprint and isinstance(result.get('candidates'), list):
-                verify_file_fingerprint(stem, identity['stem'])
+            # Historical entries may omit metadata, but explicit values
+            # must describe this model request, even before receipts existed.
+            metadata = {'schema_version': 1, 'model': MODEL_REVISION, 'source': 'vocals', 'language': language}
+            matches = all(key not in result or type(result[key]) is type(expected) and result[key] == expected
+                          for key, expected in metadata.items())
+            if result.get('ok') is True and result.get('fingerprint') == fingerprint and isinstance(result.get('candidates'), list) and matches:
+                verify_inputs()
                 log('melody: using cached vocal transcription')
                 return {**result, 'cached': True}
         except (OSError, ValueError, KeyError, TypeError):
             pass
     duration, candidates, events = infer_events(stem, source, weights, language)
-    verify_file_fingerprint(stem, identity['stem'])
+    verify_inputs()
     validate_events(events, duration)
     result = {'ok': True, 'schema_version': 1, 'model': MODEL_REVISION, 'fingerprint': fingerprint, 'source': 'vocals',
               'duration': duration, 'language': language, 'candidates': candidates, 'events': events, 'cached': False,
@@ -177,10 +202,11 @@ def analyze_melody(stem_path: str, force: bool = False, language: str = 'auto') 
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=directory, suffix='.tmp', delete=False) as output:
         temporary = Path(output.name)
         try:
-            json.dump(result, output, allow_nan=False)
+            json.dump(transcription_cache_payload(result, 'melody', fingerprint), output, allow_nan=False)
         except Exception:
             output.close(); temporary.unlink(missing_ok=True); raise
     try:
+        verify_inputs()
         temporary.replace(cache)
     finally:
         temporary.unlink(missing_ok=True)
