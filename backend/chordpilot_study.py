@@ -37,9 +37,11 @@ def _sample_boundary(time: float, sr: int, *, ceiling: bool) -> int:
 
 
 def validate_range(start: float, end: float, duration: float) -> tuple[float, float]:
+    if any(isinstance(value, bool) for value in (start, end, duration)):
+        raise ValueError("Enter valid start and end times.")
     try:
         start, end, duration = float(start), float(end), float(duration)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         raise ValueError("Enter valid start and end times.") from None
     if not all(math.isfinite(value) for value in (start, end, duration)):
         raise ValueError("Start and end times must be finite.")

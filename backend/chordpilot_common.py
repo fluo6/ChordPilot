@@ -202,11 +202,13 @@ def try_import(name: str) -> Any | None:
         return None
 
 def clamp_number(value: Any, fallback: float, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool):
+        return fallback
     try:
         numeric = float(value)
     except Exception:
         return fallback
-    return max(minimum, min(maximum, numeric))
+    return max(minimum, min(maximum, numeric)) if math.isfinite(numeric) else fallback
 
 def normalize_known_key(value: Any) -> str:
     clean = str(value or "").strip()
@@ -258,11 +260,7 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if options['chord_stability'] not in {'detailed', 'balanced', 'sustained'}:
         options['chord_stability'] = 'detailed'
     for name, default, minimum, maximum in [('tail_reduction', 0., 0., 1.), ('tail_half_life', .5, .1, 3.), ('overtone_weighting', .5, 0., 1.)]:
-        try:
-            value = float(raw.get(name, default))
-        except (TypeError, ValueError):
-            value = default
-        options[name] = round(max(minimum, min(maximum, value)), 3) if math.isfinite(value) else default
+        options[name] = round(clamp_number(raw.get(name, default), default, minimum, maximum), 3)
     options["simplify_chords"] = bool(raw.get("simplify_chords", options["simplify_chords"]))
     chord_source = str(raw.get("chord_source") or options["chord_source"]).strip().lower().replace("-", "_")
     if chord_source not in {"auto", "other", "accompaniment", "bass", "vocals", "drums", "full_mix"}:
