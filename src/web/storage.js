@@ -4,6 +4,8 @@ const path = require("node:path");
 const { markContradictoryStructureSource, savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, verifyStemContent } = require("../runtime/source-identity");
 const { approvedOnlineCover } = require("../runtime/cover-art");
 const { sessionSchemaError } = require("../runtime/session-schema");
+const { sanitizePublicLogText } = require("./work-queue");
+const { renameWithWindowsRetry, safeRemoveSync } = require("../runtime/chordpilot-services");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane, markLyricSourceReview } = require("../renderer/stem-manifest");
 
 const UUID_PATTERN = /^[a-f0-9-]{36}$/;
@@ -297,14 +299,14 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
     for (const directory of directoriesToClear) {
       const trash = path.join(cacheRoot, `.clear-${path.basename(directory)}-${crypto.randomUUID()}`);
       assertContained(cacheRoot, trash);
-      fs.renameSync(directory, trash);
+      renameWithWindowsRetry(directory, trash);
       try {
         fs.mkdirSync(directory);
       } catch (error) {
-        fs.renameSync(trash, directory);
+        renameWithWindowsRetry(trash, directory);
         throw error;
       }
-      fs.rmSync(trash, { recursive: true, force: true });
+      safeRemoveSync(trash, { recursive: true });
     }
     return summary();
   }
@@ -364,9 +366,9 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       } finally {
         if (descriptor !== undefined) fs.closeSync(descriptor);
       }
-      fs.renameSync(partPath, destination);
+      renameWithWindowsRetry(partPath, destination);
     } catch (error) {
-      try { fs.rmSync(partPath, { force: true }); } catch (_) {}
+      safeRemoveSync(partPath);
       throw error;
     }
   }
@@ -599,7 +601,7 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       fsyncFile(destinationPart);
       if (expected && await digest(destinationPart) !== expected) throw changed();
       ensureDirectory(directoryKey);
-      fs.renameSync(destinationPart, destination);
+      renameWithWindowsRetry(destinationPart, destination);
       ensureDirectory(directoryKey);
       const stats = fs.statSync(destination);
       const record = { id, kind: String(kind), name, extension, size: stats.size, filename, createdAt: String(now()) };
@@ -666,12 +668,12 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
       } else {
         try {
           ensureDirectory("tmp");
-          fs.renameSync(sourcePath, tempPath);
+          renameWithWindowsRetry(sourcePath, tempPath);
         } catch (error) {
           if (error.code !== "EXDEV") throw error;
           ensureDirectory("tmp");
           fs.copyFileSync(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
-          fs.rmSync(sourcePath);
+          safeRemoveSync(sourcePath);
         }
       }
       fsyncFile(tempPath);
@@ -749,6 +751,11 @@ function createStorage({ root, cacheRoot: configuredCacheRoot, randomUUID = cryp
           ? { extra_stems: await normalizeStems(chart.stems.extra_stems, options, true) }
           : {})
       });
+    }
+    for (const section of ["stems", "lyrics", "drums", "melody"]) {
+      if (normalized[section] && typeof normalized[section].error === "string") {
+        normalized[section] = { ...normalized[section], error: sanitizePublicLogText(normalized[section].error) };
+      }
     }
     return normalized;
   }

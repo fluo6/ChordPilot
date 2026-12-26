@@ -1849,3 +1849,48 @@ test("native optional session reopens verified full-mix transcriptions without r
     assert.equal((await services.readSessionFile(file)).session.chart.drums.stale,true);
   }
 });
+
+test("allowlisted optional-engine diagnostics and analyze-range errors are preserved without retrying interpreters", async t=>{
+  let calls=0;
+  let nextStdout='';
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:'python1'},{command:'python2'}],spawnImpl(){
+    calls++;
+    return fakeChild({code:1,stdout:nextStdout});
+  }});
+  const audioPath=path.join(root,'test.wav');fs.writeFileSync(audioPath,'bytes');
+  for(const msg of [
+    'Optional engine: full-recording analysis only; reset analysis start to zero.',
+    'Optional engine: MOSS full-song transcription exceeds the supported 420-second source limit.',
+    'Optional engine: dettato runner timed out.'
+  ]){
+    calls=0;
+    nextStdout=JSON.stringify({ok:false,error_code:'OPTIONAL_ENGINE',error:msg});
+    await assert.rejects(services.analyze({audioPath,options:{chord_engine:'chordmini'}}),err=>err.code==='OPTIONAL_ENGINE_USER'&&err.message===msg);
+    assert.equal(calls,1);
+  }
+  calls=0;
+  nextStdout=JSON.stringify({ok:false,error:'Select at least 0.05 seconds within the source duration.'});
+  await assert.rejects(services.analyzeRange({audioPath,sourcePaths:{full_mix:audioPath},start:0.1,end:0.2}),/at least 0\.05 seconds/);
+  assert.equal(calls,1);
+});
+
+test("aborting an in-flight backend call terminates the child and rejects with ABORT_ERR", async t=>{
+  let killed=false, onSpawn;
+  const spawned=new Promise(resolve=>{onSpawn=resolve;});
+  const {EventEmitter}=require('node:events');
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:'python1'}],spawnImpl(){
+    const child=new EventEmitter();
+    child.stdout=new EventEmitter();child.stderr=new EventEmitter();
+    child.stdin={write(){},end(){},on(){}};
+    child.kill=()=>{killed=true;};
+    onSpawn();
+    return child;
+  }});
+  const audioPath=path.join(root,'test.wav');fs.writeFileSync(audioPath,'bytes');
+  const controller=new AbortController();
+  const pending=services.analyze({audioPath,signal:controller.signal});
+  await spawned;
+  controller.abort();
+  await assert.rejects(pending,err=>err.code==='ABORT_ERR');
+  assert.equal(killed,true);
+});

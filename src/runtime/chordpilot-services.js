@@ -295,6 +295,16 @@ function createChordPilotServices({
   const get = httpsGet || https.get;
   const previews = new Set();
   const activeChildren = new Set();
+  function terminateChild(child) {
+    activeChildren.delete(child);
+    try {
+      if (process.platform === "win32" && Number.isInteger(child?.pid) && child.pid > 0) {
+        require("node:child_process").spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
+      } else {
+        child?.kill?.("SIGTERM");
+      }
+    } catch (_) {}
+  }
   function trackSpawn(command, args, options) {
     const child = spawn(command, args, options);
     if (child && typeof child.once === "function") {
@@ -823,7 +833,10 @@ function createChordPilotServices({
     return payload;
   }
 
-  function runBackend(args, input) {
+  function runBackend(args, input, { signal } = {}) {
+    if (signal?.aborted) {
+      return Promise.reject(Object.assign(new Error("Request aborted."), { code: "ABORT_ERR" }));
+    }
     // Availability checks must not emit interpreter paths or private stderr.
     const backendLog = args[0] === "engine-availability" ? () => {} : log;
     const melodyVenv=path.join(appRoot,'.tool-cache','melody','venv',process.platform==='win32'?'Scripts':'bin',process.platform==='win32'?'python.exe':'python');
@@ -835,6 +848,9 @@ function createChordPilotServices({
     const errors = [];
 
     function attempt(index) {
+      if (signal?.aborted) {
+        return Promise.reject(Object.assign(new Error("Request aborted."), { code: "ABORT_ERR" }));
+      }
       if (index >= candidates.length) {
         return Promise.reject(
           new Error(errors.join("\n") || "No Python backend could be started."),
@@ -853,6 +869,17 @@ function createChordPilotServices({
             windowsHide: true,
           },
         );
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          terminateChild(child);
+          reject(Object.assign(new Error("Request aborted."), { code: "ABORT_ERR" }));
+        };
+        const clearAbort = () => signal?.removeEventListener?.("abort", onAbort);
+        if (signal) {
+          if (signal.aborted) { onAbort(); return; }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
         let stdout = "";
         let stderr = "";
         child.stdout.on("data", (chunk) => {
@@ -882,6 +909,7 @@ function createChordPilotServices({
         child.on("error", (error) => {
           if (settled) return;
           settled = true;
+          clearAbort();
           const message = `${candidate.command}: ${error.message}`;
           errors.push(message);
           backendLog(`backend: ${message}`);
@@ -892,6 +920,7 @@ function createChordPilotServices({
         child.on("close", (code) => {
           if (settled) return;
           settled = true;
+          clearAbort();
           if (code !== 0 && args[0] === "export-saved-click") {
             let failure;
             try { failure = JSON.parse(stdout); } catch (_) { /* Fall back on interpreter startup failure. */ }
@@ -903,16 +932,30 @@ function createChordPilotServices({
             try {
               const failure = JSON.parse(stdout);
               if (failure?.ok === false && args[0] === "analyze" && failure.error_code === "OPTIONAL_ENGINE") {
-                // Do not expose executable paths, tool stderr, or arbitrary model text.
+                // Deliberately allowlist only exact zero-path backend diagnostics.
+                // Never expose executable paths, tool stderr, or arbitrary model text.
                 const gridMismatch = [
                   "Optional engine: ABC bar count does not match the source downbeats.",
                   "Optional engine: ABC beat count does not match the source grid.",
-                  "Optional engine: SheetSage score does not align to the existing source measures."
+                  "Optional engine: SheetSage score does not align to the existing source measures.",
+                  "Optional engine: non-quarter source grid alignment is unsupported."
                 ].includes(failure.error);
-                const message = gridMismatch
-                  ? "SheetSage score and detected grid disagree. Try Beat This! on the full recording, explicitly choose SheetSage Model grid (estimated) for a new project, or select Classic. No chart was replaced."
-                  : "Optional engine failed or is not configured. See docs/optional-engines.md, or select Classic.";
-                reject(Object.assign(new Error(message), {code:gridMismatch?"OPTIONAL_ENGINE_GRID":"OPTIONAL_ENGINE"})); return;
+                if (gridMismatch) {
+                  reject(Object.assign(new Error("SheetSage score and detected grid disagree. Try Beat This! on the full recording, explicitly choose SheetSage Model grid (estimated) for a new project, or select Classic. No chart was replaced."), {code:"OPTIONAL_ENGINE_GRID"})); return;
+                }
+                const safeUserErrors = [
+                  "Optional engine: full-recording analysis only; reset analysis start to zero.",
+                  "Optional engine: reset manual beat offset and bar phase before selecting the SheetSage model grid.",
+                  "Optional engine: SheetSage model grid requires a fresh unedited analysis.",
+                  "Optional engine: SheetSage cannot replace a grid with manual bar edits.",
+                  "Optional engine: ABC estimated clock does not match source duration.",
+                  "Optional engine: MOSS full-song transcription exceeds the supported 420-second source limit.",
+                  "Optional engine: dettato returned no final drum track. Verify source sample rate and wrapper output."
+                ];
+                if (safeUserErrors.includes(failure.error) || /^Optional engine: (sheetsage2-refined|chordformer|chordmini|dettato|moss-music-8b) runner timed out\.$/.test(failure.error || "")) {
+                  reject(Object.assign(new Error(failure.error), {code:"OPTIONAL_ENGINE_USER"})); return;
+                }
+                reject(Object.assign(new Error("Optional engine failed or is not configured. See docs/optional-engines.md, or select Classic."), {code:"OPTIONAL_ENGINE"})); return;
               }
               if (failure?.ok === false && ["analyze", "prepare-stems"].includes(args[0])) {
                 // Deliberately allowlist exact backend diagnostics. Other failures may include
@@ -930,7 +973,7 @@ function createChordPilotServices({
                 }
               }
               const reviewedContourExport = args[0] === "export" && args[4] === "--reviewed-melody-contour";
-              if ((reviewedContourExport || ['analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity','prepare-drum-velocity-review','import-vocal-pair','generate-vocal-pair'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
+              if ((reviewedContourExport || ['analyze-range','analyze-drums','analyze-melody','analyze-structure','prepare-stems','export-reviewed-drum-velocity','prepare-drum-velocity-review','import-vocal-pair','generate-vocal-pair'].includes(args[0])) && failure?.ok === false && failure.error) { reject(new Error(failure.error)); return; }
             } catch (_) { /* Interpreter startup failures still try the next candidate. */ }
             const message = `${candidate.command}: ${stderr || `exited with code ${code}`}`;
             errors.push(message);
@@ -973,7 +1016,7 @@ function createChordPilotServices({
     return availabilityPending;
   }
 
-  async function analyze({ audioPath, mode = "fast", options = {}, expectedSourceHash } = {}) {
+  async function analyze({ audioPath, mode = "fast", options = {}, expectedSourceHash, signal } = {}) {
     validateEngineOptions(options);
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
     const current = beginStudySourceUpdate(audioPath);
@@ -986,14 +1029,14 @@ function createChordPilotServices({
         mode,
         "--options",
         JSON.stringify(options),
-      ]),
+      ], undefined, { signal }),
     );
     await verify();
     if (current()) rememberStudySources(audioPath, chart);
     return chart;
   }
 
-  async function analyzeStructure({audioPath,grid,expectedSourceHash} = {}) {
+  async function analyzeStructure({audioPath,grid,expectedSourceHash,signal} = {}) {
     if(!readableAudioFile(audioPath))throw Error('Original audio is unavailable.');
     if(!grid || !Number.isFinite(grid.duration) || grid.duration<0 || !Array.isArray(grid.bars) || grid.bars.length>32768
       || grid.bars.some(bar=>!bar || !Number.isFinite(bar.start)))throw Error('Structure grid needs finite duration and bar times.');
@@ -1001,7 +1044,7 @@ function createChordPilotServices({
       ...(typeof grid.bar_alignment==='string'?{bar_alignment:grid.bar_alignment.slice(0,160)}:{})});
     if(Buffer.byteLength(input)>2*1024*1024)throw Error('Structure grid is too large.');
     const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
-    const result = await runBackend(['analyze-structure',audioPath,'--grid','-'],input);
+    const result = await runBackend(['analyze-structure',audioPath,'--grid','-'],input,{signal});
     await verify();
     return result;
   }
@@ -1165,7 +1208,7 @@ function createChordPilotServices({
     return guardAudioInputs(expectedSourceHash == null ? {encoding:file, expectedTrackHash} : {original:file, expectedSourceHash});
   }
 
-  async function analyzeRange({ audioPath, sourcePaths, start, end, options = {}, expectedSourceHash, verifyRegisteredSources = false, requestedTakeHashes, expectedTakeHashes } = {}) {
+  async function analyzeRange({ audioPath, sourcePaths, start, end, options = {}, expectedSourceHash, verifyRegisteredSources = false, requestedTakeHashes, expectedTakeHashes, signal } = {}) {
     validateStudyInputs(Object.keys(sourcePaths || {}), start, end);
     // The backend loads the original even when only stems are selected.
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
@@ -1181,13 +1224,13 @@ function createChordPilotServices({
     if (verifyRegisteredSources) assertRequestedStemHashes(requestedTakeHashes, hashes, Object.keys(takes));
     const verify = await guardAudioInputs({original:audioPath, expectedSourceHash, takes, expectedTakeHashes:hashes});
     if (verifyRegisteredSources) assertRegisteredTakes(audioPath, takes, Object.keys(takes), hashes);
-    const result = await runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)]);
+    const result = await runBackend(["analyze-range", audioPath, "--sources", JSON.stringify(sourcePaths), "--start", String(start), "--end", String(end), "--options", JSON.stringify(options)], undefined, { signal });
     await verify();
     if (verifyRegisteredSources) assertRegisteredTakes(audioPath, takes, Object.keys(takes), hashes);
     return result;
   }
 
-  async function prepareStems({audioPath, options = {}, expectedSourceHash} = {}) {
+  async function prepareStems({audioPath, options = {}, expectedSourceHash, signal} = {}) {
     if (!readableAudioFile(audioPath)) throw new Error('Original audio is unavailable.');
     const current = beginStudySourceUpdate(audioPath);
     const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
@@ -1199,14 +1242,14 @@ function createChordPilotServices({
       }
       if (options.dereverb === true) cliArgs.push('--dereverb');
     }
-    const stems = (await enrichChartPayload({stems:await runBackend(cliArgs)})).stems;
+    const stems = (await enrichChartPayload({stems:await runBackend(cliArgs, undefined, {signal})})).stems;
     if (!stems?.ok) throw new Error(stems?.error || 'Stem preparation failed.');
     await verify();
     if (current()) rememberStudySources(audioPath,{stems});
     return stems;
   }
 
-  async function analyzeDrums({audioPath,sourcePaths,force=false,expectedStemPaths,expectedSourceHash,requestedTakeHashes,expectedTakeHashes} = {}) {
+  async function analyzeDrums({audioPath,sourcePaths,force=false,expectedStemPaths,expectedSourceHash,requestedTakeHashes,expectedTakeHashes,signal} = {}) {
     const sources = sourcePaths || resolveStudySourcePaths(audioPath,['drums'],expectedStemPaths);
     if (!readableAudioFile(sources.drums)) throw new Error('Drum stem is unavailable. Prepare stems first.');
     const hashes = sourcePaths ? expectedTakeHashes : expectedRegisteredHashes(audioPath);
@@ -1215,14 +1258,14 @@ function createChordPilotServices({
       original:expectedSourceHash == null ? undefined : audioPath, expectedSourceHash, takes:{drums:sources.drums}, expectedTakeHashes:hashes
     });
     if (!sourcePaths) assertRegisteredTakes(audioPath, sources, ['drums'], hashes);
-    const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])]);
+    const result = await runBackend(['analyze-drums',sources.drums,...(force ? ['--force'] : [])], undefined, {signal});
     await verify();
     if (!sourcePaths) assertRegisteredTakes(audioPath, sources, ['drums'], hashes);
     if (!result?.ok) throw new Error(result?.error || 'Drum transcription failed.');
     return result;
   }
 
-  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource,expectedStemPaths,expectedSourceHash,requestedTakeHashes,expectedTakeHashes} = {}) {
+  async function analyzeMelody({audioPath,sourcePaths,force=false,language='auto',melodySource,expectedStemPaths,expectedSourceHash,requestedTakeHashes,expectedTakeHashes,signal} = {}) {
     const requestLead=melodySource==='vocals_lead';
     const registered=sourcePaths || (requestLead
       ? (typeof audioPath==='string' && studySourcePaths.get(pathKey(audioPath))) || {}
@@ -1253,7 +1296,7 @@ function createChordPilotServices({
     const registeredNames = requestLead ? ['vocals', 'vocals_lead'] : ['vocals'];
     if (!sourcePaths) assertRegisteredTakes(audioPath, registered, registeredNames, hashes);
     const selectedLanguage=['en','zh','yue','ja'].includes(language)?language:'auto';
-    const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])]);
+    const result=await runBackend(['analyze-melody',file,'--language',selectedLanguage,...(force?['--force']:[])], undefined, {signal});
     await verify();
     if (!sourcePaths) assertRegisteredTakes(audioPath, registered, registeredNames, hashes);
     if(!result?.ok || !Array.isArray(result.events))throw new Error(result?.error || 'Melody transcription failed.');
@@ -1435,14 +1478,7 @@ function createChordPilotServices({
 
   function cleanup() {
     for (const child of [...activeChildren]) {
-      activeChildren.delete(child);
-      try {
-        if (process.platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
-          require("node:child_process").spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
-        } else {
-          child.kill?.("SIGTERM");
-        }
-      } catch (_) {}
+      terminateChild(child);
     }
     previews.forEach(removePreview);
   }
@@ -1478,6 +1514,8 @@ function createChordPilotServices({
 }
 
 module.exports = {
+  renameWithWindowsRetry,
+  safeRemoveSync,
   writeFileAtomicallySync,
   chartInputPaths,
   assertExportDestination,
