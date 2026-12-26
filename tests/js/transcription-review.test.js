@@ -377,3 +377,24 @@ test('optional model verification basis invalidates identical notes from a diffe
   assert.equal(a.transcriptionReviewStatus(chart,bar,2,kind),'Needs review');
  }
 });
+
+test('renderTranscriptionReview invalidates cached signature when audio verification state or bass/drum events change',()=>{
+ const makeEl=tag=>({tagName:tag,className:'',textContent:'',value:'',disabled:false,checked:false,children:[],dataset:{},append(...c){this.children.push(...c);},replaceChildren(){this.children=[];},addEventListener(){},setAttribute(){}});
+ const summary=makeEl('summary'),body=makeEl('div');
+ const panel={hidden:true,querySelector:s=>s==='summary'?summary:body};
+ const state={selectedIndex:0,chartRenderer:'bass',audio:{url:'mix',exists:true,sourceMismatch:false},chart:{duration:2,bars:[{start:0,bass_events:[{start:0,end:.5,midi:36}]}]}};
+ const ctx=loadScript('src/renderer/transcription-review.js',['renderTranscriptionReview'],{
+  state,hasChart:()=>true,barEndTime:()=>2,bassPitchLabel:m=>`M${m}`,
+  document:{getElementById:id=>id==='transcriptionReview'?panel:null,createElement:makeEl}
+ });
+ ctx.renderTranscriptionReview();
+ const sig1=panel._signature;
+ assert.ok(typeof sig1==='string'&&sig1.length>0);
+ state.audio.exists=false;
+ ctx.renderTranscriptionReview();
+ assert.notEqual(panel._signature,sig1);
+ const sig2=panel._signature;
+ state.audio.exists=true;state.audio.sourceMismatch=true;
+ ctx.renderTranscriptionReview();
+ assert.notEqual(panel._signature,sig2);
+});

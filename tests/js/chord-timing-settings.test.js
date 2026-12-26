@@ -138,3 +138,36 @@ test("SheetSage estimated grid is explicit, scoped and restored without changing
  assert.equal(elements.sheetsageGridInput.disabled,true);
  assert.equal(collectAnalysisOptions().sheetsage_grid,undefined);
 });
+
+test("preset changes preserve optional lyrics engine, SheetSage grid resets when leaving SheetSage, and export selectors disable without chart",()=>{
+ const elements=new Proxy({exportButtons:[{disabled:false}],saveSessionBtn:{disabled:false},saveSessionAsBtn:{disabled:false}}, {get(target,key){return target[key] ||= control();}});
+ const xmlMode={disabled:false}, midiTrack={disabled:false};
+ const state={audio:null,chart:null,isAnalyzing:false,drumBusy:false,melodyBusy:false,study:{busy:false}};
+ const {applyAnalysisPreset,syncSheetSageGridControl,updateButtons}=loadScript("src/renderer/shell.js",["applyAnalysisPreset","syncSheetSageGridControl","updateButtons"],{
+  elements,state,hasVocalStem:()=>false,updateKeyControlState(){},updateAudioPreviewState(){},
+  document:{getElementById:id=>id==='musicxmlExportMode'?xmlMode:id==='midiExportTrack'?midiTrack:null}
+ });
+ elements.lyricsEngineInput.value="moss-music-8b";
+ applyAnalysisPreset("piano");
+ assert.equal(elements.lyricsEngineInput.value,"moss-music-8b");
+
+ elements.chordEngineInput={value:"sheetsage2-refined",selectedOptions:[{disabled:true}]};
+ elements.sheetsageGridInput.value="model";
+ syncSheetSageGridControl();
+ assert.equal(elements.sheetsageGridInput.disabled,true);
+ elements.chordEngineInput.selectedOptions=[{disabled:false}];
+ syncSheetSageGridControl();
+ assert.equal(elements.sheetsageGridInput.disabled,false);
+ elements.chordEngineInput.value="classic";
+ syncSheetSageGridControl();
+ assert.equal(elements.sheetsageGridInput.value,"measured");
+ assert.equal(elements.sheetsageGridInput.disabled,true);
+
+ updateButtons();
+ assert.equal(xmlMode.disabled,true);
+ assert.equal(midiTrack.disabled,true);
+ state.chart={bars:[{chord:'C'}]};
+ updateButtons();
+ assert.equal(xmlMode.disabled,false);
+ assert.equal(midiTrack.disabled,false);
+});

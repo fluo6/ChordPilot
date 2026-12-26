@@ -249,3 +249,14 @@ test('partially overlapped vocal estimates report the displaced onset rather tha
  assert.ok(model.diagnostics.some(d=>d.sourceIndex===1&&/overlap/i.test(d.reason)));
  assert.equal(JSON.stringify(notes),before);
 });
+
+test('polyphonic dettato vocal streams render in melodyBarNotes while classic overlaps still throw',()=>{
+ const {melodyBarNotes}=melody();
+ const events=[{start:0,end:1.2,midi:64},{start:.4,end:1.0,midi:67},{start:1.0,end:1.8,midi:69}];
+ const dettatoChart={time_signature:'4/4',duration:2,melody:{ok:true,model:'dettato',events}};
+ const notes=melodyBarNotes(dettatoChart,{start:0},2);
+ assert.equal(notes.length,3);
+ assert.deepEqual(plain(notes.map(n=>n.midi)),[64,67,69]);
+ assert.throws(()=>melodyBarNotes({time_signature:'4/4',duration:2,melody:{ok:true,model:'classic',events}},{start:0},2),/Invalid vocal note/);
+ assert.throws(()=>melodyBarNotes({time_signature:'4/4',duration:2,melody:{ok:true,model:'dettato',events:[{start:.8,end:1.2,midi:64},{start:.4,end:1.0,midi:67}]}},{start:0},2),/Invalid vocal note/);
+});

@@ -29,6 +29,16 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.audio = audio;
   state.unlinkedSourceTime = null;
   if (elements.analysisStartInput) elements.analysisStartInput.value = 0;
+  for (const [id, value] of [["chordEngineInput","classic"],["sheetsageGridInput","measured"],["notesEngineInput","classic"],["drumEngineInput","classic"],["lyricsEngineInput","whisper"]]) {
+    if (elements[id]) elements[id].value = value;
+  }
+  if (typeof syncSheetSageGridControl === "function") syncSheetSageGridControl();
+  if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+    const xmlMode = document.getElementById("musicxmlExportMode");
+    if (xmlMode) xmlMode.value = "chords";
+    const midiTrack = document.getElementById("midiExportTrack");
+    if (midiTrack) midiTrack.value = "all";
+  }
   state.chart = null;
   state.audioPreview = null;
   state.audioPreviewBusy = false;
@@ -84,6 +94,8 @@ function markOriginalSourceUnverified() {
   elements.analyzeBtn.disabled = true;
   updateProjectIdentity("Original recording unverified; relink audio.");
   updateAudioPreviewState();
+  if (typeof renderBars === "function") renderBars();
+  if (typeof renderStudy === "function") renderStudy();
   if (typeof updateButtons === "function") updateButtons();
 }
 
@@ -236,6 +248,15 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
     (elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   abandonRendererAnalysis();
   state.audio = linkedAudio;
+  // Restore full-mix lyrics (e.g. untimed MOSS or full-mix Whisper) when the
+  // verified original recording bytes match the saved lyric source receipt.
+  if (state.chart?.lyrics?.source === "full mix" && state.chart.lyrics.stale
+      && typeof state.chart.lyrics.source_content_sha256 === "string"
+      && typeof linkedAudio.content_sha256 === "string"
+      && /^[a-f0-9]{64}$/i.test(linkedAudio.content_sha256)
+      && state.chart.lyrics.source_content_sha256.toLowerCase() === linkedAudio.content_sha256.toLowerCase()) {
+    state.chart.lyrics = { ...state.chart.lyrics, stale: false };
+  }
   state.unlinkedSourceTime = null;
   state.audioPreview = null;
   elements.audioPlayer.src = audio.url;
@@ -366,6 +387,11 @@ async function applyAudioPreview(options = {}) {
         return;
       }
       if (!linkedAudio || request !== audioPreviewRequest || state.audio !== linkedAudio || state.chart !== chart) return;
+      if (typeof renderMeta === "function") renderMeta();
+      if (typeof renderBars === "function") renderBars();
+      if (typeof renderStems === "function") renderStems(state.chart?.stems);
+      if (typeof renderStudy === "function") renderStudy();
+      if (typeof renderHome === "function") renderHome();
       await applyAudioPreview({ ...options, relinkAttempted: true });
       return;
     }
@@ -678,9 +704,14 @@ function applyAnalyzedChart(chart, options = {}) {
     state.selectedIndex = Math.max(-1, Math.min(state.selectedIndex, state.chart.bars.length - 1));
     state.activeIndex = Math.max(-1, Math.min(state.activeIndex, state.chart.bars.length - 1));
   }
+  if (state.audioPreview && state.audio?.url) {
+    resetAudioPreview();
+  } else {
+    state.audioPreview = null;
+    renderStems(state.chart.stems);
+  }
   renderMeta();
   renderBars();
-  renderStems(state.chart.stems);
   renderHome();
   updateButtons();
 }
@@ -1284,14 +1315,18 @@ function midiExportData(chart, track = 'all') {
   };
   const suffix = [allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '',
     withAccompaniment ? 'generated accompaniment' : ''].filter(Boolean).join(' + ');
+  const concertOffset = Number.isInteger(chart.key_offset) ? chart.key_offset : 0;
   return {
     title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
     ...(withAccompaniment ? {accompaniment_events: chart.bars.flatMap((bar,index) =>
       // Missing or empty means the displayed legacy summary. A populated list
       // is authoritative for playback: do not fill silent spans between events.
+      // Concert-pitch MIDI tracks require transposing written chord labels back
+      // by -key_offset so accompaniment stays in key with bass and melody.
       events(Array.isArray(bar.chord_events) && bar.chord_events.length ? bar.chord_events : barChordEvents(bar,barEnd(index)),
-        ['start','end','chord']))} : {}),
+        ['start','end','chord']).map(event => concertOffset && typeof transposeChordText === 'function'
+          ? { ...event, chord: transposeChordText(event.chord, -concertOffset) } : event))} : {}),
     bars: chart.bars.map((bar, index) => {
       const end = barEnd(index);
       const bassReviewed = bassEdits && Array.isArray(bar.transcription_review?.bass?.events);

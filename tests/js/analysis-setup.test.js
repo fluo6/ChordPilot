@@ -350,3 +350,18 @@ test("classic chord refresh keeps verified full-mix notes when the new structure
  assert.equal(env.state.jobs[0].status,'done');
  assert.equal(env.state.chart.drums.stale,false);assert.equal(env.state.chart.melody.stale,false);
 });
+
+test('syncPrototypeWorkspace warns when MOSS lyrics engine is selected without the Lyrics target',()=>{
+ const nodes=new Map();
+ const node=id=>nodes.has(id)?nodes.get(id):(nodes.set(id,{textContent:'',disabled:false,hidden:false,dataset:{},children:[],replaceChildren(){},append(){},classList:{toggle(){}}}),nodes.get(id));
+ const elements={chordEngineInput:{value:'classic'},notesEngineInput:{value:'classic'},drumEngineInput:{value:'classic'},lyricsEngineInput:{value:'moss-music-8b'}};
+ const context=vm.createContext({
+  console,elements,state:{audio:{path:'a.wav',exists:true},chart:null,jobs:[],currentView:'song',editorPanel:'analysis',isAnalyzing:false,drumBusy:false,melodyBusy:false,study:{busy:false}},
+  hasChart:()=>false,optionalEngineBlockReason:()=>'',drawWaveform(){},displayChordSymbol:s=>s,chartKeyText:()=>'C',
+  syncAnalysisWorkspace(){},syncPrototypeResumePlayback(){},syncPrototypeResponsiveButtons(){},
+  document:{getElementById:node,createElement:()=>({append(){},className:'',textContent:''}),querySelector:()=>({dataset:{}}),querySelectorAll:s=>s.includes('data-prototype-target')?[{value:'chords'}]:[]}
+ });
+ vm.runInContext(read('prototype-workspace.js').split('(function initializePrototypeWorkspace(){')[0],context);
+ vm.runInContext('prototypeWorkspace.ready=true;renderPrototypeJobs=()=>{};renderPrototypePins=()=>{};syncPrototypeResumePlayback=()=>{};syncPrototypeResponsiveButtons=()=>{};syncPrototypeWorkspace();',context);
+ assert.match(node('analysisSetupRunHint').textContent,/Enable the Lyrics target to run MOSS/i);
+});

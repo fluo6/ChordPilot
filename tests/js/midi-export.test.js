@@ -257,3 +257,29 @@ test('empty event list uses the same legacy chord as the chart in every generate
   for (const mode of modes) assert.equal(midiExportData(chart,mode).accompaniment_events[0].chord,'F/A');
   assert.deepEqual(chart.bars[0].chord_events, []);
 });
+
+test('generated accompaniment transposes chords back to concert pitch when chart has key_offset', () => {
+  const chordEvents = loadScript('src/renderer/chord-events.js', ['barChordEvents']);
+  const transpose = loadScript('src/renderer/transpose.js', ['transposeChordText'], {
+    PITCH_NAMES: ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'],
+    ENHARMONIC_TO_PITCH: { 'C#':'Db','D#':'Eb','F#':'Gb','G#':'Ab','A#':'Bb' }
+  });
+  const {midiExportData} = loadScript('src/renderer/actions.js', ['midiExportData'], { ...chordEvents, ...transpose });
+  const chart = {
+    title: 'Transposed', key: 'D', detected_key: 'C', key_offset: 2, duration: 4,
+    bars: [
+      { start: 0, chord: 'D/F#', chord_events: [{ start: 0, end: 1, chord: 'D/F#' }, { start: 1, end: 2, chord: 'N.C.' }], bass_events: [{ start: 0, end: 1, midi: 40 }] },
+      { start: 2, chord: 'A7' }
+    ]
+  };
+  const before = JSON.stringify(chart);
+  for (const mode of ['accompaniment', 'all-with-accompaniment']) {
+    const exported = plain(midiExportData(chart, mode));
+    assert.deepEqual(exported.accompaniment_events, [
+      { start: 0, end: 1, chord: 'C/E' },
+      { start: 1, end: 2, chord: 'N.C.' },
+      { start: 2, end: 4, chord: 'G7' }
+    ]);
+  }
+  assert.equal(JSON.stringify(chart), before);
+});
