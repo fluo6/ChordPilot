@@ -77,16 +77,17 @@ function renderChartWorkspaceInspector(display) {
   const button=(label,run)=>{
     const element=node('button',label);element.type='button';element.addEventListener('click',run);return element;
   };
-  const verify=button(status==='Verified'?'Mark unverified':`Verify ${labels[kind]}`,()=>{
-    if(!verifyTranscription(chart,bar,end,kind,status!=='Verified')){
-      setStatus('Reset stale edits or refresh analysis before verifying.');return;
+  const modelTrack=typeof fullMixTranscriptionTrack==='function' && fullMixTranscriptionTrack(chart,kind);
+  const intent=typeof transcriptionVerificationIntent==='function' ? transcriptionVerificationIntent(chart,bar,end,kind,status) : {verified:status!=='Verified',blocked:(['drums','melody'].includes(kind)&&(!chart[kind]?.ok||chart[kind].stale))||(kind==='bass'&&!hasReviewedBassEvents(chart,bar,end))};
+  const verify=button(intent.verified?`Verify ${labels[kind]}`:'Mark unverified',()=>{
+    if(!verifyTranscription(chart,bar,end,kind,intent.verified)){
+      setStatus(modelTrack&&!transcriptionModelSourceCurrent(chart,kind)?'Relink the verified original recording before verifying model notes.':'Reset stale edits or refresh analysis before verifying.');return;
     }
     renderBars();
   });
-  verify.disabled=(['drums','melody'].includes(kind)&&(!chart[kind]?.ok||chart[kind].stale))
-    ||(kind==='bass'&&!hasReviewedBassEvents(chart,bar,end));
-  const listen=button('Listen to bar',()=>listenTranscriptionBar(chart,bar,end));
-  listen.disabled=!state.audio?.url;
+  verify.disabled=intent.blocked;
+  const listen=button(modelTrack?'Listen to analysed mix':'Listen to bar',()=>listenTranscriptionBar(chart,bar,end,modelTrack?kind:'full_mix'));
+  listen.disabled=!state.audio?.url || Boolean(modelTrack&&!transcriptionModelSourceCurrent(chart,kind));
   actions.append(verify,listen,button('Stop',stopTranscriptionListen));
   actions.append(button('Event editor',()=>{
     const editor=document.getElementById('transcriptionReview');editor.open=true;

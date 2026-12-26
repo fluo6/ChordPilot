@@ -2,7 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {loadScript,plain}=require('./helpers/load-script');
 const BassTuning=require('../../src/renderer/bass-tuning.js');
-const names=['transcriptionBasis','transcriptionReviewStatus','setTranscriptionCorrection','effectiveTranscriptionEvents','verifyTranscription','captureDetectedChords','chartDisplayTitle','hasReviewedBassEvents','reviewedBassTrack','parseReviewPitch','resetTranscriptionCorrection'];
+const names=['transcriptionBasis','transcriptionReviewStatus','setTranscriptionCorrection','effectiveTranscriptionEvents','verifyTranscription','captureDetectedChords','chartDisplayTitle','hasReviewedBassEvents','reviewedBassTrack','parseReviewPitch','resetTranscriptionCorrection','transcriptionVerificationIntent'];
 const transpose=loadScript('src/renderer/transpose.js',['transposeBarChordFields'],{PITCH_NAMES:['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'],ENHARMONIC_TO_PITCH:{}});
 const api=(state={})=>loadScript('src/renderer/transcription-review.js',names,{...transpose,state});
 
@@ -291,5 +291,89 @@ test('review audition reports truncated source after a revised duration or an un
   assert.ok(p.paused);
   if(['duration','ended'].includes(mode))assert.match(f.notices.at(-1)||'',/does not cover|ended before/);
   else assert.equal(f.notices.length,0);
+ }
+});
+
+test('optional model transcription audition uses the receipt-bound full recording instead of unrelated stems',async()=>{
+ for(const kind of ['melody','drums','bass']){
+  const env=listenFixture(),hash='a'.repeat(64);
+  env.state.audio.content_sha256=hash;env.state.audio.path='original.wav';
+  env.chart.stems.stems.push({name:'drums',path:'other-drum-stem',url:'wrong-drum-stem'});
+  if(kind==='bass')env.chart.bass_transcription={source:'full mix',engine:'dettato',source_content_sha256:hash};
+  else env.chart[kind]={ok:true,source:'full mix',model:kind==='melody'?'sheetsage2-refined':'dettato',source_content_sha256:hash};
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players[0]?.src,'full-mix',kind);
+  env.state.audio.content_sha256='b'.repeat(64);
+  env.players[0].events.timeupdate();
+  assert.equal(env.players[0].paused,true,kind);
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players.length,1,kind);
+  assert.match(env.notices.at(-1),/original|receipt|unverified/i);
+  env.state.audio={url:'relinked-mix',path:'new-location.wav',content_sha256:hash,exists:true};
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players[1]?.src,'relinked-mix',kind);
+  env.stopTranscriptionListen();
+ }
+});
+
+test('model receipt unavailable or malformed never falls back to a cached stem',async()=>{
+ for(const kind of ['bass','drums','melody']){
+  const env=listenFixture(),digest='a'.repeat(64);
+  const track={source:'full mix',model:'dettato',source_content_sha256:digest};
+  if(kind==='bass')env.chart.bass_transcription=track;else env.chart[kind]=track;
+  // No verified original receipt and a usable duplicate stem must still fail.
+  env.chart.stems.stems.push({name:'drums',path:'other',url:'unrelated'});
+  env.chart.structure={analysis:{source_hash:digest}}; // Saved evidence alone is not current proof.
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players.length,0,kind);
+  env.state.audio.content_sha256=digest;
+  track.source_content_sha256='malformed';
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players.length,0,kind);
+  track.source_content_sha256=digest;track.stale=true;
+  await env.listenTranscriptionBar(env.chart,env.chart.bars[0],2,kind);
+  assert.equal(env.players.length,0,kind);
+ }
+});
+
+test('optional model verification requires a current original media receipt and permits removing prior verification',()=>{
+ for(const kind of ['bass','drums','melody']){
+  const digest='a'.repeat(64),track={ok:true,source:'full mix',model:'dettato',source_content_sha256:digest};
+  const chart={duration:2,structure:{analysis:{source_hash:digest}},bars:[{start:0,bass_events:[{start:0,end:.5,midi:36}]}],
+   drums:{...track,events:[{time:.25,instrument:'kick'}]},melody:{...track,events:[{start:0,end:.5,midi:60}]},bass_transcription:track};
+  const state={audio:{url:'mix',exists:true}},a=api(state),bar=chart.bars[0];
+  assert.equal(a.verifyTranscription(chart,bar,2,kind,true),false,kind);
+  assert.equal(bar.transcription_review,undefined,kind);
+  assert.equal(a.transcriptionVerificationIntent(chart,bar,2,kind,'Unverified').blocked,true,kind);
+  state.audio.content_sha256=digest;
+  assert.equal(a.verifyTranscription(chart,bar,2,kind,true),true,kind);
+  assert.equal(a.transcriptionReviewStatus(chart,bar,2,kind),'Verified',kind);
+  const oldBasis=bar.transcription_review[kind].basis;
+  state.audio.content_sha256='b'.repeat(64);
+  assert.equal(a.transcriptionReviewStatus(chart,bar,2,kind),'Needs review',kind);
+  assert.equal(a.verifyTranscription(chart,bar,2,kind,true),false,kind);
+  const intent=a.transcriptionVerificationIntent(chart,bar,2,kind,'Needs review');
+  assert.equal(intent.verified,false,kind);assert.equal(intent.blocked,false,kind);
+  assert.equal(a.verifyTranscription(chart,bar,2,kind,false),true,kind);
+  assert.equal(bar.transcription_review[kind].verified,null,kind);
+  assert.equal(bar.transcription_review[kind].basis,oldBasis,kind);
+  state.audio.content_sha256=digest;
+  assert.equal(a.verifyTranscription(chart,bar,2,kind,true),true,kind);
+ }
+});
+
+test('optional model verification basis invalidates identical notes from a different full-mix receipt',()=>{
+ const digest='a'.repeat(64),replacement='b'.repeat(64),state={audio:{url:'mix',content_sha256:digest,exists:true}},a=api(state);
+ const track={ok:true,source:'full mix',model:'dettato',source_content_sha256:digest};
+ for(const kind of ['bass','drums','melody']){
+  state.audio.content_sha256=digest;
+  const chart={duration:2,source_path:'same.wav',bars:[{start:0,bass_events:[{start:0,end:.5,midi:36}]}],
+   drums:{...track,events:[{time:.25,instrument:'kick'}]},melody:{...track,events:[{start:0,end:.5,midi:60}]},bass_transcription:{...track}};
+  const bar=chart.bars[0];assert.equal(a.verifyTranscription(chart,bar,2,kind,true),true);
+  const oldBasis=bar.transcription_review[kind].basis;
+  const selected=kind==='bass'?chart.bass_transcription:chart[kind];
+  selected.source_content_sha256=replacement;state.audio.content_sha256=replacement;
+  assert.notEqual(a.transcriptionBasis(chart,bar,2,kind),oldBasis);
+  assert.equal(a.transcriptionReviewStatus(chart,bar,2,kind),'Needs review');
  }
 });

@@ -70,3 +70,5 @@
   .bars-panel > .editor-toolbar .export-actions { margin-left:0; align-items:center; }
   .bars-panel > .editor-toolbar #midiExportTrack { width: min(265px,100%); min-width:0; }
 }
+
+.song-details-music > .model-grid-notice { grid-column:1/-1; margin:0; }

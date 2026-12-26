@@ -256,3 +256,44 @@ test("estimated model clock is visibly distinguished from detected timing",()=>{
   e.context.syncSongDetails();
   assert.doesNotMatch(e.node('songHeaderTempo').textContent,/estimated grid/i);
 });
+
+test("Song Details explains the actual estimated score end without claiming beat accuracy",()=>{
+  const e=environment();
+  const chart=e.state.chart;
+  chart.duration=300.617;
+  chart.analysis_engine={rhythm_engine:'sheetsage2 estimated clock',sheetsage_clock:{model_end:299.091,recording_end:300.617}};
+  e.context.syncSongDetails();
+  const notice=e.node('songDetailsModelGridNotice');
+  assert.equal(notice.hidden,false);
+  assert.match(notice.textContent,/1\.53 s.*after.*model score/i);
+  chart.analysis_engine.sheetsage_clock.model_end=301.217;
+  e.context.syncSongDetails();
+  assert.match(notice.textContent,/0\.60 s.*clipped/i);
+  chart.analysis_engine.sheetsage_clock.model_end=300.618;
+  e.context.syncSongDetails();assert.equal(notice.hidden,true);
+  chart.analysis_engine.sheetsage_clock.model_end=299.091;
+  chart.duration=301;
+  e.context.syncSongDetails();assert.equal(notice.hidden,true);
+  chart.duration=300.617;
+  chart.analysis_engine.sheetsage_clock.model_end='299.091';
+  e.context.syncSongDetails();assert.equal(notice.hidden,true);
+  chart.analysis_engine={rhythm_engine:'beat_this_steady'};
+  e.context.syncSongDetails();assert.equal(notice.hidden,true);assert.equal(notice.textContent,'');
+});
+
+test("model track receipt is not verified by saved structure alone",()=>{
+  const e=environment(),digest='a'.repeat(64);
+  e.state.chart.duration=4;
+  e.state.chart.structure={analysis:{source_hash:digest}};
+  e.state.chart.tracks=[{name:'voice',model:'dettato',source:'full mix',source_content_sha256:digest,events:[{start:0,end:1,midi:60}]}];
+  const label=()=>{e.context.syncSongDetails();return e.node('songDetailsTrackList').children[0].textContent;};
+  assert.match(label(),/source unverified/);
+  e.state.audio.content_sha256=digest.toUpperCase();
+  assert.doesNotMatch(label(),/source unverified/);
+  e.state.audio.sourceMismatch=true;
+  assert.match(label(),/source unverified/);
+  e.state.audio.sourceMismatch=false;
+  assert.doesNotMatch(label(),/source unverified/);
+  e.state.audio.content_sha256='malformed';
+  assert.match(label(),/source unverified/);
+});
