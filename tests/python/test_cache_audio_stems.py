@@ -1013,13 +1013,21 @@ class CoherentStemBundlesTests(unittest.TestCase):
                     stems.run_demucs(song,{"vocal_separator":"demucs"})
                 self.assertFalse(any(cache.stems_cache_dir(song).rglob("stem-inventory.json")))
                 self.assertEqual(song.read_bytes(),before)
+                # A bad external CLI must not poison the verified decoded cache.
+                # Copying the staging input also avoids unlink/link ctime churn.
+                decoded=stems.demucs_decoded_source(song,44100)
+                identity=cache.file_fingerprint(decoded)
+                self.assertEqual(decoder.call_count,1)
+                with wave.open(str(decoded),"rb") as wav:
+                    self.assertEqual(wav.readframes(wav.getnframes()),bytes(128))
                 change=False
                 result=stems.run_demucs(song,{"vocal_separator":"demucs"})
                 self.assertTrue(result["ok"])
-                self.assertEqual(decoder.call_count,2)
+                self.assertEqual(decoder.call_count,1)
+                self.assertEqual(cache.file_fingerprint(decoded),identity)
                 warm=stems.run_demucs(song,{"vocal_separator":"demucs"})
                 self.assertEqual(warm["stems"],result["stems"])
-                self.assertEqual(decoder.call_count,2)
+                self.assertEqual(decoder.call_count,1)
 
     def test_cli_fallback_does_not_publish_files_abandoned_by_the_internal_attempt(self):
         from subprocess import CompletedProcess

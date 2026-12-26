@@ -276,8 +276,8 @@
       return browserChart(result.chart);
     },
 
-    async exportChart(chart, format, current = () => true) {
-      const json = JSON.stringify({ chart, format });
+    async exportChart(chart, format, current = () => true, musicxmlMode) {
+      const json = JSON.stringify({ chart, format, ...(musicxmlMode !== undefined ? {musicxmlMode} : {}) });
       const file = new Blob([json], {type: "application/json"});
       const result = file.size > 10 * 1024 * 1024
         ? await uploadFile("/api/exports/chart", "chart", file)

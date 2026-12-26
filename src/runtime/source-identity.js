@@ -1,6 +1,6 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const { markLyricSourceReview } = require("../renderer/stem-manifest");
+const { markLyricSourceReview, fullMixTrackMatches } = require("../renderer/stem-manifest");
 
 function savedSourceHash(session) {
   const value = [session?.audio?.content_sha256, session?.chart?.structure?.analysis?.source_hash]
@@ -13,7 +13,12 @@ function savedSourceHash(session) {
 function markContradictoryStructureSource(session) {
   const structure = session?.chart?.structure;
   const source = session?.audio?.content_sha256, evidence = structure?.analysis?.source_hash;
-  if (typeof source !== "string" || !/^[a-f0-9]{64}$/i.test(source) || evidence == null) return;
+  if (typeof source !== "string" || !/^[a-f0-9]{64}$/i.test(source)) return;
+  for (const kind of ["drums","melody"]) {
+    if (fullMixTrackMatches(session.chart?.[kind],session.chart,source) === false)
+      session.chart[kind] = {...session.chart[kind],stale:true};
+  }
+  if (evidence == null) return;
   if (typeof evidence !== "string" || !/^[a-f0-9]{64}$/i.test(evidence) || evidence.toLowerCase() !== source.toLowerCase()) {
     structure.stale = true;
     structure.stale_reason = "source identity changed";
@@ -50,9 +55,9 @@ function markChangedStemReviews(chart) {
   const rows = [...(Array.isArray(chart?.stems?.stems) ? chart.stems.stems : []),
     ...(Array.isArray(chart?.stems?.extra_stems) ? chart.stems.extra_stems : [])];
   const unavailable = name => rows.some(row => row?.name === name && row.content_sha256 != null && row.exists === false);
-  if (chart?.drums?.ok && unavailable("drums")) chart.drums = {...chart.drums, stale:true};
+  if (chart?.drums?.ok && (fullMixTrackMatches(chart.drums,chart) === false || (fullMixTrackMatches(chart.drums,chart) === null && unavailable("drums")))) chart.drums = {...chart.drums, stale:true};
   markLyricSourceReview(chart);
-  if (chart?.melody?.ok && unavailable(chart.melody.source === "vocals_lead" ? "vocals_lead" : "vocals")) {
+  if (chart?.melody?.ok && (fullMixTrackMatches(chart.melody,chart) === false || (fullMixTrackMatches(chart.melody,chart) === null && unavailable(chart.melody.source === "vocals_lead" ? "vocals_lead" : "vocals")))) {
     chart.melody = {...chart.melody, stale:true};
   }
 }

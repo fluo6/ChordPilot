@@ -457,10 +457,14 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
         with tempfile.TemporaryDirectory(prefix="cp_dm_") as cli_stage:
             cli_dir = Path(cli_stage)
             cli_in = cli_dir / "in.wav"
-            try:
-                os.link(source, cli_in)
-            except OSError:
-                shutil.copy2(source, cli_in)
+            # A hardlink changes the decoded inode's ctime on POSIX (invalidating
+            # its receipt even on a read-only run) and lets a misbehaving CLI
+            # corrupt verified cached PCM. An isolated copy is cheap insurance.
+            shutil.copy2(source, cli_in)
+            staged_identity = file_fingerprint(cli_in)
+            verify_file_fingerprint(source, decoded_identity)
+            if any(staged_identity[key] != decoded_identity[key] for key in ("size", "sha256")):
+                raise RuntimeError("Source changed during analysis; reopen the recording and retry.")
             cli_out = cli_dir / "out"
             cli_out.mkdir(parents=True, exist_ok=True)
             def _cli_cmd(run_dev: str) -> list[str]:
@@ -477,11 +481,13 @@ def _separate_stems(path: Path, stems_dir: Path, model_name: str, roformer_model
                     str(cli_in),
                 ]
             completed = subprocess.run(_cli_cmd(device), capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
+            verify_file_fingerprint(cli_in, staged_identity)
             verify_file_fingerprint(source, decoded_identity)
             verify_source_cache_key(demucs_input, decoded_source_key)
             if completed.returncode != 0 and device == "cuda" and "out of memory" in (completed.stderr or "").lower():
                 log("demucs: CUDA OOM in CLI; retrying on CPU")
                 completed = subprocess.run(_cli_cmd("cpu"), capture_output=True, text=True, encoding="utf-8", errors="replace", env=demucs_env())
+                verify_file_fingerprint(cli_in, staged_identity)
                 verify_file_fingerprint(source, decoded_identity)
                 verify_source_cache_key(demucs_input, decoded_source_key)
             if completed.stdout:

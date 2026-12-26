@@ -2592,3 +2592,52 @@ test("upload response rejects a changed original after metadata and retires unpu
  assert.equal(audio.content_sha256,sha("RIFFdata"));
  assert.equal(fs.readFileSync(runtime.storage.resolveMedia(audio.id).path,"utf8"),"RIFFdata");
 });
+
+test("web rejects unsafe optional engine names and score modes before reaching services", async t=>{
+  let calls=0, mode;
+  const runtime=await startTestServer(t,{services:{
+    async analyze(){calls++;return {bars:[{start:0,chord:'C'}]};},
+    async exportChart({outputPath,musicxmlMode}){calls++;mode=musicxmlMode;fs.writeFileSync(outputPath,'score');}
+  }});
+  const media=await uploadFixture(runtime,'control.wav',studyWav([220]));
+  const bad=await postJson(runtime,'/api/analyze',{mediaId:media.id,options:{notes_engine:'C:\\private\\command.exe'}});
+  assert.equal(bad.status,400);assert.equal(calls,0);assert.doesNotMatch(JSON.stringify(bad.body),/private/);
+  const badMode=await postJson(runtime,'/api/exports/chart',{format:'musicxml',chart:{title:'Control'},musicxmlMode:'../private'});
+  assert.equal(badMode.status,400);assert.equal(calls,0);
+  const good=await postJson(runtime,'/api/exports/chart',{format:'musicxml',chart:{title:'Control'},musicxmlMode:'full-score'});
+  assert.equal(good.status,200);assert.equal(mode,'full-score');assert.equal(calls,1);
+});
+
+test("real Python optional engine analysis exports a fresh canonical session and full score",async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"chordpilot-engine-fixtures-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const chord=path.join(root,"chord.py"), notes=path.join(root,"notes.py"), lyrics=path.join(root,"lyrics.py");
+  fs.writeFileSync(chord,'import json\nprint(json.dumps({"segments":[{"start":0,"end":2,"chord":"Cmaj9"}]}))\n');
+  fs.writeFileSync(notes,'import json\nfor i,(instrument,pitch,velocity) in enumerate([("electric_bass",48,67),("voice",72,90),("drums",36,105)]):\n print(json.dumps({"type":"note_start","index":i,"instrument":instrument,"pitch":pitch,"velocity":velocity,"time":0.1}))\n print(json.dumps({"type":"note_end","index":i,"time":0.3}))\nprint(json.dumps({"type":"done","notes":3}))\n');
+  fs.writeFileSync(lyrics,'print("Untimed test reference.")\n');
+  const backendScript=path.resolve(__dirname,"../../backend/chordpilot.py");
+  const services=createChordPilotServices({appRoot:path.resolve(__dirname,"../.."),backendScript,
+    env:{...process.env,CHORDPILOT_CHORDMINI_RUNNER:chord,CHORDPILOT_DETTATO_RUNNER:notes,CHORDPILOT_MOSS_MUSIC_8B_RUNNER:lyrics,CHORDPILOT_CACHE_DIR:path.join(root,"cache")},
+    pythonCandidates:[{command:process.env.CHORDPILOT_PYTHON||(process.platform==="win32"?"py":"python3"),prefix:process.platform==="win32"&&!process.env.CHORDPILOT_PYTHON?["-3",backendScript]:[backendScript]}],
+    tempDir:path.join(root,"tmp"),coverDir:path.join(root,"covers"),importDir:path.join(root,"imports"),previewDir:path.join(root,"preview")
+  });
+  const runtime=await startTestServer(t,{services});
+  const original=await uploadFixture(runtime,"isolated-control.wav",studyWav([261.63,329.63,392],2));
+  const response=await postJson(runtime,"/api/analyze",{mediaId:original.id,mode:"fast",options:{known_key:"C",chord_engine:"chordmini",notes_engine:"dettato",drum_engine:"dettato",lyrics_engine:"moss-music-8b",lyrics_enabled:true}});
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  const chart=response.body.chart;
+  assert.equal(chart.analysis_engine.chord_engine,"chordmini");
+  assert.equal(chart.analysis_engine.bass_engine,"dettato");
+  assert.equal(chart.drums.events[0].velocity,105);
+  assert.equal(chart.melody.events[0].midi,72);
+  assert.equal(chart.lyrics.timing,"untimed");assert.deepEqual(chart.lyrics.lines,[]);
+  assert.ok(!JSON.stringify(chart).includes(root));
+  assert.equal(chart.lyrics.source_path,undefined);
+  const saved={app:"ChordPilot",version:1,audio:original,chart};
+  runtime.storage.assertSessionSchema(saved);
+  const receipt=await runtime.storage.saveSession(saved);
+  const reopened=await runtime.storage.openSession(receipt.id);
+  assert.equal(reopened.session.chart.drums.events[0].velocity,105);
+  const out=await postJson(runtime,"/api/exports/chart",{chart,format:"musicxml",musicxmlMode:"full-score"});
+  assert.equal(out.status,200,JSON.stringify(out.body));
+});

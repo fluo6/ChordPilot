@@ -506,6 +506,7 @@ function lyricSummaryText() {
   }
   const result = state.chart.lyrics;
   if (result?.stale) return "Saved detected lyrics are from a different or unavailable take. Refresh lyrics to verify timing; manual cues retained.";
+  if (result?.ok && result.timing === "untimed") return "Untimed model transcript. Review phrasing before adding bar cues.";
   if (result?.ok) {
     const language = result.language ? `${result.language_mode === "specified" ? "specified" : "detected"} ${result.language}` : "auto language";
     const valid = currentLyricReferenceLines().length, invalid = (Array.isArray(result.lines) ? result.lines.length : 0) - valid;
@@ -539,6 +540,14 @@ function renderLyricsReferencePanel() {
   elements.lyricsReferencePanel.appendChild(header);
 
   const result = state.chart.lyrics;
+  if (result?.ok && !result.stale && result.timing === "untimed" && typeof result.text === "string") {
+    const transcript = document.createElement("pre");
+    transcript.className = "lyrics-reference-list";
+    transcript.style.whiteSpace = "pre-wrap";
+    transcript.textContent = result.text;
+    elements.lyricsReferencePanel.appendChild(transcript);
+    return;
+  }
   const lines = currentLyricReferenceLines();
   if (lines.length) {
     const list = document.createElement("div");

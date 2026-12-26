@@ -260,3 +260,25 @@ test("abandoning multi-target run cannot stop the next song's chain or continue 
  assert.equal(env.state.isAnalyzing,true);assert.equal(melodies,0);
  pending[1].resolve({ok:true,events:[]});await next;assert.equal(melodies,1);assert.equal(env.state.isAnalyzing,false);
 });
+
+test("external full-recording targets avoid classic stem processing and keep existing session untouched", async()=>{
+  const fresh = environment(['chords','drums','melody'],true), old = environment(['chords','drums','melody']);
+  for(const env of [fresh,old]){
+    env.elements.notesEngineInput={value:'dettato'};
+    env.elements.drumEngineInput={value:'dettato'};
+    env.context.collectAnalysisOptions=()=>({notes_engine:'dettato',drum_engine:'dettato'});
+  }
+  await fresh.run();
+  assert.equal(fresh.calls.length,1);
+  assert.equal(fresh.calls[0].name,'analyze');
+  assert.equal(fresh.calls[0].args[2].require_stems,false);
+  const original=old.state.chart;
+  await old.run();
+  assert.equal(old.calls.length,0);
+  assert.equal(old.state.chart,original);
+  assert.match(old.errors[0][1],/new recording|new session/i);
+});
+
+test("changing an optional engine select refreshes the setup run hint immediately", ()=>{
+  assert.match(read('prototype-workspace.js'), /chordEngineInput.*notesEngineInput.*drumEngineInput.*lyricsEngineInput.*addEventListener\('change',syncPrototypeWorkspace\)/);
+});

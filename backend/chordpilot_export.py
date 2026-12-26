@@ -230,7 +230,8 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
                  reviewed_melody_contour: str | None = None, midi_track: str = 'all',
                  edited_midi_projection: str | None = None,
                  reviewed_drum_velocities: str | None = None,
-                 generated_accompaniment: bool = False, protected_paths: list[str] | None = None) -> dict[str, Any]:
+                 generated_accompaniment: bool = False, protected_paths: list[str] | None = None,
+                 musicxml_mode: str = "chords") -> dict[str, Any]:
     input_bytes = Path(chart_path).read_bytes()
     chart = json.loads(input_bytes.decode("utf8"))
     if not isinstance(chart, dict):
@@ -240,6 +241,8 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
               *(Path(value) for value in (reviewed_melody_contour, edited_midi_projection, reviewed_drum_velocities) if value)]
     _require_separate_export(destination, inputs)
     format_key = format_name.lower()
+    if musicxml_mode not in ("chords", "lead-sheet", "full-score") or (musicxml_mode != "chords" and format_key != "musicxml"):
+        raise ValueError("Invalid musicxml mode for this export format.")
 
     contour, velocities = None, None
     result = {}
@@ -350,7 +353,10 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
         # or exposes a partial chart if rendering or writing fails.
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chordpilot-export-") as directory:
             staged = Path(directory) / "chart"
-            _write_chart(chart, format_key, staged, contour)
+            if musicxml_mode == "chords":
+                _write_chart(chart, format_key, staged, contour)
+            else:
+                _write_chart(chart, format_key, staged, contour, musicxml_mode)
             verify_review()
             _require_separate_export(destination, inputs)
             staged.replace(destination)
@@ -358,7 +364,7 @@ def export_chart(chart_path: str, format_name: str, output_path: str, *,
     return {"ok": True, "path": str(destination), "format": format_key, **result}
 
 
-def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, contour) -> None:
+def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, contour, musicxml_mode: str = "chords") -> None:
     if format_key == "txt":
         destination.write_text(render_txt(chart), encoding="utf8", errors="backslashreplace")
     elif format_key == "csv":
@@ -366,7 +372,7 @@ def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, cont
     elif format_key == "json":
         destination.write_text(json.dumps(chart, indent=2), encoding="utf8")
     elif format_key == "musicxml":
-        destination.write_text(render_musicxml(chart), encoding="utf8")
+        destination.write_text(render_musicxml(chart, musicxml_mode), encoding="utf8")
     elif format_key == "midi":
         destination.write_bytes(render_midi(chart, reviewed_melody_contour=contour))
     else:
@@ -450,7 +456,7 @@ def _xml_text(value: Any) -> str:
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", str(value if value is not None else ""))
 
 
-def render_musicxml(chart: dict[str, Any]) -> str:
+def _render_chord_musicxml(chart: dict[str, Any]) -> str:
     project_sections(chart)
     score = ET.Element("score-partwise", version="3.1")
     movement = ET.SubElement(score, "movement-title")
@@ -554,6 +560,311 @@ def render_musicxml(chart: dict[str, Any]) -> str:
 
     ET.indent(score, space="  ")
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + ET.tostring(score, encoding="unicode")
+
+
+# New score modes project only existing note detections onto the written bar
+# clock. Chord-only output above remains the byte-compatible legacy export.
+_SCORE_DIVISIONS = 96
+_SCORE_TYPES = [(1152, "breve", 1), (768, "breve", 0), (576, "whole", 1),
+                (384, "whole", 0), (288, "half", 1), (192, "half", 0),
+                (144, "quarter", 1), (96, "quarter", 0), (72, "eighth", 1),
+                (48, "eighth", 0), (36, "16th", 1), (24, "16th", 0),
+                (18, "32nd", 1), (12, "32nd", 0), (6, "64th", 0)]
+_SCORE_DRUMS = {
+    "kick": (36, "Bass Drum", "F", 4, None),
+    "snare": (38, "Snare Drum", "C", 5, None),
+    "hihat": (42, "Closed Hi-Hat", "G", 5, "x"),
+    "tom": (47, "Tom", "E", 5, None),
+    "cymbal": (49, "Crash Cymbal", "A", 5, "x"),
+}
+
+
+def _score_number(value):
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _score_events(section):
+    if isinstance(section, dict) and section.get("ok") and not section.get("stale") and isinstance(section.get("events"), list):
+        return section["events"]
+    return []
+
+
+def _score_clock(chart, bars, grid_ticks=24):
+    """One written clock shared between parts; sixteenth grid, finer for small meters."""
+    from bisect import bisect_right
+    starts, ends, offsets, lengths, grids = [], [], [], [], []
+    cursor = 0
+    for index, bar in enumerate(bars):
+        _, denominator, count = export_bar_meter(chart, bar)
+        length = count * 4 * _SCORE_DIVISIONS // denominator
+        start = bar.get("start", 0)
+        if not _score_number(start) or start < 0 or (starts and start <= starts[-1]):
+            raise ValueError("MusicXML score requires increasing finite bar starts.")
+        end = bars[index + 1].get("start") if index + 1 < len(bars) else chart.get("duration")
+        if not _score_number(end) or end <= start:
+            if index + 1 < len(bars):
+                raise ValueError("MusicXML score requires increasing finite bar starts.")
+            end = start + length / _SCORE_DIVISIONS * 60 / _timing_tempo(chart)
+        starts.append(start); ends.append(end); offsets.append(cursor); lengths.append(length)
+        grids.append(min(grid_ticks, 4 * _SCORE_DIVISIONS // denominator))
+        cursor += length
+    def tick(time, onset=False):
+        if not starts or time <= starts[0]:
+            return 0
+        if time >= ends[-1]:
+            return cursor
+        index = min(len(starts) - 1, bisect_right(starts, time) - 1)
+        _, denominator, count = export_bar_meter(chart, bars[index])
+        relative = event_offset_quarters(chart, starts[index], time, denominator,
+                                         bar_end=ends[index], measure_beats=count) * _SCORE_DIVISIONS
+        grid = grids[index]
+        rounded = round(relative / grid) * grid
+        # An in-bar attack at the very end still belongs to its source bar.
+        return offsets[index] + max(0, min(lengths[index] - grid if onset else lengths[index], rounded))
+    return starts, ends, offsets, lengths, grids, tick
+
+
+def _score_spans(events, clock, bass=False, semitones=0):
+    """Merge only explicit bar pieces of a common detected bass attack."""
+    starts, ends, offsets, lengths, grids, tick = clock
+    if not starts:
+        return []
+    by_pitch = {}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        left, right, pitch = event.get("start"), event.get("end"), event.get("midi")
+        if (not _score_number(left) or not _score_number(right) or left < 0 or right <= left
+                or type(pitch) is not int or not 0 <= pitch <= 127
+                or not 12 <= pitch + semitones <= 127
+                or right <= starts[0] or left >= ends[-1]):
+            continue
+        pitch += semitones
+        attack = event.get("attack_start")
+        by_pitch.setdefault(pitch, set()).add((left, right, attack if bass and _score_number(attack) else None))
+    result = []
+    for pitch, rows in by_pitch.items():
+        merged = []
+        for left, right, attack in sorted(rows, key=lambda r: (r[0], r[1], -1 if r[2] is None else r[2])):
+            if merged and (left == merged[-1][0] or (attack is not None and attack == merged[-1][2] and left <= merged[-1][1] + .001)):
+                merged[-1][1] = max(merged[-1][1], right)
+            else:
+                # Same-pitch overlaps are separate attacks, not automatic ties.
+                if merged and left < merged[-1][1]:
+                    merged[-1][1] = left
+                merged.append([left, right, attack])
+        for left, right, _ in merged:
+            a, b = tick(left, onset=True), tick(right)
+            if b <= a:
+                # Do not erase a short valid detected attack on quantization.
+                b = min(offsets[-1] + lengths[-1], a + min(grids))
+            if b > a:
+                result.append((a, b, pitch))
+    return sorted(result)
+
+
+def _score_voice_spans(spans):
+    """Separate genuine simultaneous pitches into voices instead of discarding notes."""
+    voices = []
+    for left, right, pitch in spans:
+        for voice in voices:
+            if voice[-1][1] <= left:
+                voice.append((left, right, pitch))
+                break
+        else:
+            voices.append([(left, right, pitch)])
+    return voices
+
+
+def _score_pitch(note, midi, fifths):
+    names = (["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"] if fifths < 0
+             else ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] if fifths > 0
+             else PITCH_NAMES)
+    name = names[midi % 12]
+    pitch = ET.SubElement(note, "pitch")
+    ET.SubElement(pitch, "step").text = name[0]
+    if len(name) > 1:
+        ET.SubElement(pitch, "alter").text = "1" if name[1] == "#" else "-1"
+    ET.SubElement(pitch, "octave").text = str(midi // 12 - 1)
+
+
+def _score_note_duration(measure, length, voice, *, midi=None, fifths=0, tie_in=False, tie_out=False,
+                         drum=None, chord=False, measure_rest=False):
+    # Every duration is in 96th-quarter divisions and all written pieces are
+    # conventional note/rest types. Split non-simple lengths with ties.
+    pieces = []
+    remaining = length
+    while remaining:
+        match = next((item for item in _SCORE_TYPES if item[0] <= remaining), None)
+        if match is None:
+            raise ValueError("MusicXML score duration is outside its written grid.")
+        pieces.append(match); remaining -= match[0]
+    if measure_rest:
+        pieces = [(length, None, 0)]
+    for index, (duration, kind, dots) in enumerate(pieces):
+        note = ET.SubElement(measure, "note")
+        if chord:
+            ET.SubElement(note, "chord")
+        if drum is not None:
+            _, _, step, octave, _ = _SCORE_DRUMS[drum]
+            unpitched = ET.SubElement(note, "unpitched")
+            ET.SubElement(unpitched, "display-step").text = step
+            ET.SubElement(unpitched, "display-octave").text = str(octave)
+        elif midi is not None:
+            _score_pitch(note, midi, fifths)
+        else:
+            ET.SubElement(note, "rest", {"measure": "yes"} if measure_rest else {})
+        ET.SubElement(note, "duration").text = str(duration)
+        ties = []
+        if midi is not None:
+            if tie_in or index > 0: ties.append("stop")
+            if tie_out or index < len(pieces) - 1: ties.append("start")
+        for tie in ties:
+            ET.SubElement(note, "tie", type=tie)
+        if drum is not None:
+            ET.SubElement(note, "instrument", id=f"P3-I{_SCORE_DRUMS[drum][0]}")
+        ET.SubElement(note, "voice").text = str(voice)
+        if kind:
+            ET.SubElement(note, "type").text = kind
+        for _ in range(dots):
+            ET.SubElement(note, "dot")
+        if drum is not None and _SCORE_DRUMS[drum][4]:
+            ET.SubElement(note, "notehead").text = _SCORE_DRUMS[drum][4]
+        if ties:
+            notation = ET.SubElement(note, "notations")
+            for tie in ties:
+                ET.SubElement(notation, "tied", type=tie)
+
+
+def _score_pitched_measure(measure, voices, start, length, fifths):
+    end = start + length
+    active = [[row for row in voice if row[0] < end and row[1] > start] for voice in voices]
+    present = [(i + 1, rows) for i, rows in enumerate(active) if rows]
+    if not present:
+        _score_note_duration(measure, length, 1, measure_rest=measure.get("implicit") != "yes")
+        return
+    for i, (voice, rows) in enumerate(present):
+        if i:
+            ET.SubElement(ET.SubElement(measure, "backup"), "duration").text = str(length)
+        cursor = start
+        for left, right, midi in rows:
+            a, b = max(start, left), min(end, right)
+            if a > cursor:
+                _score_note_duration(measure, a - cursor, voice)
+            _score_note_duration(measure, b - a, voice, midi=midi, fifths=fifths,
+                                 tie_in=left < start, tie_out=right > end)
+            cursor = b
+        if cursor < end:
+            _score_note_duration(measure, end - cursor, voice)
+
+
+def _score_drum_hits(events, clock):
+    starts, ends, offsets, lengths, grids, tick = clock
+    hits = {}
+    if not starts:
+        return hits
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        time, instrument = event.get("time"), event.get("instrument")
+        if _score_number(time) and starts[0] <= time < ends[-1] and isinstance(instrument, str) and instrument in _SCORE_DRUMS:
+            hits.setdefault(tick(time, onset=True), set()).add(instrument)
+    return hits
+
+
+def _score_drum_measure(measure, hits, start, length):
+    end = start + length
+    selected = [(time, instruments) for time, instruments in sorted(hits.items()) if start <= time < end]
+    if not selected:
+        _score_note_duration(measure, length, 1, measure_rest=measure.get("implicit") != "yes")
+        return
+    cursor = start
+    for hit_index, (time, instruments) in enumerate(selected):
+        if time > cursor:
+            _score_note_duration(measure, time - cursor, 1)
+        duration = min(24, selected[hit_index + 1][0] - time if hit_index + 1 < len(selected) else end - time)
+        for index, instrument in enumerate(sorted(instruments, key=lambda key: _SCORE_DRUMS[key][0])):
+            _score_note_duration(measure, duration, 1, drum=instrument, chord=index > 0)
+        cursor = time + duration
+    if cursor < end:
+        _score_note_duration(measure, end - cursor, 1)
+
+
+def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str:
+    if musicxml_mode not in ("chords", "lead-sheet", "full-score"):
+        raise ValueError("Invalid musicxml mode.")
+    legacy = _render_chord_musicxml(chart)
+    if musicxml_mode == "chords":
+        return legacy
+    import copy
+    score = ET.fromstring(legacy)
+    part_list = score.find("part-list")
+    part_list.find("score-part/part-name").text = "Lead Sheet"
+    lead = score.find("part")
+    measures = lead.findall("measure")
+    bars = _chart_bars(chart)
+    clock = _score_clock(chart, bars)
+    _, _, offsets, lengths, _, _ = clock
+    fifths = key_to_fifths(_export_key(chart.get("key", "C")))
+    # Chord labels and key are written in the currently selected key. Match
+    # the displayed bass/melody notation while leaving native MIDI and source events intact.
+    shift = chart.get("key_offset", 0)
+    semitones = int(shift) if _score_number(shift) and -127 <= shift <= 127 and int(shift) == shift else 0
+    melody = _score_voice_spans(_score_spans(_score_events(chart.get("melody")), clock, semitones=semitones))
+    # Preserve reusable written metadata before replacing the placeholder rests.
+    templates = [copy.deepcopy(measure) for measure in measures]
+    for i, measure in enumerate(measures):
+        original = measure.find("note")
+        measure.remove(original)
+        right = measure.find("barline[@location='right']")
+        if right is not None: measure.remove(right)
+        _score_pitched_measure(measure, melody, offsets[i], lengths[i], fifths)
+        if right is not None: measure.append(right)
+    if musicxml_mode == "full-score":
+        bass = _score_voice_spans(_score_spans(
+            [event for bar in bars for event in (bar.get("bass_events") if isinstance(bar.get("bass_events"), list) else [])],
+            clock, bass=True, semitones=semitones))
+        drum_clock = _score_clock(chart, bars, grid_ticks=12)
+        drums = _score_drum_hits(_score_events(chart.get("drums")), drum_clock)
+        for pid, name, sign, line in (("P2", "Bass", "F", "4"), ("P3", "Drums", "percussion", None)):
+            score_part = ET.SubElement(part_list, "score-part", id=pid)
+            ET.SubElement(score_part, "part-name").text = name
+            if pid == "P3":
+                for _, (midi, instrument_name, *_) in _SCORE_DRUMS.items():
+                    instrument = ET.SubElement(score_part, "score-instrument", id=f"P3-I{midi}")
+                    ET.SubElement(instrument, "instrument-name").text = instrument_name
+                for midi, *_ in _SCORE_DRUMS.values():
+                    instrument = ET.SubElement(score_part, "midi-instrument", id=f"P3-I{midi}")
+                    ET.SubElement(instrument, "midi-channel").text = "10"
+                    ET.SubElement(instrument, "midi-unpitched").text = str(midi + 1)
+            part = ET.SubElement(score, "part", id=pid)
+            for i, template in enumerate(templates):
+                measure = ET.SubElement(part, "measure", dict(template.attrib))
+                for node in template:
+                    if node.tag == "attributes" or (node.tag == "barline" and node.get("location") == "left"):
+                        measure.append(copy.deepcopy(node))
+                attributes = measure.find("attributes")
+                if attributes is not None and i == 0:
+                    clef = attributes.find("clef")
+                    clef.find("sign").text = sign
+                    if line is None:
+                        clef.remove(clef.find("line"))
+                        attributes.remove(attributes.find("key"))
+                    else:
+                        clef.find("line").text = line
+                if pid == "P2":
+                    _score_pitched_measure(measure, bass, offsets[i], lengths[i], fifths)
+                else:
+                    _score_drum_measure(measure, drums, offsets[i], lengths[i])
+                right = template.find("barline[@location='right']")
+                if right is not None:
+                    measure.append(copy.deepcopy(right))
+    ET.indent(score, space="  ")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(score, encoding="unicode")
+
 
 def _musicxml_symbol(symbol: str) -> str:
     clean = (symbol or "").strip().replace("♭", "b").replace("♯", "#").replace("−", "-").replace("–", "-")

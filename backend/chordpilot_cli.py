@@ -4,6 +4,7 @@ from chordpilot_common import *
 from chordpilot_analysis import analyze
 from chordpilot_study import analyze_range
 from chordpilot_export import export_chart, render_musicxml, render_txt
+from chordpilot_engines import ENGINE_CHOICES, EngineError
 
 def self_test() -> dict[str, Any]:
     chart = analyze("example.wav")
@@ -22,6 +23,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     analyze_parser.add_argument("audio_path")
     analyze_parser.add_argument("--mode", choices=["fast", "high-quality"], default="fast")
     analyze_parser.add_argument("--options", default="{}")
+    for slot, choices in ENGINE_CHOICES.items():
+        analyze_parser.add_argument("--" + slot.replace("_", "-"), choices=(*choices, "faster-whisper") if slot == "lyrics_engine" else choices)
 
     structure_parser = subparsers.add_parser('analyze-structure')
     structure_parser.add_argument('audio_path')
@@ -38,6 +41,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     export_parser.add_argument("chart_path")
     export_parser.add_argument("format")
     export_parser.add_argument("output_path")
+    export_parser.add_argument("--musicxml-mode", choices=["chords", "lead-sheet", "full-score"], default="chords")
     export_parser.add_argument('--reviewed-melody-contour',
                                help='Opt in using an independently reviewed sidecar and its original saved session.')
     export_parser.add_argument('--edited-midi-projection', help='Edited track payload from the desktop renderer.')
@@ -92,7 +96,15 @@ def main(argv: Iterable[str] | None = None) -> int:
         if args.self_test:
             respond(self_test())
         elif args.command == "analyze":
-            respond(analyze(args.audio_path, args.mode, json.loads(args.options or "{}")))
+            options = json.loads(args.options or "{}")
+            if not isinstance(options, dict):
+                raise ValueError("Analysis settings must be an object.")
+            for slot in ENGINE_CHOICES:
+                if getattr(args, slot) is not None:
+                    options[slot] = getattr(args, slot)
+            if args.lyrics_engine == "moss-music-8b":
+                options["lyrics_enabled"] = True
+            respond(analyze(args.audio_path, args.mode, options))
         elif args.command == 'analyze-structure':
             from chordpilot_structure import analyze_structure
             text = sys.stdin.read(2 * 1024 * 1024 + 1) if args.grid == '-' else args.grid
@@ -108,7 +120,8 @@ def main(argv: Iterable[str] | None = None) -> int:
                                  reviewed_melody_contour=args.reviewed_melody_contour, midi_track=args.midi_track,
                                  edited_midi_projection=args.edited_midi_projection,
                                  reviewed_drum_velocities=args.reviewed_drum_velocities,
-                                 generated_accompaniment=args.generated_accompaniment, protected_paths=args.protected_path))
+                                 generated_accompaniment=args.generated_accompaniment, protected_paths=args.protected_path,
+                                 musicxml_mode=args.musicxml_mode))
         elif args.command == "import-vocal-pair":
             from chordpilot_vocal_pair import import_pair
             source, pair, output = map(Path, (args.session_path, args.pair_root, args.new_directory))
@@ -175,6 +188,9 @@ def main(argv: Iterable[str] | None = None) -> int:
         else:
             parser.print_help(sys.stderr)
             return 2
+    except EngineError as exc:
+        respond({"ok": False, "error": str(exc), "error_code": "OPTIONAL_ENGINE"})
+        return 1
     except Exception as exc:
         respond({"ok": False, "error": str(exc)})
         return 1

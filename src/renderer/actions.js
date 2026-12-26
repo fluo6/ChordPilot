@@ -573,6 +573,13 @@ async function analyzeAudio(settings = {}) {
 
   try {
     const options = collectAnalysisOptions();
+    if (settings.external) {
+      for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine']) delete options[slot];
+      Object.assign(options,settings.external);
+    }
+    if (previousChart && ['chord_engine','notes_engine','drum_engine','lyrics_engine'].some(slot=>options[slot] && !['classic','whisper','faster-whisper'].includes(options[slot]))) {
+      throw Error('Open the recording in a new session before running optional engines. Your current chart was retained.');
+    }
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
     const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart),...owner.args);
@@ -608,7 +615,7 @@ async function analyzeAudio(settings = {}) {
       appendLog(`cache: ${state.chart.analysis_engine.cache}`);
     }
     if (state.chart.lyrics?.ok) {
-      appendLog(`lyrics: ${state.chart.lyrics.lines.length} reference lines from ${state.chart.lyrics.source}, language ${state.chart.lyrics.language || "auto"} (${state.chart.lyrics.language_mode || "detected"})`);
+      appendLog(state.chart.lyrics.timing === "untimed" ? "lyrics: untimed MOSS reference (not aligned to bars)" : `lyrics: ${state.chart.lyrics.lines.length} reference lines from ${state.chart.lyrics.source}, language ${state.chart.lyrics.language || "auto"} (${state.chart.lyrics.language_mode || "detected"})`);
     } else if (state.chart.lyrics?.error) {
       appendLog(`lyrics: ${state.chart.lyrics.error}`);
       showErrorDialog("Lyrics Unavailable", state.chart.lyrics.error, "Chord and stem analysis completed, but lyric transcription could not finish.");
@@ -634,7 +641,7 @@ async function analyzeAudio(settings = {}) {
 
 function preserveDrumAnalysis(chart, previousChart) {
   if (!previousChart?.drums?.ok) return;
-  const same = StemManifest.sameAnalysisTake(StemManifest.drumLane(previousChart.stems), StemManifest.drumLane(chart.stems));
+  const same = StemManifest.fullMixTrackMatches?.(previousChart.drums,chart) ?? StemManifest.sameAnalysisTake(StemManifest.drumLane(previousChart.stems), StemManifest.drumLane(chart.stems));
   chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !same)};
   preserveTrackReviews(chart, previousChart, "drums");
 }
@@ -805,6 +812,12 @@ async function reanalyzeSection(section) {
   syncMetaToState();
   clearLog();
   const options = collectAnalysisOptions();
+  const relevant = section === 'lyrics' ? ['lyrics_engine'] : ['chord_engine','notes_engine'];
+  if (relevant.some(slot=>options[slot] && !['classic','whisper','faster-whisper'].includes(options[slot]))) {
+    showErrorDialog('Optional local engines','Open the recording in a new session before running optional engines. Your current chart was retained.');
+    return;
+  }
+  for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine']) delete options[slot];
   const current = captureProjectScope();
 
   if (section === "lyrics") {
@@ -1334,12 +1347,14 @@ async function exportChart(format) {
         editedProjection.drums.fingerprint = state.chart.drums.fingerprint;
       }
     }
+    const scoreMode = format === "musicxml" ? document.getElementById("musicxmlExportMode")?.value : undefined;
+    const scoreArgs = scoreMode && scoreMode !== "chords" ? [scoreMode] : [];
     const result = combinedMode
       ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode, protectedPaths)
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection, undefined, protectedPaths)
       : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format,
-          ...(window.chordPilot.isWebRuntime ? [current] : [printRequest, protectedPaths]));
+          ...(window.chordPilot.isWebRuntime ? [current] : [printRequest, protectedPaths]), ...scoreArgs);
     if (!current()) return;
     setStatus(result ? (combinedMode
       ? `Exported MIDI with ${result.reviewed_attacks} reviewed drum attacks.` + (editedCombined

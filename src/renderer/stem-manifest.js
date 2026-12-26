@@ -67,11 +67,21 @@ const StemManifest = (() => {
     if (changed) chart.lyrics = {...lyric, stale:true};
   }
 
+  // These opt-in transcriptions used the recording, not a generated stem.
+  // null means a classic/legacy stem analysis; false means missing/changed receipt.
+  function fullMixTrackMatches(track, chart, audioHash) {
+    if (track?.source !== "full mix" || !["dettato","sheetsage2-refined"].includes(track.model)) return null;
+    const expected = track.source_content_sha256;
+    const actual = audioHash ?? chart?.structure?.analysis?.source_hash;
+    return typeof expected === "string" && /^[a-f0-9]{64}$/i.test(expected)
+      && typeof actual === "string" && actual.toLowerCase() === expected.toLowerCase();
+  }
+
   function updatePreparedTrackReviews(chart, before, after) {
     const vocal = chart.melody?.source === "vocals_lead" ? isolatedLeadLane : combinedVocalLane;
     for (const [kind, lane] of [["drums", drumLane], ["melody", vocal]]) {
       if (chart[kind]) chart[kind] = {...chart[kind],
-        stale: Boolean(chart[kind].stale || !sameAnalysisTake(lane(before), lane(after), true))};
+        stale: Boolean(chart[kind].stale || !(fullMixTrackMatches(chart[kind],chart) ?? sameAnalysisTake(lane(before), lane(after), true)))};
     }
     markLyricSourceReview(chart, null, before);
   }
@@ -148,6 +158,6 @@ const StemManifest = (() => {
     });
   }
 
-  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, updatePreparedTrackReviews, markLyricSourceReview };
+  return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, fullMixTrackMatches, updatePreparedTrackReviews, markLyricSourceReview };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = StemManifest;

@@ -61,7 +61,7 @@ function preserveMelodyAnalysis(chart,previousChart) {
   const isolated=previousChart.melody.source==='vocals_lead';
   const vocal = value => isolated ? StemManifest.isolatedLeadLane(value?.stems) : StemManifest.combinedVocalLane(value?.stems);
   const before=vocal(previousChart),after=vocal(chart);
-  const same=StemManifest.sameAnalysisTake(before,after);
+  const same=StemManifest.fullMixTrackMatches?.(previousChart.melody,chart) ?? StemManifest.sameAnalysisTake(before,after);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};
   preserveTrackReviews(chart, previousChart, "melody");
 }

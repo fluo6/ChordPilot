@@ -1,0 +1,130 @@
+"""Structure controls for opt-in notation; no recognizer or audio involved."""
+import copy
+import unittest
+import xml.etree.ElementTree as ET
+from chordpilot_export import render_musicxml
+
+
+def control():
+    # Deliberately sparse isolated note fixtures, not composed musical material.
+    return {'title':'Export controls','key':'Gb','tempo':120,'time_signature':'4/4','duration':3.5,
+            'beat_times':[0,.5,1,1.5,2,2.5,3],
+            'bars':[{'start':0,'number':0,'pickup_beats':1,'chord':'Gmaj7/A','section':'Pickup'},
+                    {'start':.5,'number':1,'chord':'Dbmaj9','lyrics':'cue & <text>','repeat_start':True,
+                     'bass_events':[{'start':.5,'end':2.5,'midi':36,'attack_start':.5}]},
+                    {'start':2.5,'number':2,'time_signature':'2/4','chord':'Dm(maj7)','repeat_end':2,
+                     'bass_events':[{'start':2.5,'end':3,'midi':36,'attack_start':.5},
+                                    {'start':3,'end':3.5,'midi':36,'attack_start':3}]}],
+            'melody':{'ok':True,'events':[{'start':.25,'end':.75,'midi':66},
+                                          {'start':1,'end':1.25,'midi':68}]},
+            'drums':{'ok':True,'events':[{'time':.5,'instrument':'kick','velocity':70},
+                                         {'time':.5,'instrument':'hihat','velocity':83},
+                                         {'time':2.75,'instrument':'snare'}]}}
+
+
+def measure_ticks(measure):
+    # Max cursor, counting chord members once and backups between voices.
+    cursor=high=0
+    for node in measure:
+        duration=int(node.findtext('duration','0'))
+        if node.tag=='backup':
+            cursor-=duration
+        elif node.tag=='forward' or node.tag=='note' and node.find('chord') is None:
+            cursor+=duration
+        high=max(high,cursor)
+    return high
+
+
+class MultipartMusicXmlTests(unittest.TestCase):
+    def test_default_mode_equivalent(self):
+        self.assertEqual(render_musicxml(control()),render_musicxml(control(),musicxml_mode='chords'))
+        with self.assertRaisesRegex(ValueError,'musicxml'):
+            render_musicxml(control(),musicxml_mode='unknown')
+
+    def test_lead_sheet_harmony_rehearsal_lyrics_and_tied_pickup(self):
+        chart=control();before=copy.deepcopy(chart);xml=ET.fromstring(render_musicxml(chart,'lead-sheet'))
+        self.assertEqual(len(xml.findall('./part')),1)
+        measures=xml.findall('./part/measure')
+        self.assertEqual([measure_ticks(m) for m in measures],[96,384,192])
+        self.assertEqual(measures[0].get('implicit'),'yes')
+        self.assertEqual(len(xml.findall('.//harmony')),3)
+        self.assertIsNotNone(xml.find('.//rehearsal'))
+        self.assertIn('cue & <text>',[w.text for w in xml.findall('.//words')])
+        self.assertEqual(measures[0].find('.//note[pitch]/tie').get('type'),'start')
+        self.assertEqual(measures[1].find('.//note[pitch]/tie').get('type'),'stop')
+        self.assertEqual(measures[1].find('.//note[pitch]/pitch/alter').text,'-1')
+        self.assertEqual(chart['melody'],before['melody'])
+
+    def test_full_score_bass_ties_and_drum_instruments(self):
+        xml=ET.fromstring(render_musicxml(control(),'full-score'))
+        parts=xml.findall('part')
+        self.assertEqual([p.get('id') for p in parts],['P1','P2','P3'])
+        for part in parts:
+            self.assertEqual([measure_ticks(m) for m in part.findall('measure')],[96,384,192])
+            self.assertEqual(part.findall('measure')[0].get('implicit'),'yes')
+            self.assertIsNotNone(part.find('.//repeat[@direction="forward"]'))
+            self.assertIsNotNone(part.find('.//repeat[@direction="backward"]'))
+        self.assertEqual(parts[1].findtext('.//clef/sign'),'F')
+        self.assertEqual(parts[2].findtext('.//clef/sign'),'percussion')
+        bass_second=parts[1].findall('measure')[1]
+        bass_third=parts[1].findall('measure')[2]
+        self.assertIsNotNone(bass_second.find('.//tie[@type="start"]'))
+        notes=bass_third.findall('note[pitch]')
+        self.assertEqual(len(notes),2)
+        self.assertIsNotNone(notes[0].find('tie[@type="stop"]'))
+        self.assertIsNone(notes[1].find('tie[@type="stop"]'))
+        self.assertEqual(len(parts[2].findall('.//unpitched')),3)
+        self.assertEqual(len(parts[2].findall('.//note/chord')),1)
+        self.assertTrue(all(n.find('instrument') is not None for n in parts[2].findall('.//note[unpitched]')))
+        self.assertTrue(all(n.findtext('midi-channel')=='10' for n in xml.findall('.//midi-instrument')))
+
+    def test_empty_invalid_events_remain_rests(self):
+        chart=control();chart['melody']['events']=[{'start':0,'end':1,'midi':True},{'start':0,'end':1,'midi':999}]
+        chart['drums']['events']=[{'time':.5,'instrument':'not a drum'}]
+        xml=ET.fromstring(render_musicxml(chart,'full-score'))
+        self.assertEqual(len(xml.findall('./part[@id="P1"]//pitch')),0)
+        self.assertEqual(len(xml.findall('./part[@id="P3"]//unpitched')),0)
+
+    def test_score_overlap_voices_and_close_drum_reattacks(self):
+        chart=control()
+        chart['melody']['events']=[{'start':.5,'end':1.5,'midi':60},{'start':.75,'end':1,'midi':72}]
+        chart['drums']['events']=[{'time':.5,'instrument':'snare'},{'time':.56,'instrument':'snare'}]
+        xml=ET.fromstring(render_musicxml(chart,'full-score'))
+        measure=xml.find('./part[@id="P1"]/measure[@number="1"]')
+        self.assertEqual(measure_ticks(measure),384)
+        self.assertEqual(len(measure.findall('backup')),1)
+        self.assertEqual({n.findtext('voice') for n in measure.findall('note[pitch]')},{'1','2'})
+        self.assertEqual(len(xml.findall('./part[@id="P3"]//unpitched')),2)
+
+    def test_written_key_shifts_pitches_not_drum_hits_or_source_events(self):
+        chart=control()
+        chart["key"]="Ab";chart["key_offset"]=2
+        before=copy.deepcopy(chart)
+        xml=ET.fromstring(render_musicxml(chart,"full-score"))
+        def midi(node):
+            return (int(node.findtext("octave"))+1)*12+dict(C=0,D=2,E=4,F=5,G=7,A=9,B=11)[node.findtext("step")]+int(node.findtext("alter","0"))
+        self.assertEqual(set(midi(p) for p in xml.findall('./part[@id="P1"]//pitch')),{68,70})
+        self.assertEqual(set(midi(p) for p in xml.findall('./part[@id="P2"]//pitch')),{38})
+        self.assertEqual(len(xml.findall('./part[@id="P3"]//unpitched')),3)
+        self.assertEqual(chart,before)
+
+    def test_musicxml_mode_is_wired_into_file_export(self):
+        import tempfile,json
+        from pathlib import Path
+        from chordpilot_export import export_chart
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);source=root/'chart.json';target=root/'output.musicxml'
+            source.write_text(json.dumps(control()))
+            export_chart(str(source),'musicxml',str(target),musicxml_mode='full-score')
+            self.assertEqual(len(ET.parse(target).getroot().findall('part')),3)
+            with self.assertRaisesRegex(ValueError,'musicxml'):
+                export_chart(str(source),'txt',str(root/'out.txt'),musicxml_mode='full-score')
+
+    def test_normalized_engine_harmonies_keep_structured_inversions(self):
+        for symbol in ('Abmaj9','Dm9','G13','D7b9','Dmmaj7','Cadd9','Gmaj7/A','Dm7/G'):
+            chart={'title':'Isolated symbol','tempo':120,'time_signature':'4/4','duration':2,
+                   'bars':[{'start':0,'chord':symbol}]}
+            xml=ET.fromstring(render_musicxml(chart,'full-score'))
+            self.assertEqual(len(xml.findall('.//harmony')),1,symbol)
+            if '/' in symbol:
+                self.assertIsNotNone(xml.find('.//harmony/bass'))

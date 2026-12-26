@@ -1,3 +1,4 @@
+const {validateMusicxmlMode} = require('../runtime/engine-options');
 const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard, shell } = require("electron");
 const fs = require("fs");
 const os = require("os");
@@ -287,6 +288,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload || {};
   const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid", pdf: "pdf" };
   if (!chart || typeof chart !== "object" || !Object.hasOwn(extensions, format)) throw new Error("Unsupported chart export format.");
+  validateMusicxmlMode(format, payload.musicxmlMode);
   const extension = extensions[format];
   const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
     ? ` - ${chart.midi_track}` : "";
@@ -317,7 +319,7 @@ ipcMain.handle("chart:export", async (_event, payload) => {
     writeFileAtomicallySync(result.filePath, pdf, () => assertExportDestination(result.filePath, protectedPaths));
     return { ok: true, path: result.filePath, format };
   }
-  return services.exportChart({ chart, format, outputPath: result.filePath, ...(protectedPaths.length ? { protectedPaths } : {}) });
+  return services.exportChart({ chart, format, outputPath: result.filePath, ...(payload.musicxmlMode !== undefined ? {musicxmlMode:payload.musicxmlMode} : {}), ...(protectedPaths.length ? { protectedPaths } : {}) });
 });
 
 async function chooseVocalPairInputs(generate) {

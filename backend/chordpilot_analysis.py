@@ -880,6 +880,20 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     requested_key = str((raw_options or {}).get("known_key") or "").strip()
     spell_g_flat = bool(re.fullmatch(r"g[b♭](?:\s*major)?", requested_key, flags=re.IGNORECASE))
     options = normalize_analysis_options({**raw_options, "known_key": "Gb"} if spell_g_flat else raw_options)
+    from chordpilot_engines import normalize_engine_options, engine_availability, EngineError, apply_external_engines
+    external = normalize_engine_options(options)
+    if external:
+        if not path.is_file():
+            raise EngineError("choose an available recording.")
+        if options.get("analysis_start"):
+            raise EngineError("full-recording analysis only; reset analysis start to zero.")
+        available = engine_availability()
+        for engine in set(external.values()):
+            if not available.get(engine):
+                raise EngineError(f"{engine} is not configured. See docs/optional-engines.md or choose Classic.")
+        # External checkpoints/runner revisions can change independently of the app.
+        # Do not cache their results until their full dependency identity is tracked.
+        options["use_cache"] = False
     # Separate the displayed spelling from the canonical pitch used by the detector.
     display_options = {**options, "known_key": "Gb"} if spell_g_flat else options
     known_key = str(options.get("known_key") or "").strip()
@@ -1059,7 +1073,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     if stems_result is not None:
         payload["stems"] = stems_result
 
-    if options.get("lyrics_enabled"):
+    if options.get("lyrics_enabled") and options.get("lyrics_engine") != "moss-music-8b":
         lyrics_result = generate_lyrics_reference(path, stems_result, options, duration)
         payload["lyrics"] = lyrics_result
         payload["analysis_engine"]["lyrics"] = lyrics_result.get("engine", "lyrics unavailable")
@@ -1068,6 +1082,10 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     else:
         payload["analysis_engine"]["lyrics"] = "disabled"
 
+    if external:
+        if not builtin_result.get("bars") or not builtin_result.get("duration"):
+            raise EngineError("a decoded source clock is required before importing model results.")
+        payload = apply_external_engines(payload, path, options)
     should_cache = normalized_mode == "fast" or stems_result is None or bool(stems_result.get("ok"))
     verify_source_cache_key(path, source_key)
     def verify_components():

@@ -828,3 +828,18 @@ test("saved-session Download button keeps chooser open and cancellation invalida
  elements.webSessionList.children[0].children[1].click();assert.equal(captured,"saved");assert.ok(elements.webSessionDialog.open);
  elements.webSessionCancel.click();assert.equal(await choose,null);done();await new Promise(r=>setImmediate(r));assert.equal(downloads,0);
 });
+
+test("MusicXML export forwards the explicit score mode without changing other formats",async()=>{
+  const payloads=[];
+  const runtime=bridgeEnvironment({fetch:async(url,opts)=>{
+    if(url==="/api/exports/chart"){
+      payloads.push(JSON.parse(opts.body));
+      return response({downloadUrl:"/api/media/chart-id",filename:"score.musicxml",format:"musicxml"});
+    }
+    return response({bytes:"score"});
+  }});
+  await runtime.bridge.exportChart({title:"Score",bars:[]},"musicxml",()=>true,"full-score");
+  assert.equal(payloads[0].musicxmlMode,"full-score");
+  await runtime.bridge.exportChart({title:"Score",bars:[]},"txt");
+  assert.equal(payloads[1].musicxmlMode,undefined);
+});

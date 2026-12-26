@@ -140,3 +140,13 @@ test("explicit generated lyric receipts follow content, not paths or unrelated s
   M.markLyricSourceReview(chart,{content_sha256:a});assert.notEqual(chart.lyrics.stale,true);
   M.markLyricSourceReview(chart,{content_sha256:b});assert.equal(chart.lyrics.stale,true);
 });
+
+test("full-mix optional model receipts survive unrelated stem refresh; a different source invalidates them",()=>{
+  const M=require("../../src/renderer/stem-manifest");
+  const digest="a".repeat(64), other="b".repeat(64);
+  const old={stems:[{name:'drums',path:'old',content_sha256:other},{name:'vocals',path:'old-v',content_sha256:other}]};
+  const next={stems:[{name:'drums',path:'new',content_sha256:digest},{name:'vocals',path:'new-v',content_sha256:digest}]};
+  const make=hash=>({structure:{analysis:{source_hash:hash}}, drums:{ok:true,source:'full mix',model:'dettato',source_content_sha256:digest},melody:{ok:true,source:'full mix',model:'sheetsage2-refined',source_content_sha256:digest}});
+  const same=make(digest);M.updatePreparedTrackReviews(same,old,next);assert.equal(same.drums.stale,false);assert.equal(same.melody.stale,false);
+  const different=make(other);M.updatePreparedTrackReviews(different,old,next);assert.equal(different.drums.stale,true);assert.equal(different.melody.stale,true);
+});
