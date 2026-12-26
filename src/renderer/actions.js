@@ -589,8 +589,8 @@ async function analyzeAudio(settings = {}) {
       return;
     }
     if (previousChart?.title) result.title = previousChart.title;
-    preserveDrumAnalysis(result, previousChart);
-    preserveMelodyAnalysis(result, previousChart);
+    preserveDrumAnalysis(result, previousChart, state.audio?.content_sha256);
+    preserveMelodyAnalysis(result, previousChart, state.audio?.content_sha256);
     preserveModelTracks(result, previousChart, state.audio);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,sourceAudio.path);SongStructure.preserve(result,previousChart);}
     invalidateAudioPreviewRequest();
@@ -656,9 +656,9 @@ function preserveModelTracks(chart, previousChart, audio) {
   });
 }
 
-function preserveDrumAnalysis(chart, previousChart) {
+function preserveDrumAnalysis(chart, previousChart, audioHash) {
   if (!previousChart?.drums?.ok) return;
-  const same = StemManifest.fullMixTrackMatches?.(previousChart.drums,chart) ?? StemManifest.sameAnalysisTake(StemManifest.drumLane(previousChart.stems), StemManifest.drumLane(chart.stems));
+  const same = StemManifest.fullMixTrackMatches?.(previousChart.drums,chart,audioHash) ?? StemManifest.sameAnalysisTake(StemManifest.drumLane(previousChart.stems), StemManifest.drumLane(chart.stems));
   chart.drums = {...previousChart.drums, stale: Boolean(previousChart.drums.stale || !same)};
   preserveTrackReviews(chart, previousChart, "drums");
 }
@@ -874,8 +874,8 @@ async function reanalyzeSection(section) {
     result.title = previousChart?.title || result.title;
     result.lyrics = previousChart?.lyrics;
     StemManifest.markLyricSourceReview(result, state.audio, previousChart?.stems);
-    preserveDrumAnalysis(result, previousChart);
-    preserveMelodyAnalysis(result, previousChart);
+    preserveDrumAnalysis(result, previousChart, state.audio?.content_sha256);
+    preserveMelodyAnalysis(result, previousChart, state.audio?.content_sha256);
     preserveModelTracks(result, previousChart, state.audio);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,state.audio?.path);SongStructure.preserve(result,previousChart,true);}
     applyAnalyzedChart(result, { resetSelection: false });

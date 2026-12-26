@@ -1826,3 +1826,26 @@ test("optional model failure is redacted and does not retry another interpreter"
   await assert.rejects(services.analyze({audioPath,options:{chord_engine:'chordmini'}}),err=>err.code==='OPTIONAL_ENGINE'&&!err.message.includes('secret'));
   assert.equal(calls,1);
 });
+
+test("native optional session reopens verified full-mix transcriptions without requiring a structure receipt",async t=>{
+  const {root,services}=makeServices(t),sha=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  const file=path.join(root,'model.json'),audio=path.join(root,'master.wav'),stem=path.join(root,'drums.wav');
+  fs.writeFileSync(audio,'opaque master');fs.writeFileSync(stem,'different stem');
+  const digest=sha('opaque master'),track={ok:true,model:'dettato',source:'full mix',source_content_sha256:digest,events:[]};
+  for(const structure of [undefined,{analysis:{source_hash:'b'.repeat(64),segments:[]}}]){
+    const session={app:'ChordPilot',version:1,audio:{path:audio,content_sha256:digest},chart:{duration:2,bars:[{start:0,chord:'N.C.'}],structure,
+      drums:track,melody:{...track,model:'sheetsage2-refined'},stems:{ok:true,stems:[{name:'drums',path:stem,content_sha256:sha('old stem')}]}}};
+    await services.writeSessionFile(file,session);
+    const original=fs.readFileSync(file);
+    const reopened=(await services.readSessionFile(file)).session;
+    assert.equal(reopened.audio.exists,true);
+    assert.equal(reopened.chart.stems.stems[0].exists,false);
+    assert.notEqual(reopened.chart.drums.stale,true);
+    assert.notEqual(reopened.chart.melody.stale,true);
+    if(structure)assert.equal(reopened.chart.structure.stale,true);
+    assert.deepEqual(fs.readFileSync(file),original);
+    session.chart.drums={...track,source_content_sha256:'c'.repeat(64)};
+    await services.writeSessionFile(file,session);
+    assert.equal((await services.readSessionFile(file)).session.chart.drums.stale,true);
+  }
+});

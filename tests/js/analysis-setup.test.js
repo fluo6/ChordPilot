@@ -336,3 +336,17 @@ test('retaining model tracks never trusts an old structure hash without current 
  env.context.preserveModelTracks(newlyEmitted,previous,{url:'original',content_sha256:hash});
  assert.deepEqual(newlyEmitted.tracks,[{name:'new estimate'}]);
 });
+
+test("classic chord refresh keeps verified full-mix notes when the new structure is absent",async()=>{
+ const env=environment(),old=env.state.chart,digest='a'.repeat(64);
+ env.state.audio.content_sha256=digest;
+ old.duration=4;old.bars=[{start:0,chord:'C'},{start:2,chord:'Dm'}];
+ old.drums={ok:true,source:'full mix',model:'dettato',source_content_sha256:digest,events:[]};
+ old.melody={ok:true,source:'full mix',model:'sheetsage2-refined',source_content_sha256:digest,events:[]};
+ env.context.preserveTrackReviews=()=>{};
+ env.context.window.chordPilot.analyze=async()=>({duration:4,bars:[{start:0,chord:'F'},{start:2,chord:'G'}]});
+ env.context.applyAnalyzedChart=result=>env.state.chart=result;
+ await env.context.reanalyzeSection('chords');
+ assert.equal(env.state.jobs[0].status,'done');
+ assert.equal(env.state.chart.drums.stale,false);assert.equal(env.state.chart.melody.stale,false);
+});

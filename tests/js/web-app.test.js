@@ -1672,13 +1672,19 @@ test("analysis service errors preserve actionable 422 messages without local pat
 test("default disk-backed session import accepts a genuine desktop-size chart over 32 MiB", async t => {
   const runtime = await startTestServer(t);
   const notes = "N".repeat(35 * 1024 * 1024);
-  const session = { app:"ChordPilot", version:1, chart:{title:"Large desktop session",bars:[{start:0,chord:"F#m7",notes}]},ui:{currentTime:13.25} };
+  const hash="a".repeat(64),model={source:"full mix",source_content_sha256:hash,model:"dettato"};
+  const optional={analysis_engine:{rhythm_engine:"sheetsage2 estimated clock",sheetsage_clock:{model_end:2,recording_end:2.1}},
+    tracks:[{...model,name:"electric bass",events:[{start:0,end:1,midi:36,velocity:80}]}],
+    bass_transcription:{engine:"dettato",source:"full mix",source_content_sha256:hash},
+    lyrics:{ok:true,engine:"moss-music-8b",source:"full mix",timing:"untimed",text:"Opaque reference",lines:[],source_content_sha256:hash}};
+  const session = { app:"ChordPilot", version:1, chart:{title:"Large desktop session",duration:2.1,bars:[{start:0,chord:"F#m7",notes}],...optional},ui:{currentTime:13.25} };
   const response = await importSessionFixture(runtime, session);
   assert.equal(response.status, 200, `desktop-size import was rejected: ${response.status}`);
   const {id}=await response.json();
   const opened=await runtime.storage.openSession(id);
   assert.equal(opened.session.chart.bars[0].notes.length, notes.length);
   assert.equal(opened.session.chart.bars[0].notes, notes);
+  for(const [field,value] of Object.entries(optional))assert.deepEqual(opened.session.chart[field],value,field);
   assert.equal(opened.session.ui.currentTime,13.25);
   assert.deepEqual(fs.readdirSync(path.join(runtime.root,"data","tmp")),[]);
 });
@@ -2611,13 +2617,14 @@ test("web rejects unsafe optional engine names and score modes before reaching s
 test("real Python optional engine analysis exports a fresh canonical session and full score",async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"chordpilot-engine-fixtures-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const chord=path.join(root,"chord.py"), notes=path.join(root,"notes.py"), lyrics=path.join(root,"lyrics.py");
+  const chord=path.join(root,"chord.py"), notes=path.join(root,"notes.py"), lyrics=path.join(root,"lyrics.py"), sheet=path.join(root,"sheet.py");
   fs.writeFileSync(chord,'import json\nprint(json.dumps({"segments":[{"start":0,"end":2,"chord":"Cmaj9"}]}))\n');
   fs.writeFileSync(notes,'import json\nfor i,(instrument,pitch,velocity) in enumerate([("electric_bass",48,67),("voice",72,90),("drums",36,105)]):\n print(json.dumps({"type":"note_start","index":i,"instrument":instrument,"pitch":pitch,"velocity":velocity,"time":0.1}))\n print(json.dumps({"type":"note_end","index":i,"time":0.3}))\nprint(json.dumps({"type":"done","notes":3}))\n');
   fs.writeFileSync(lyrics,'print("Untimed test reference.")\n');
+  fs.writeFileSync(sheet,'print("M:4/4\\nL:1/8\\nQ:1/4=120\\nK:C\\n\\"C\\"z8|")\n');
   const backendScript=path.resolve(__dirname,"../../backend/chordpilot.py");
   const services=createChordPilotServices({appRoot:path.resolve(__dirname,"../.."),backendScript,
-    env:{...process.env,CHORDPILOT_CHORDMINI_RUNNER:chord,CHORDPILOT_DETTATO_RUNNER:notes,CHORDPILOT_MOSS_MUSIC_8B_RUNNER:lyrics,CHORDPILOT_CACHE_DIR:path.join(root,"cache")},
+    env:{...process.env,CHORDPILOT_CHORDMINI_RUNNER:chord,CHORDPILOT_SHEETSAGE2_REFINED_RUNNER:sheet,CHORDPILOT_DETTATO_RUNNER:notes,CHORDPILOT_MOSS_MUSIC_8B_RUNNER:lyrics,CHORDPILOT_CACHE_DIR:path.join(root,"cache")},
     pythonCandidates:[{command:process.env.CHORDPILOT_PYTHON||(process.platform==="win32"?"py":"python3"),prefix:process.platform==="win32"&&!process.env.CHORDPILOT_PYTHON?["-3",backendScript]:[backendScript]}],
     tempDir:path.join(root,"tmp"),coverDir:path.join(root,"covers"),importDir:path.join(root,"imports"),previewDir:path.join(root,"preview")
   });
@@ -2640,4 +2647,41 @@ test("real Python optional engine analysis exports a fresh canonical session and
   assert.equal(reopened.session.chart.drums.events[0].velocity,105);
   const out=await postJson(runtime,"/api/exports/chart",{chart,format:"musicxml",musicxmlMode:"full-score"});
   assert.equal(out.status,200,JSON.stringify(out.body));
+
+  // A separate explicit model-clock project, with no real model downloads.
+  const second=await uploadFixture(runtime,"model-grid-control.wav",studyWav([220],2.4));
+  const model=await postJson(runtime,"/api/analyze",{mediaId:second.id,mode:"fast",options:{chord_engine:"sheetsage2-refined",sheetsage_grid:"model",notes_engine:"dettato",drum_engine:"dettato",lyrics_engine:"moss-music-8b",lyrics_enabled:true}});
+  assert.equal(model.status,200,JSON.stringify(model.body));
+  const grid=model.body.chart;
+  assert.equal(grid.analysis_engine.sheetsage_clock.model_end,2);
+  assert.ok(Math.abs(grid.analysis_engine.sheetsage_clock.recording_end-2.4)<.001);
+  const savedGrid=await runtime.storage.saveSession({app:"ChordPilot",version:1,audio:second,chart:grid});
+  const cold=createStorage({root:path.join(runtime.root,"data")});await cold.initialize();
+  const reopenedGrid=(await cold.openSession(savedGrid.id)).session;
+  for(const field of ["tracks","bass_transcription","lyrics"])assert.deepEqual(reopenedGrid.chart[field],grid[field],field);
+  assert.deepEqual(reopenedGrid.chart.analysis_engine.sheetsage_clock,grid.analysis_engine.sheetsage_clock);
+  assert.equal(reopenedGrid.chart.lyrics.timing,"untimed");
+  assert.deepEqual(reopenedGrid.chart.lyrics.lines,[]);
+  const nativeFile=path.join(root,"native.chordpilot-session.json");
+  const nativeAudio={...second,path:runtime.storage.resolveMedia(second.id).path,content_sha256:require("node:crypto").createHash("sha256").update(studyWav([220],2.4)).digest("hex")};
+  await services.writeSessionFile(nativeFile,{...reopenedGrid,audio:nativeAudio});
+  const native=(await services.readSessionFile(nativeFile)).session;
+  assert.equal(native.audio.exists,true);
+  for(const field of ["tracks","bass_transcription","lyrics"])assert.deepEqual(native.chart[field],grid[field],field);
+  assert.deepEqual(native.chart.analysis_engine.sheetsage_clock,grid.analysis_engine.sheetsage_clock);
+  // Matching and changed relink bytes; the original saved evidence is untouched.
+  const match=await uploadFixture(runtime,"identical.wav",studyWav([220],2.4));
+  const different=await uploadFixture(runtime,"changed.wav",studyWav([440],2.4));
+  const relink=mediaId=>postJson(runtime,"/api/sessions/"+savedGrid.id+"/relink-stems",{mediaId,verifyOnly:true});
+  assert.equal((await relink(match.id)).status,200);
+  assert.notEqual((await relink(different.id)).status,200);
+  for(const format of ["musicxml","midi","txt"]){
+    const exported=await postJson(runtime,"/api/exports/chart",{chart:reopenedGrid.chart,format,...(format==="musicxml"?{musicxmlMode:"full-score"}:{})});
+    assert.equal(exported.status,200,JSON.stringify(exported.body));
+    const downloaded=await fetch(runtime.url+exported.body.downloadUrl);
+    assert.equal(downloaded.status,200);
+    const bytes=Buffer.from(await downloaded.arrayBuffer());
+    assert.ok(bytes.length>0);
+    assert.ok(!bytes.includes("Untimed test reference."),"untimed words must not become timed cues");
+  }
 });

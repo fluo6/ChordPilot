@@ -150,3 +150,13 @@ test("full-mix optional model receipts survive unrelated stem refresh; a differe
   const same=make(digest);M.updatePreparedTrackReviews(same,old,next);assert.equal(same.drums.stale,false);assert.equal(same.melody.stale,false);
   const different=make(other);M.updatePreparedTrackReviews(different,old,next);assert.equal(different.drums.stale,true);assert.equal(different.melody.stale,true);
 });
+
+test("current recording receipt takes precedence over historical structure when preparing stems",()=>{
+  const M=require('../../src/renderer/stem-manifest');
+  const digest='a'.repeat(64),other='b'.repeat(64);
+  const make=()=>({structure:{analysis:{source_hash:other}},drums:{ok:true,source:'full mix',model:'dettato',source_content_sha256:digest},melody:{ok:true,source:'full mix',model:'sheetsage2-refined',source_content_sha256:digest}});
+  const chart=make(); M.updatePreparedTrackReviews(chart,{}, {}, {content_sha256:digest,exists:true});
+  assert.equal(chart.drums.stale,false);assert.equal(chart.melody.stale,false);
+  const changed=make(); M.updatePreparedTrackReviews(changed,{}, {}, {content_sha256:other,exists:true});
+  assert.equal(changed.drums.stale,true);assert.equal(changed.melody.stale,true);
+});
