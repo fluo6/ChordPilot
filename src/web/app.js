@@ -648,6 +648,14 @@ function createWebApp({
     return {sourcePaths, ...(Object.keys(expectedTakeHashes).length ? {expectedTakeHashes} : {}), verify};
   }
 
+  function requestSignal(req, res) {
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableEnded) controller.abort(); };
+    if (req.aborted || res.destroyed) abort();
+    else res.once("close", abort);
+    return { signal: controller.signal, cleanup: () => res.off?.("close", abort) };
+  }
+
   app.post("/api/analyze-range", asyncRoute(async (req, res) => {
     const { mediaId, sources, expectedStemIds, expectedSourceHash, start, end, options = {} } = req.body || {};
     try { validateStudyInputs(sources, start, end); } catch (error) { throw new HttpError(400, "INVALID_STUDY", error.message); }
@@ -655,20 +663,25 @@ function createWebApp({
     await resolveMedia(mediaId);
     storage.resolveStudySources(mediaId, sources, expectedStemIds);
     logBroker.publish("study: queued");
-    const result = await queue.enqueue("Local Study", async () => {
-      if (req.aborted || res.destroyed) return;
-      const media = await resolveMedia(mediaId);
-      const {verify, ...take} = studyTakeRequest(mediaId, () => storage.resolveStudySources(mediaId, sources, expectedStemIds), req.body?.requestedTakeHashes);
-      logBroker.publish("study: started");
-      try {
-        const result = await services.analyzeRange({ audioPath: media.path, ...take, start, end, options, ...(expectedSourceHash === undefined ? {} : { expectedSourceHash }) });
-        verify(); return result;
-      } catch (error) {
-        if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
-        if (error.code === "MEDIA_CHANGED") throw error;
-        throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
-      }
-    });
+    const abortState = requestSignal(req, res);
+    let result;
+    try {
+      result = await queue.enqueue("Local Study", async () => {
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        const media = await resolveMedia(mediaId);
+        const {verify, ...take} = studyTakeRequest(mediaId, () => storage.resolveStudySources(mediaId, sources, expectedStemIds), req.body?.requestedTakeHashes);
+        logBroker.publish("study: started");
+        try {
+          const result = await services.analyzeRange({ audioPath: media.path, ...take, start, end, options, ...(expectedSourceHash === undefined ? {} : { expectedSourceHash }), signal: abortState.signal });
+          verify(); return result;
+        } catch (error) {
+          if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return;
+          if (error.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+          if (error.code === "MEDIA_CHANGED") throw error;
+          throw new HttpError(422, "STUDY_ANALYSIS_FAILED", sanitizePublicLogText(error.message || "Selection analysis failed."));
+        }
+      });
+    } finally { abortState.cleanup(); }
     if (!req.aborted && !res.destroyed) {
       res.json({ result: redactLocationMetadata(result) });
       logBroker.publish("study: complete");
@@ -678,51 +691,65 @@ function createWebApp({
   app.post('/api/prepare-stems', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
-    const stems = await queue.enqueue('Prepare stems', async () => {
-      if (req.aborted || res.destroyed) return;
-      const current = await resolveMedia(media.id);
-      const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
-      if (req.aborted || res.destroyed) return;
-      let result;
-      try {
-        result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {},expectedSourceHash:guard.expectedSourceHash});
-      } catch (error) {
-        if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
-        if (error instanceof HttpError || error?.code === "DEMUCS_UNAVAILABLE") throw error;
-        throw new HttpError(422, "STEM_PREPARATION_FAILED", sanitizePublicLogText(error.message || "Stem preparation failed."));
-      }
-      const chart = await publishAnalysisChart(req, res, current, {stems:result}, guard.verify);
-      return chart?.stems;
-    });
+    const abortState = requestSignal(req, res);
+    let stems;
+    try {
+      stems = await queue.enqueue('Prepare stems', async () => {
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        const current = await resolveMedia(media.id);
+        const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        let result;
+        try {
+          result = await services.prepareStems({audioPath:current.path, options:req.body?.options || {},expectedSourceHash:guard.expectedSourceHash, signal:abortState.signal});
+        } catch (error) {
+          if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return;
+          if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+          if (error instanceof HttpError || error?.code === "DEMUCS_UNAVAILABLE") throw error;
+          throw new HttpError(422, "STEM_PREPARATION_FAILED", sanitizePublicLogText(error.message || "Stem preparation failed."));
+        }
+        const chart = await publishAnalysisChart(req, res, current, {stems:result}, guard.verify);
+        return chart?.stems;
+      });
+    } finally { abortState.cleanup(); }
     if (!req.aborted && !res.destroyed) res.json({stems});
   }));
 
   app.post('/api/analyze-structure',asyncRoute(async(req,res)=>{
     const media=await resolveMedia(req.body?.mediaId);
-    const result=await queue.enqueue('Song structure',async()=>{
-      if (req.aborted || res.destroyed) return;
-      const current = await resolveMedia(media.id);
-      try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});}
-      catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
-    });
+    const abortState = requestSignal(req, res);
+    let result;
+    try {
+      result=await queue.enqueue('Song structure',async()=>{
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        const current = await resolveMedia(media.id);
+        try{return await services.analyzeStructure({audioPath:current.path,grid:req.body?.grid,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash}), signal:abortState.signal});}
+        catch(error){if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return; if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'STRUCTURE_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Structure analysis failed.'));}
+      });
+    } finally { abortState.cleanup(); }
     if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
   app.post('/api/analyze-drums', asyncRoute(async (req,res) => {
     const media = await resolveMedia(req.body?.mediaId);
     storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds);
-    const result = await queue.enqueue('Drum transcription', async () => {
-      if (req.aborted || res.destroyed) return;
-      const current = await resolveMedia(media.id);
-      const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds),req.body?.requestedTakeHashes);
-      try {
-        const result = await services.analyzeDrums({audioPath:current.path,...take,force:req.body?.force === true,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});
-        verify(); return result;
-      } catch (error) {
-        if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
-        throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
-      }
-    });
+    const abortState = requestSignal(req, res);
+    let result;
+    try {
+      result = await queue.enqueue('Drum transcription', async () => {
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        const current = await resolveMedia(media.id);
+        const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveStudySources(media.id,['drums'],req.body?.expectedStemIds),req.body?.requestedTakeHashes);
+        try {
+          const result = await services.analyzeDrums({audioPath:current.path,...take,force:req.body?.force === true,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash}), signal:abortState.signal});
+          verify(); return result;
+        } catch (error) {
+          if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return;
+          if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+          throw new HttpError(422,'DRUM_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Drum transcription failed.'));
+        }
+      });
+    } finally { abortState.cleanup(); }
     if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
@@ -730,13 +757,17 @@ function createWebApp({
     const media=await resolveMedia(req.body?.mediaId);
     const melodySource=req.body?.melodySource==='vocals_lead'?'vocals_lead':undefined;
     storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds);
-    const result=await queue.enqueue('Vocal melody transcription',async()=>{
-      if (req.aborted || res.destroyed) return;
-      const current = await resolveMedia(media.id);
-      const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds),req.body?.requestedTakeHashes);
-      try{const result=await services.analyzeMelody({audioPath:current.path,...take,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash})});verify();return result;}
-      catch(error){if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
-    });
+    const abortState = requestSignal(req, res);
+    let result;
+    try {
+      result=await queue.enqueue('Vocal melody transcription',async()=>{
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
+        const current = await resolveMedia(media.id);
+        const {verify, ...take} = studyTakeRequest(media.id, () => storage.resolveMelodySources(media.id,melodySource,req.body?.expectedStemIds),req.body?.requestedTakeHashes);
+        try{const result=await services.analyzeMelody({audioPath:current.path,...take,force:req.body?.force===true,language:req.body?.language,melodySource,...(req.body?.expectedSourceHash === undefined ? {} : {expectedSourceHash:req.body.expectedSourceHash}), signal:abortState.signal});verify();return result;}
+        catch(error){if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return; if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording."); throw new HttpError(422,'MELODY_ANALYSIS_FAILED',sanitizePublicLogText(error.message || 'Melody transcription failed.'));}
+      });
+    } finally { abortState.cleanup(); }
     if (!req.aborted && !res.destroyed) res.json({result:redactLocationMetadata(result)});
   }));
 
@@ -751,12 +782,13 @@ function createWebApp({
     const queuedAt = Date.now();
     let startedAt;
     logBroker.publish("analysis: queued");
+    const abortState = requestSignal(req, res);
     try {
       const chart = await queue.enqueue(`analysis: ${media.name}`, async () => {
-        if (req.aborted || res.destroyed) return;
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
         const current = await resolveMedia(media.id);
         const guard = await beginPublicationGuard(current, req.body?.expectedSourceHash);
-        if (req.aborted || res.destroyed) return;
+        if (req.aborted || res.destroyed || abortState.signal.aborted) return;
         startedAt = Date.now();
         logBroker.publish("analysis: started");
         const progressTimer = setInterval(() => {
@@ -769,7 +801,8 @@ function createWebApp({
             audioPath: current.path,
             mode,
             options,
-            expectedSourceHash: guard.expectedSourceHash
+            expectedSourceHash: guard.expectedSourceHash,
+            signal: abortState.signal
           });
           // The backend derives a title from its input filename. Uploaded
           // media use private UUID filenames; restore only that fallback title.
@@ -784,12 +817,16 @@ function createWebApp({
       res.json({ chart });
       logBroker.publish(`analysis: complete (${elapsedSeconds.toFixed(1)}s)`);
     } catch (error) {
+      if (error?.code === "ABORT_ERR" && (req.aborted || res.destroyed)) return;
       const elapsedSeconds = (Date.now() - (startedAt || queuedAt)) / 1000;
       logBroker.publish(`analysis: failed (${elapsedSeconds.toFixed(1)}s): Analysis could not be completed.`);
       if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
       if (error?.code === "OPTIONAL_ENGINE_GRID") throw new HttpError(422,"OPTIONAL_ENGINE_GRID","SheetSage score and detected grid disagree. Try Beat This! on the full recording, explicitly choose SheetSage Model grid (estimated) for a new project, or select Classic.");
+      if (error?.code === "OPTIONAL_ENGINE_USER") throw new HttpError(422,"OPTIONAL_ENGINE",error.message);
       if (error?.code === "OPTIONAL_ENGINE") throw new HttpError(422,"OPTIONAL_ENGINE","Optional engine failed or is not configured on the server. Select Classic or configure the local engine.");
       throw error;
+    } finally {
+      abortState.cleanup();
     }
   }));
 

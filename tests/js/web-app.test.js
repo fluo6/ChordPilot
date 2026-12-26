@@ -2685,3 +2685,32 @@ test("real Python optional engine analysis exports a fresh canonical session and
     assert.ok(!bytes.includes("Untimed test reference."),"untimed words must not become timed cues");
   }
 });
+
+test("web /api/analyze surfaces allowlisted optional-engine errors and sanitizes host paths in soft stem/lyric errors", async t => {
+  let analyzeImpl;
+  const runtime = await startTestServer(t, {
+    services: {
+      async analyze(args) { return analyzeImpl(args); }
+    }
+  });
+  const media = await uploadFixture(runtime, "sample.wav", studyWav([220], 2));
+
+  // 1. Safe allowlisted OPTIONAL_ENGINE_USER error surfaces cleanly on HTTP 422
+  analyzeImpl = async () => {
+    throw Object.assign(new Error("Optional engine: full-recording analysis only; reset analysis start to zero."), { code: "OPTIONAL_ENGINE_USER" });
+  };
+  const userErr = await postJson(runtime, "/api/analyze", { mediaId: media.id, mode: "fast", options: { chord_engine: "chordmini" } });
+  assert.equal(userErr.status, 422);
+  assert.match(userErr.body.error.message, /reset analysis start to zero/i);
+
+  // 2. Non-fatal stems.error & lyrics.error redact raw host paths in HTTP 200 payload
+  analyzeImpl = async () => ({
+    title: "Song", duration: 2, bars: [{ start: 0, chord: "C" }],
+    stems: { ok: false, error: "Demucs failed at C:\\Users\\secret\\cache\\model.ckpt", stems: [] },
+    lyrics: { ok: false, error: "whisper: cannot open /home/secret/private.wav", lines: [] }
+  });
+  const softErr = await postJson(runtime, "/api/analyze", { mediaId: media.id, mode: "fast", options: {} });
+  assert.equal(softErr.status, 200);
+  assert.ok(!softErr.body.chart.stems.error.includes("secret"));
+  assert.ok(!softErr.body.chart.lyrics.error.includes("secret"));
+});
