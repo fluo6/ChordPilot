@@ -12,7 +12,7 @@ const {
   shouldShowBackendLog
 } = require("../../src/runtime/chordpilot-services");
 
-function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false, scopeCurrent = ()=>true, onPdf = ()=>{}, verifyRelink, readSession } = {}) {
+function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilot-main-test", selections = [], generate, env, buildAudioPayload, cancelSave = false, scopeCurrent = ()=>true, onPdf = ()=>{}, verifyRelink, readSession, engineAvailability } = {}) {
   const handlers = new Map();
   const exportCalls = [];
   const chartExportCalls = [];
@@ -23,6 +23,7 @@ function loadElectronExportHandler({ confirmResponse = 0, root = "/tmp/chordpilo
   let serviceOptions;
   const services = {
     cleanup() {},
+    engineAvailability,
     buildAudioPayload(file) { return buildAudioPayload ? buildAudioPayload(file) : {path: file}; },
     relinkStudySources(...args) { relinks.push(args); },
     async readSessionFile(file, options) { return readSession(file,options); },
@@ -428,4 +429,13 @@ test("reviewed contour chooser retains live project protection across old saved 
   assert.equal(cancelled.chartExportCalls.length,0);
  }
  assert.equal(fs.readFileSync(live,"utf8"),"opaque-live");
+});
+
+test("desktop engine configuration IPC only exposes validated flags and no paths",async()=>{
+ const flags={'sheetsage2-refined':true,chordformer:false,chordmini:false,dettato:false,'moss-music-8b':false};
+ let calls=0;
+ const {handlers}=loadElectronExportHandler({engineAvailability:async()=>calls++===0?{ok:true,engines:{...flags,runner:"C:/private"}}:{ok:true,engines:{...flags,dettato:"C:/private"}}});
+ const get=handlers.get("engine:availability");
+ assert.deepEqual(JSON.parse(JSON.stringify(await get())),{ok:true,engines:flags});
+ await assert.rejects(()=>get(),error=>/configuration/.test(error.message)&&!error.message.includes('private'));
 });

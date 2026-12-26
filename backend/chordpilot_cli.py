@@ -18,6 +18,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ChordPilot backend")
     parser.add_argument("--self-test", action="store_true")
     subparsers = parser.add_subparsers(dest="command")
+    subparsers.add_parser("engine-availability", help="Report local runner configuration flags only.")
 
     analyze_parser = subparsers.add_parser("analyze")
     analyze_parser.add_argument("audio_path")
@@ -25,6 +26,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     analyze_parser.add_argument("--options", default="{}")
     for slot, choices in ENGINE_CHOICES.items():
         analyze_parser.add_argument("--" + slot.replace("_", "-"), choices=(*choices, "faster-whisper") if slot == "lyrics_engine" else choices)
+
+    analyze_parser.add_argument("--sheetsage-grid", choices=("measured","model"))
 
     structure_parser = subparsers.add_parser('analyze-structure')
     structure_parser.add_argument('audio_path')
@@ -95,6 +98,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         if args.self_test:
             respond(self_test())
+        elif args.command == "engine-availability":
+            from chordpilot_engines import engine_availability
+            respond({"ok": True, "engines": engine_availability()})
         elif args.command == "analyze":
             options = json.loads(args.options or "{}")
             if not isinstance(options, dict):
@@ -102,6 +108,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             for slot in ENGINE_CHOICES:
                 if getattr(args, slot) is not None:
                     options[slot] = getattr(args, slot)
+            if args.sheetsage_grid is not None:
+                options["sheetsage_grid"]=args.sheetsage_grid
             if args.lyrics_engine == "moss-music-8b":
                 options["lyrics_enabled"] = True
             respond(analyze(args.audio_path, args.mode, options))

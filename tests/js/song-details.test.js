@@ -225,3 +225,34 @@ test('Charts Edit reuses the bound bar/export toolbar instead of hiding it in co
  e.state.editorPanel='analysis';e.context.syncSongDetailsVisibility();
  assert.equal(tools.parentElement,home);
 });
+
+test("optional full-mix tracks display separate read-only counts and disappear on project switch",()=>{
+  const e=environment();
+  assert.equal(e.node('songDetailsTrackSummary').hidden,true);
+  e.state.chart.duration=4;
+  e.state.chart.tracks=[{name:'electric_bass',model:'dettato',events:[{start:0,end:1,midi:40,velocity:88},{start:1,end:1.5,midi:43,velocity:62}]},
+    {name:'voice',model:'dettato',events:[{start:0,end:2,midi:72}]},
+    {name:'missing',events:[{start:3,end:9,midi:60}]}];
+  const before=JSON.stringify(e.state.chart);
+  e.context.syncSongDetails();
+  const panel=e.node('songDetailsTrackSummary');
+  assert.equal(panel.hidden,false);
+  const lines=e.node('songDetailsTrackList').children.map(n=>n.textContent);
+  assert.match(lines[0],/electric bass.*2 notes.*40–43.*62–88/i);
+  assert.match(lines[1],/voice.*1 note.*72/i);
+  assert.match(lines[2],/0 notes/i);
+  assert.equal(JSON.stringify(e.state.chart),before);
+  e.state.chart={title:'New project',bars:[{start:0,chord:'C'}]};e.context.syncSongDetails();
+  assert.equal(panel.hidden,true);
+  assert.equal(e.node('songDetailsTrackList').children.length,0);
+});
+
+test("estimated model clock is visibly distinguished from detected timing",()=>{
+  const e=environment();
+  e.state.chart.analysis_engine={rhythm_engine:'sheetsage2 estimated clock',options:{sheetsage_grid:'model'}};
+  e.context.syncSongDetails();
+  assert.match(e.node('songHeaderTempo').textContent,/estimated grid/i);
+  e.state.chart.analysis_engine={rhythm_engine:'beat_this_steady'};
+  e.context.syncSongDetails();
+  assert.doesNotMatch(e.node('songHeaderTempo').textContent,/estimated grid/i);
+});

@@ -122,3 +122,19 @@ test("optional engine selections round-trip, but defaults leave legacy options u
   applyAnalysisOptions({});
   assert.equal(collectAnalysisOptions().chord_engine,undefined);
 });
+
+test("SheetSage estimated grid is explicit, scoped and restored without changing classic defaults",()=>{
+ const elements=new Proxy({}, {get(target,key){return target[key] ||= control();}});
+ const {collectAnalysisOptions,applyAnalysisOptions}=loadScript("src/renderer/shell.js",["collectAnalysisOptions","applyAnalysisOptions"],{elements});
+ applyAnalysisOptions({chord_engine:"sheetsage2-refined",sheetsage_grid:"model"});
+ assert.equal(collectAnalysisOptions().sheetsage_grid,"model");
+ assert.equal(elements.sheetsageGridInput.disabled,false);
+ elements.chordEngineInput.value="chordmini";
+ assert.equal(collectAnalysisOptions().sheetsage_grid,undefined);
+ applyAnalysisOptions({chord_engine:"sheetsage2-refined"});
+ assert.equal(collectAnalysisOptions().sheetsage_grid,undefined);
+ assert.equal(elements.sheetsageGridInput.value,"measured");
+ applyAnalysisOptions({});
+ assert.equal(elements.sheetsageGridInput.disabled,true);
+ assert.equal(collectAnalysisOptions().sheetsage_grid,undefined);
+});

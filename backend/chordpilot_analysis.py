@@ -880,7 +880,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
     requested_key = str((raw_options or {}).get("known_key") or "").strip()
     spell_g_flat = bool(re.fullmatch(r"g[b♭](?:\s*major)?", requested_key, flags=re.IGNORECASE))
     options = normalize_analysis_options({**raw_options, "known_key": "Gb"} if spell_g_flat else raw_options)
-    from chordpilot_engines import normalize_engine_options, engine_availability, EngineError, apply_external_engines
+    from chordpilot_engines import normalize_engine_options, engine_availability, EngineError, apply_external_engines, selected_engine_ids
     external = normalize_engine_options(options)
     if external:
         if not path.is_file():
@@ -888,7 +888,7 @@ def analyze(path_text: str, mode: str = "fast", raw_options: dict[str, Any] | No
         if options.get("analysis_start"):
             raise EngineError("full-recording analysis only; reset analysis start to zero.")
         available = engine_availability()
-        for engine in set(external.values()):
+        for engine in selected_engine_ids(external):
             if not available.get(engine):
                 raise EngineError(f"{engine} is not configured. See docs/optional-engines.md or choose Classic.")
         # External checkpoints/runner revisions can change independently of the app.

@@ -1,3 +1,58 @@
+// The host reports runner configuration only. It never exposes executable
+// paths, and a configured runner is not a promise of a working model.
+const optionalEngineNames = ["sheetsage2-refined","chordformer","chordmini","dettato","moss-music-8b"];
+let optionalEngineFlags = null;
+let optionalEngineCheck = null;
+function optionalEngineBlockReason(external) {
+  const requested = [...new Set(Object.values(external || {}).filter(name=>optionalEngineNames.includes(name)))];
+  if (!requested.length) return "";
+  if (optionalEngineCheck) return "Checking optional engine configuration…";
+  const missing = requested.filter(name=>optionalEngineFlags?.[name] === false);
+  return missing.length ? `${missing.join(", ")} not configured. Recheck configuration or select Classic.` : "";
+}
+function renderEngineAvailability() {
+  for (const control of [elements.chordEngineInput,elements.notesEngineInput,elements.drumEngineInput,elements.lyricsEngineInput]) {
+    for (const option of control?.options || []) {
+      if (!optionalEngineNames.includes(option.value)) continue;
+      option.dataset.engineBaseLabel ??= option.textContent;
+      const flag = optionalEngineFlags?.[option.value];
+      const status = optionalEngineCheck ? "checking" : flag === true ? "configured" : flag === false ? "not configured" : "status unknown";
+      option.textContent = `${option.dataset.engineBaseLabel} · ${status}`;
+      option.disabled = !optionalEngineCheck && flag === false;
+    }
+  }
+  const status = document.getElementById("optionalEngineStatus");
+  if (status) {
+    const prefix = optionalEngineCheck ? "Checking host configuration…" : optionalEngineFlags
+      ? "Runner configuration checked." : "Runner configuration could not be checked.";
+    status.textContent = `${prefix} Configured means a runner exists, not verified model health. See docs/optional-engines.md for setup.`;
+  }
+  const button = document.getElementById("optionalEngineRecheck");
+  if (button) button.disabled = Boolean(optionalEngineCheck);
+}
+function refreshEngineAvailability() {
+  if (optionalEngineCheck) return optionalEngineCheck;
+  if (typeof window.chordPilot?.engineAvailability !== "function") {
+    renderEngineAvailability();
+    return Promise.resolve();
+  }
+  optionalEngineCheck = Promise.resolve().then(()=>window.chordPilot.engineAvailability())
+    .then(response=>{
+      const flags = response?.engines;
+      if(response?.ok !== true || !flags || typeof flags !== "object" ||
+        optionalEngineNames.some(name=>!Object.hasOwn(flags,name)||typeof flags[name]!=="boolean")) throw Error();
+      optionalEngineFlags = Object.fromEntries(optionalEngineNames.map(name=>[name,flags[name]]));
+    }).catch(()=>{ optionalEngineFlags = null; })
+    .finally(()=>{
+      optionalEngineCheck = null;
+      renderEngineAvailability();
+      if(typeof syncPrototypeWorkspace==='function')syncPrototypeWorkspace();
+    });
+  renderEngineAvailability();
+  if(typeof syncPrototypeWorkspace==='function')syncPrototypeWorkspace();
+  return optionalEngineCheck;
+}
+
 // Analysis layout reuses the existing settings, stem lanes and inspector nodes.
 function setAnalysisSetupOpen(open, focus = true, trigger = null) {
   const panel = document.getElementById('analysisSettingsDock');
@@ -9,6 +64,7 @@ function setAnalysisSetupOpen(open, focus = true, trigger = null) {
   panel.classList.toggle('collapsed', !open);
   panel.setAttribute('aria-hidden', String(!open));
   syncAnalysisWorkspace();
+  if (open && !wasOpen && typeof refreshEngineAvailability === "function") void refreshEngineAvailability();
   if (open && focus) document.getElementById('analysisSetupHide').focus({preventScroll:true});
   else if (wasOpen && focus) {
     const target = panel._returnFocus;
@@ -106,7 +162,7 @@ function analysisDefaultTrackHeight() {
   elements.analysisModeInput.addEventListener('change',()=>{mode.value=elements.analysisModeInput.value;});
   const groups=[
     ['Sources & stems',[modeLabel,'chordSourceInput','demucsModelInput','vocalSeparatorInput','dereverbInput','useCacheInput','structureEnabledInput'],false],
-    ['Optional local engines · setup required',['chordEngineInput','notesEngineInput','drumEngineInput','lyricsEngineInput'],false],
+    ['Optional local engines',['chordEngineInput','sheetsageGridInput','notesEngineInput','drumEngineInput','lyricsEngineInput'],false],
     ['Timing & key',['rhythmEngineInput','analysisKeyInput','minBpmInput','maxBpmInput','analysisStartInput','beatOffsetInput','barPhaseInput','onsetFrameInput','onsetHopInput'],false],
     ['Chords & filtering',['chordTimingInput','chordGridInput','chordStabilityInput','alternativesInput','chromaLowInput','chromaHighInput','tailReductionInput','tailHalfLifeInput','overtoneWeightingInput','simplifyChordsInput'],false],
     ['Lyrics',['lyricsEnabledInput','lyricsSourceInput','lyricsModelInput','lyricsLanguageInput'],false]
@@ -124,8 +180,16 @@ function analysisDefaultTrackHeight() {
     fields.append(content);
     if (controls.includes('chordEngineInput')) {
       const note=node('p','prototype-muted');
-      note.textContent='Classic works out of the box. Local models need host setup (docs/optional-engines.md). Start a new session to keep your current chart and reviews.';
-      fields.append(note);
+      note.textContent='Classic works out of the box. Start a new session to keep your current chart and reviews.';
+      const availability=node('p','prototype-muted');
+      availability.id='optionalEngineStatus';
+      availability.setAttribute('role','status');
+      const recheck=node('button');
+      recheck.id='optionalEngineRecheck';
+      recheck.type='button';
+      recheck.textContent='Recheck engine configuration';
+      recheck.addEventListener('click',()=>void refreshEngineAvailability());
+      fields.append(note,availability,recheck);
     }
     if (controls.includes('demucsModelInput')) {
       section.id = 'stemSeparationSettings';

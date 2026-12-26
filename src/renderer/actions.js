@@ -574,7 +574,7 @@ async function analyzeAudio(settings = {}) {
   try {
     const options = collectAnalysisOptions();
     if (settings.external) {
-      for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine']) delete options[slot];
+      for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine','sheetsage_grid']) delete options[slot];
       Object.assign(options,settings.external);
     }
     if (previousChart && ['chord_engine','notes_engine','drum_engine','lyrics_engine'].some(slot=>options[slot] && !['classic','whisper','faster-whisper'].includes(options[slot]))) {
@@ -817,7 +817,7 @@ async function reanalyzeSection(section) {
     showErrorDialog('Optional local engines','Open the recording in a new session before running optional engines. Your current chart was retained.');
     return;
   }
-  for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine']) delete options[slot];
+  for (const slot of ['chord_engine','notes_engine','drum_engine','lyrics_engine','sheetsage_grid']) delete options[slot];
   const current = captureProjectScope();
 
   if (section === "lyrics") {

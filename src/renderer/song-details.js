@@ -83,11 +83,53 @@ function updateSongDetailsNotes(value) {
   if(state.audio)state.audio.comment=String(value);
 }
 
+// The multi-track model emits extra note streams as source-time evidence.
+// Display counts only; they are not audio stems, human labels or exported parts.
+function summarizeModelTracks(chart, audio) {
+  const tracks = Array.isArray(chart?.tracks) ? chart.tracks : [];
+  const duration = Number(chart?.duration);
+  const sourceHash = audio?.content_sha256 || chart?.structure?.analysis?.source_hash;
+  return tracks.slice(0,64).flatMap(track => {
+    if (typeof track?.name !== 'string' || !Array.isArray(track.events)) return [];
+    let count=0, min=128,max=-1, vmin=128,vmax=0;
+    for (const event of track.events) {
+      if (!Number.isFinite(duration) || !Number.isFinite(event?.start) || !Number.isFinite(event?.end)
+          || event.start<0 || event.end<=event.start || event.end>duration
+          || !Number.isInteger(event.midi) || event.midi<0 || event.midi>127) continue;
+      count++; min=Math.min(min,event.midi);max=Math.max(max,event.midi);
+      if (Number.isInteger(event.velocity) && event.velocity>=1 && event.velocity<=127) {
+        vmin=Math.min(vmin,event.velocity);vmax=Math.max(vmax,event.velocity);
+      }
+    }
+    const name=track.name.slice(0,64).replace(/_/g,' ');
+    const receipt=track.source_content_sha256;
+    const stale=audio?.exists===false || track.stale===true || (typeof receipt==='string' && (!sourceHash || receipt.toLowerCase()!==String(sourceHash).toLowerCase()));
+    const span=(a,b)=>a===b?String(a):a+'–'+b;
+    return [{name,count,pitch:count?span(min,max):null,velocity:vmax?span(vmin,vmax):null,stale}];
+  });
+}
+
+function syncModelTrackSummary(chart, audio) {
+  const panel=document.getElementById('songDetailsTrackSummary'),list=document.getElementById('songDetailsTrackList');
+  if (!panel || !list) return;
+  // Imported streams are read-only. Rebuild only on a new stream or source
+  // receipt, not on each unrelated Song Details/meta update.
+  const inputs=[chart?.tracks,chart?.duration,audio?.content_sha256,audio?.exists,chart?.structure?.analysis?.source_hash];
+  if(panel._modelTrackInputs?.every((value,index)=>value===inputs[index]))return;
+  panel._modelTrackInputs=inputs;
+  const tracks=summarizeModelTracks(chart,audio);
+  panel.hidden=!tracks.length;
+  list.replaceChildren(...tracks.map(track=>{
+    const text=[track.name,track.count+' note'+(track.count===1?'':'s'),track.pitch&&'MIDI '+track.pitch,track.velocity&&'velocity '+track.velocity,track.stale&&'source unverified'].filter(Boolean).join(' · ');
+    return prototypeElement('p','prototype-muted model-track-summary-row',text);
+  }));
+}
+
 function syncSongDetails() {
   if(!songDetailsWorkspace.ready)return;
   const byId=id=>document.getElementById(id),audio=state.audio,chart=state.chart;
   elements.topbarTitle.textContent=chart?.title||audio?.title||audio?.name||'ChordPilot';
-  for(const [id,text] of [['songHeaderKey',chart?`Key: ${chartKeyText(chart)}`:'Key: —'],['songHeaderTempo',chart?.tempo?`${chart.tempo} BPM`:'Tempo: —'],['songHeaderTime',chart?.time_signature||'Time: —']]){
+  for(const [id,text] of [['songHeaderKey',chart?`Key: ${chartKeyText(chart)}`:'Key: —'],['songHeaderTempo',chart?.tempo?`${chart.tempo} BPM${chart.analysis_engine?.rhythm_engine==="sheetsage2 estimated clock"?" · estimated grid":""}`:'Tempo: —'],['songHeaderTime',chart?.time_signature||'Time: —']]){
     byId(id).textContent=text;byId(id).disabled=!chart;
   }
   for(const input of [elements.titleInput,elements.tempoInput,elements.timeInput])input.readOnly=!chart;
@@ -100,6 +142,7 @@ function syncSongDetails() {
   if(notes._audio!==audio||document.activeElement!==notes)notes.value=audio?.comment??audio?.description??'';
   notes._audio=audio;
   byId('songDetailsNotesHint').textContent=audio?'Notes are saved with the session.':'Open source audio to add session notes.';
+  syncModelTrackSummary(chart,audio);
   syncSongDetailsVisibility();
 }
 
@@ -142,7 +185,11 @@ function syncSongDetails() {
   const advanced=prototypeElement('details','prototype-panel song-details-advanced');advanced.append(prototypeElement('summary','','Advanced song controls'),settings);
   const tools=document.querySelector('.editor-toolbar');tools.querySelector('.collapse-toggle').remove();tools.querySelector('strong').textContent='Bar editing & exports';advanced.append(tools);
   songDetailsWorkspace.toolbar=tools; songDetailsWorkspace.toolbarHome=advanced;
-  body.append(meta,music,source,session,advanced);elements.editorView.append(panel);
+  const trackSummary=prototypeElement('details','prototype-panel song-details-advanced');
+  trackSummary.id='songDetailsTrackSummary';trackSummary.hidden=true;
+  const trackList=prototypeElement('div');trackList.id='songDetailsTrackList';
+  trackSummary.append(prototypeElement('summary','','Model tracks · read-only'),prototypeElement('p','prototype-muted','Full-mix detected notes, not isolated audio stems. Counts include valid source-time events.'),trackList);
+  body.append(meta,music,source,session,trackSummary,advanced);elements.editorView.append(panel);
   panel.addEventListener('keydown',handleSongDetailsKeydown);
   // Escape also works while focus is in the timeline; form controls keep native key behavior.
   window.addEventListener('keydown',event=>{

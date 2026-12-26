@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("chordPilot", {
+  engineAvailability: () => ipcRenderer.invoke("engine:availability"),
   exportSavedClick: (grouping) => ipcRenderer.invoke("chart:exportSavedClick", grouping),
   chooseAudio: () => ipcRenderer.invoke("audio:choose"),
   relinkStudySources: (previousPath, chosenPath) => ipcRenderer.invoke("audio:relinkStudySources", previousPath, chosenPath),

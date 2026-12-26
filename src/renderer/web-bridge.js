@@ -179,6 +179,16 @@
 
   browserWindow.chordPilot = {
     isWebRuntime: true,
+    async engineAvailability() {
+      // Filter at the public bridge as well; never retain unexpected fields.
+      try {
+        const response = await requestJson("/api/engine-availability", {cache:"no-store"});
+        const names = ["sheetsage2-refined","chordformer","chordmini","dettato","moss-music-8b"];
+        if (response?.ok !== true || !response.engines ||
+            names.some(name=>!Object.hasOwn(response.engines,name)||typeof response.engines[name]!=="boolean")) throw Error();
+        return {ok:true,engines:Object.fromEntries(names.map(name=>[name,response.engines[name]]))};
+      } catch (_) { throw new Error("Optional engine configuration could not be checked."); }
+    },
     async analyzeStructure(payload = {}, options = {}) {
       const {result}=await postJson('/api/analyze-structure',{mediaId:mediaId(payload.audioPath),grid:payload.grid,expectedSourceHash:payload.expectedSourceHash},options);
       return result;

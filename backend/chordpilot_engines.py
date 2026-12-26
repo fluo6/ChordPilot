@@ -50,7 +50,21 @@ def normalize_engine_options(options):
             raise EngineError("invalid engine selection.")
         if value != choices[0]:
             result[slot] = value
+    grid=options.get("sheetsage_grid","measured")
+    if not isinstance(grid,str) or grid not in ("measured","model"):
+        raise EngineError("invalid SheetSage grid selection.")
+    if grid=="model":
+        if result.get("chord_engine")!="sheetsage2-refined":
+            raise EngineError("model grid requires the SheetSage chord engine.")
+        if options.get("beat_offset") or options.get("bar_phase"):
+            raise EngineError("reset manual beat offset and bar phase before selecting the SheetSage model grid.")
+        result["sheetsage_grid"]="model"
     return result
+
+
+def selected_engine_ids(options):
+    """Normalized options can also contain a grid setting, not a runner ID."""
+    return {value for slot,value in options.items() if slot in ENGINE_CHOICES}
 
 
 def _runner(engine):
@@ -498,7 +512,10 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             raise EngineError("ABC beat count does not match the source grid.")
         anchors=[(Fraction(i),t) for i,t in enumerate(beats)]+[(bars[-1][1],duration)]
     else:
-        if abs(nominal_duration-duration)>max(.1,60/tempo):
+        # ABC Q:1/4 uses integer BPM, so +/-0.5 BPM rounding over a full song
+        # plus one beat of intro/tail silence is normal; larger mismatches fail.
+        tolerance=max(.1,60/tempo+duration*.5/tempo)
+        if abs(nominal_duration-duration)>tolerance or float(bars[-1][0])*60/tempo>=duration:
             raise EngineError("ABC estimated clock does not match source duration.")
         # No measured grid: retain the model's actual tempo, not a stretched
         # song-wide grid. A small terminal mismatch is clipped/left as unknown.
@@ -656,6 +673,68 @@ def parse_moss_lyrics(data):
     return {"ok":True,"engine":"moss-music-8b","source":"full mix","text":value,"timing":"untimed","lines":[]}
 
 
+def _grid_has_manual_edits(chart):
+    """A model clock may be used only for a fresh, unedited analysis."""
+    structure=chart.get("structure") or {}
+    if structure.get("manual_segments") is not None:
+        return True
+    for bar in chart["bars"]:
+        if (bar.get("lyrics_source")=="manual" or bar.get("lyrics") and bar.get("lyrics_source")!="auto"
+                or any(bar.get(field) for field in ("manual","transcription_review","chord_review",
+                    "evidence_history","evidence_stale","repeat_start","repeat_end","notes"))):
+            return True
+        # A manually corrected *non-dominant* chord need not have its flag
+        # copied to the bar summary. Likewise a split grid may mark only
+        # the event's source evidence stale.
+        if any(isinstance(event,dict) and any(event.get(field) for field in
+                ("manual","evidence_history","evidence_stale","chord_review"))
+                for event in bar.get("chord_events") or []):
+            return True
+    return False
+
+
+def _reproject_classic_bass(old_bars, new_bars, duration):
+    """Preserve only complete, source-clock validated detected fragments.
+
+    New measure boundaries split existing intervals but do not invent attacks,
+    merge pitches or rebuild evidence. Return False if authority is incomplete.
+    """
+    if not all(isinstance(bar.get("bass_events"),list) for bar in old_bars):
+        return False
+    old_bounds=_bar_bounds(old_bars,duration)
+    new_bounds=_bar_bounds(new_bars,duration)
+    new_ends=[right for _,right in new_bounds]
+    projected=[[] for _ in new_bars]
+    count=0
+    seen_ends={}
+    for bar,(left,right) in zip(old_bars,old_bounds):
+        for note in bar["bass_events"]:
+            if not isinstance(note,dict):
+                return False
+            start,end,attack,midi=(note.get(key) for key in ("start","end","attack_start","midi"))
+            if (not all(_number(value) for value in (start,end,attack)) or type(midi) is not int
+                    or not 0<=midi<=127 or not 0<=attack<=start<end<=duration+.001
+                    or start<left or end>right+(0.001 if right==duration else 0)):
+                return False
+            # Classic persists duration to millisecond precision; permit
+            # only a rounded terminal release, never a shifted onset.
+            end=min(end,right,duration)
+            if end<=start:return False
+            identity=(midi,attack)
+            if start<seen_ends.get(identity,-1):
+                return False
+            seen_ends[identity]=end
+            for index in range(bisect.bisect_right(new_ends,start),len(new_bounds)):
+                lo,hi=new_bounds[index]
+                if lo>=end:break
+                projected[index].append({**note,"start":max(lo,start),"end":min(hi,end)})
+                count+=1
+                if count>500000:raise EngineError("bass grid projection is too large.")
+    for bar,notes in zip(new_bars,projected):
+        bar["bass_events"]=sorted(notes,key=lambda note:(note["start"],note["end"],note["midi"]))
+    return True
+
+
 def apply_external_engines(chart, source_path, options):
     """Return a fresh canonical analysis overlay, never mutate the input.
 
@@ -665,7 +744,7 @@ def apply_external_engines(chart, source_path, options):
     """
     selected=normalize_engine_options(options)
     if not selected:return chart
-    for engine in set(selected.values()):
+    for engine in selected_engine_ids(selected):
         if not _runner(engine):
             raise EngineError(f"{engine} is not configured. Set {RUNNERS[engine]} to an absolute local executable.")
     result=copy.deepcopy(chart)
@@ -697,12 +776,15 @@ def apply_external_engines(chart, source_path, options):
         return outputs[engine]
     chords=selected.get("chord_engine")
     if chords=="sheetsage2-refined":
-        parsed=parse_sheetsage_abc(run(chords),beat_times=result.get("beat_times") or None,
-                                   downbeat_times=result.get("downbeat_times") or None,duration=duration)
+        model_grid=selected.get("sheetsage_grid")=="model"
+        if model_grid and _grid_has_manual_edits(result):
+            raise EngineError("SheetSage model grid requires a fresh unedited analysis.")
+        parsed=parse_sheetsage_abc(run(chords),beat_times=None if model_grid else result.get("beat_times") or None,
+                                   downbeat_times=None if model_grid else result.get("downbeat_times") or None,duration=duration)
         old=result["bars"]
         # If source beat/downbeat timings are present, parsed clock may not
         # redefine bar ownership. Alignment must match all current starts.
-        if result.get("beat_times") or result.get("downbeat_times"):
+        if not model_grid and (result.get("beat_times") or result.get("downbeat_times")):
             if len(old)!=len(parsed["bars"]) or any(abs(a["start"]-b["start"])>0.05 for a,b in zip(old,parsed["bars"])):
                 raise EngineError("SheetSage score does not align to the existing source measures.")
             segments=[event for bar in parsed["bars"] for event in bar["chord_events"]]
@@ -721,7 +803,24 @@ def apply_external_engines(chart, source_path, options):
             for field in ("bars","tempo","tempo_exact","beat_times","downbeat_times","time_signature"):
                 result[field]=parsed[field]
             provenance["rhythm_engine"]="sheetsage2 estimated clock"
-            if result.get("lyrics",{}).get("ok") and isinstance(result["lyrics"].get("lines"),list):
+            if model_grid:
+                provenance.update(sheetsage_grid="model",tempo_beats="sheetsage2 estimated clock",
+                    bar_alignment="SheetSage model clock (estimated; not measured downbeats)",
+                    rhythm_source="full mix",rhythm_selection="explicit model grid",rhythm_model="sheetsage2-refined")
+                result["timing_diagnostics"]=[]
+                # A classic note's source time is independent of measure
+                # ownership; project validated fragments, not old bar evidence.
+                if selected.get("notes_engine")!="dettato":
+                    if _reproject_classic_bass(old,result["bars"],duration):
+                        provenance["bass_engine"]="classic (source-time fragments reprojected onto model grid)"
+                    else:
+                        provenance["bass_engine"]="classic bass omitted: source-time fragment identity unavailable"
+                # Old bar-based bass receipts/metadata cannot describe a
+                # new grid. Notes, drums and lyric source clocks remain intact.
+                result.pop("bass_transcription",None)
+                provenance.pop("bass_notes",None)
+            if (result.get("lyrics",{}).get("ok") and isinstance(result["lyrics"].get("lines"),list)
+                    and not (model_grid and result["lyrics"].get("stale"))):
                 from chordpilot_lyrics import apply_lyrics_to_bars
                 apply_lyrics_to_bars(result["bars"],result["lyrics"]["lines"],duration)
         if options.get("known_key"):

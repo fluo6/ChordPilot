@@ -17,7 +17,7 @@ From a checkout containing the experimental bridge:
 node scripts/experimental/ai-chart-review.cjs session.chordpilot-session.json > review.json
 ```
 
-Read the compact packet, not the entire bulky session. It contains source-second beat and bar positions, current chord intervals, measured bass events, detector note evidence and alternatives where available. It omits media paths, waveform data, cover art, lyrics, studies and detailed spectrum. When needed, inspect the authorized original source for a bounded passage, not an unrelated recording. Packet values are model predictions; not human labels. A missing note is not proof of absence.
+Read the compact packet, not the entire bulky session. It contains source-second beat and bar positions, current chord intervals, measured bass events, detector note evidence and alternatives where available. It omits media paths, waveform data, cover art, lyrics, studies and detailed spectrum. When needed, inspect the authorized original source for a bounded passage, not an unrelated recording. Packet values are model predictions; not human labels. Read the actual engine provenance and grid status. An explicitly opted-in SheetSage estimated clock is not a detected beat grid: verify against the source audio rather than treating its bar positions as truth. A missing note is not proof of absence.
 
 ## Review musically, not mechanically
 

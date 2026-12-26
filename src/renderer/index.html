@@ -639,6 +639,9 @@ fresh power(f, t) = max(0, current power(f, t)
               <label title="Classic is installed by default. Optional local runners require setup in docs/optional-engines.md. Use a new recording/session for optional engine analysis.">Chord engine
                 <select id="chordEngineInput"><option value="classic">Classic</option><option value="sheetsage2-refined">SheetSage2 · local</option><option value="chordformer">ChordFormer · local</option><option value="chordmini">ChordMini · local</option></select>
               </label>
+              <label title="Measured grid is the default and refuses mismatches. Estimated model grid uses the SheetSage score clock on a new full-recording project; reset start, beat offset and bar phase to zero and verify against the recording.">SheetSage timing
+                <select id="sheetsageGridInput" disabled><option value="measured">Detected grid (strict)</option><option value="model">Model grid (estimated)</option></select>
+              </label>
               <label title="dettato requires a configured local runner. Transcribes bass and melody from the original recording.">Notes engine
                 <select id="notesEngineInput"><option value="classic">Classic</option><option value="dettato">dettato · local</option></select>
               </label>
