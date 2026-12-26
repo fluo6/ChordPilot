@@ -768,7 +768,7 @@ def _score_note_duration(measure, length, voice, *, midi=None, fifths=0, tie_in=
                 ET.SubElement(notation, "tied", type=tie)
 
 
-def _score_pitched_measure(measure, voices, start, length, fifths):
+def _score_pitched_measure(measure, voices, start, length, fifths, meter):
     end = start + length
     active = [[row for row in voice if row[0] < end and row[1] > start] for voice in voices]
     present = [(i + 1, rows) for i, rows in enumerate(active) if rows]
@@ -783,8 +783,18 @@ def _score_pitched_measure(measure, voices, start, length, fifths):
             a, b = max(start, left), min(end, right)
             if a > cursor:
                 _score_note_duration(measure, a - cursor, voice)
-            _score_note_duration(measure, b - a, voice, midi=midi, fifths=fifths,
-                                 tie_in=left < start, tie_out=right > end)
+            # In full 4/4, a syncopation beginning inside the first half
+            # should expose beat three instead of hiding it in a long note.
+            # Preserve downbeat durations, other meters, and source attacks.
+            middle = start + 2 * _SCORE_DIVISIONS
+            if meter == (4, 4, 4) and start < a < middle < b:
+                _score_note_duration(measure, middle - a, voice, midi=midi, fifths=fifths,
+                                     tie_in=left < start, tie_out=True)
+                _score_note_duration(measure, b - middle, voice, midi=midi, fifths=fifths,
+                                     tie_in=True, tie_out=right > end)
+            else:
+                _score_note_duration(measure, b - a, voice, midi=midi, fifths=fifths,
+                                     tie_in=left < start, tie_out=right > end)
             cursor = b
         if cursor < end:
             _score_note_duration(measure, end - cursor, voice)
@@ -853,7 +863,7 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
         measure.remove(original)
         right = measure.find("barline[@location='right']")
         if right is not None: measure.remove(right)
-        _score_pitched_measure(measure, melody, offsets[i], lengths[i], fifths)
+        _score_pitched_measure(measure, melody, offsets[i], lengths[i], fifths, export_bar_meter(chart, bars[i]))
         if right is not None: measure.append(right)
     if musicxml_mode == "full-score":
         bass = _score_voice_spans(_score_spans(
@@ -888,7 +898,7 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
                     else:
                         clef.find("line").text = line
                 if pid == "P2":
-                    _score_pitched_measure(measure, bass, offsets[i], lengths[i], fifths)
+                    _score_pitched_measure(measure, bass, offsets[i], lengths[i], fifths, export_bar_meter(chart, bars[i]))
                 else:
                     _score_drum_measure(measure, drums, offsets[i], lengths[i])
                 right = template.find("barline[@location='right']")

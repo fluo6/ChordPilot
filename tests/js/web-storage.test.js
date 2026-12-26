@@ -922,3 +922,27 @@ test("unpublished uploaded audio is rechecked at final storage publication",asyn
  assert.equal(fs.readFileSync(storage.resolveMedia(record.id).path,"utf8"),"old take");
  assert.equal(fs.existsSync(temp),false);
 });
+
+test("web cold reopen preserves full-mix notes independently of old structure or changed stem receipts",async t=>{
+  const {root,storage}=await makeStorage(t),sha=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  const source=path.join(root,'master.wav'),stem=path.join(root,'drums.wav');
+  fs.writeFileSync(source,'opaque master');fs.writeFileSync(stem,'different stem');
+  const audio=await storage.registerExisting({sourcePath:source,kind:'source',originalName:'master.wav'});
+  const drums=await storage.registerExisting({sourcePath:stem,kind:'stem',originalName:'drums.wav'});
+  const digest=sha('opaque master'),track={ok:true,model:'dettato',source:'full mix',source_content_sha256:digest,events:[]};
+  for(const structure of [undefined,{analysis:{source_hash:'b'.repeat(64),segments:[]}}]){
+    const session={app:'ChordPilot',version:1,audio:{id:audio.id,content_sha256:digest},chart:{duration:2,bars:[{start:0,chord:'N.C.'}],structure,
+      drums:track,melody:{...track,model:'sheetsage2-refined'},stems:{ok:true,stems:[{name:'drums',id:drums.id,content_sha256:sha('old stem')}]}}};
+    const saved=await storage.saveSession(session);
+    const cold=createStorage({root});await cold.initialize();
+    const reopened=(await cold.openSession(saved.id)).session;
+    assert.equal(reopened.audio.exists,true);
+    assert.equal(reopened.chart.stems.stems[0].exists,false);
+    assert.notEqual(reopened.chart.drums.stale,true);
+    assert.notEqual(reopened.chart.melody.stale,true);
+    if(structure)assert.equal(reopened.chart.structure.stale,true);
+    session.chart.drums={...track,source_content_sha256:'c'.repeat(64)};
+    const mismatch=await storage.saveSession(session);
+    assert.equal((await cold.openSession(mismatch.id)).session.chart.drums.stale,true);
+  }
+});

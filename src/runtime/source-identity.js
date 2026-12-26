@@ -12,7 +12,7 @@ function savedSourceHash(session) {
 // different recording that has its own explicit content receipt.
 function markContradictoryStructureSource(session) {
   const structure = session?.chart?.structure;
-  const source = session?.audio?.content_sha256, evidence = structure?.analysis?.source_hash;
+  const source = savedSourceHash(session), evidence = structure?.analysis?.source_hash;
   if (typeof source !== "string" || !/^[a-f0-9]{64}$/i.test(source)) return;
   for (const kind of ["drums","melody"]) {
     if (fullMixTrackMatches(session.chart?.[kind],session.chart,source) === false)
@@ -55,9 +55,11 @@ function markChangedStemReviews(chart) {
   const rows = [...(Array.isArray(chart?.stems?.stems) ? chart.stems.stems : []),
     ...(Array.isArray(chart?.stems?.extra_stems) ? chart.stems.extra_stems : [])];
   const unavailable = name => rows.some(row => row?.name === name && row.content_sha256 != null && row.exists === false);
-  if (chart?.drums?.ok && (fullMixTrackMatches(chart.drums,chart) === false || (fullMixTrackMatches(chart.drums,chart) === null && unavailable("drums")))) chart.drums = {...chart.drums, stale:true};
+  // Full-mix model notes are independent of stem cache revisions. Their
+  // source receipt is checked separately, after resolving the saved recording.
+  if (chart?.drums?.ok && fullMixTrackMatches(chart.drums,chart) === null && unavailable("drums")) chart.drums = {...chart.drums, stale:true};
   markLyricSourceReview(chart);
-  if (chart?.melody?.ok && (fullMixTrackMatches(chart.melody,chart) === false || (fullMixTrackMatches(chart.melody,chart) === null && unavailable(chart.melody.source === "vocals_lead" ? "vocals_lead" : "vocals")))) {
+  if (chart?.melody?.ok && fullMixTrackMatches(chart.melody,chart) === null && unavailable(chart.melody.source === "vocals_lead" ? "vocals_lead" : "vocals")) {
     chart.melody = {...chart.melody, stale:true};
   }
 }

@@ -22,7 +22,7 @@ async function runDrumJob(prepare = false, force = false) {
       if (!owned() || !current()) { finishJob(job, `${label} finished for the previous session`); return; }
       if(typeof invalidatePreviewForStemReplacement==="function")invalidatePreviewForStemReplacement(bundle,stems);
       chart.stems = stems;
-      StemManifest.updatePreparedTrackReviews(chart,bundle,stems);
+      StemManifest.updatePreparedTrackReviews(chart,bundle,stems,audio);
       renderStems(stems);
       const names = [...stems.stems, ...(stems.extra_stems || [])].map(stem => stem.name);
       setStatus(`Stems ready · ${names.join(', ')}`);

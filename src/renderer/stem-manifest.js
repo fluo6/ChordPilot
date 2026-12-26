@@ -77,13 +77,13 @@ const StemManifest = (() => {
       && typeof actual === "string" && actual.toLowerCase() === expected.toLowerCase();
   }
 
-  function updatePreparedTrackReviews(chart, before, after) {
+  function updatePreparedTrackReviews(chart, before, after, audio) {
     const vocal = chart.melody?.source === "vocals_lead" ? isolatedLeadLane : combinedVocalLane;
     for (const [kind, lane] of [["drums", drumLane], ["melody", vocal]]) {
       if (chart[kind]) chart[kind] = {...chart[kind],
-        stale: Boolean(chart[kind].stale || !(fullMixTrackMatches(chart[kind],chart) ?? sameAnalysisTake(lane(before), lane(after), true)))};
+        stale: Boolean(chart[kind].stale || !(fullMixTrackMatches(chart[kind],chart,audio?.sourceMismatch || audio?.exists===false ? "" : audio?.content_sha256) ?? sameAnalysisTake(lane(before), lane(after), true)))};
     }
-    markLyricSourceReview(chart, null, before);
+    markLyricSourceReview(chart, audio, before);
   }
 
   function combinedVocalLane(bundle) {

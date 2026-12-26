@@ -154,3 +154,21 @@ class MultipartMusicXmlTests(unittest.TestCase):
         self.assertIsNotNone(report)
         self.assertIn("1",report.text)
         self.assertIn("source",report.text.lower())
+
+    def test_offbeat_note_crossing_middle_of_four_four_is_tied_at_beat_three(self):
+        chart={'title':'Isolated rhythm','tempo':120,'key':'C','time_signature':'4/4','duration':2,
+               'bars':[{'start':0,'chord':'N.C.','bass_events':[{'start':.75,'end':1.5,'midi':36}]}],
+               'melody':{'ok':True,'events':[{'start':.75,'end':1.5,'midi':60}]}}
+        before=copy.deepcopy(chart)
+        xml=ET.fromstring(render_musicxml(chart,'full-score'))
+        for part in ('P1','P2'):
+            measure=xml.find(f'./part[@id="{part}"]/measure')
+            notes=measure.findall('note[pitch]')
+            self.assertEqual([int(n.findtext('duration')) for n in notes],[48,96])
+            self.assertEqual([[t.get('type') for t in n.findall('tie')] for n in notes],[['start'],['stop']])
+            self.assertEqual(measure_ticks(measure),384)
+        self.assertEqual(chart,before)
+        # A dotted half from the downbeat is already readable; retain it.
+        chart['melody']['events']=[{'start':0,'end':1.5,'midi':60}]
+        measure=ET.fromstring(render_musicxml(chart,'lead-sheet')).find('./part/measure')
+        self.assertEqual([int(n.findtext('duration')) for n in measure.findall('note[pitch]')],[288])

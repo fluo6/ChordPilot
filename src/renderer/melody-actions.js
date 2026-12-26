@@ -17,7 +17,7 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
     if(prepare){const opts=typeof collectAnalysisOptions==='function'?collectAnalysisOptions():undefined;const stems=await window.chordPilot.prepareStems(audioPath,opts,savedAudioFingerprint(audio,chart),...(owner?.args||[]));
       if(!stems?.ok)throw Error(stems?.error || 'Stem preparation failed.');if(!owned()||!current()){finishJob(job,`${label} finished for the previous session`);return;}
       if(typeof invalidatePreviewForStemReplacement==="function")invalidatePreviewForStemReplacement(bundle,stems);
-      chart.stems=stems;StemManifest.updatePreparedTrackReviews(chart,bundle,stems);
+      chart.stems=stems;StemManifest.updatePreparedTrackReviews(chart,bundle,stems,audio);
       renderStems(stems);setStatus('Vocal stem ready. Select Analyse Melody to create the lead sheet.');
     }else{
       const request={audioPath,force,language:chart.lyrics?.language || chart.analysis_engine?.options?.lyrics_language || chart.melody?.language || 'auto',...(source==='vocals_lead'?{melodySource:source}:{})};
@@ -56,12 +56,12 @@ async function runMelodyJob(prepare=false,force=false,source='vocals') {
 async function analyzeMelody(force=false,source='vocals'){return runMelodyJob(false,force,source);}
 async function prepareMelodyStems(){return runMelodyJob(true);}
 
-function preserveMelodyAnalysis(chart,previousChart) {
+function preserveMelodyAnalysis(chart,previousChart,audioHash) {
   if(!previousChart?.melody?.ok)return;
   const isolated=previousChart.melody.source==='vocals_lead';
   const vocal = value => isolated ? StemManifest.isolatedLeadLane(value?.stems) : StemManifest.combinedVocalLane(value?.stems);
   const before=vocal(previousChart),after=vocal(chart);
-  const same=StemManifest.fullMixTrackMatches?.(previousChart.melody,chart) ?? StemManifest.sameAnalysisTake(before,after);
+  const same=StemManifest.fullMixTrackMatches?.(previousChart.melody,chart,audioHash) ?? StemManifest.sameAnalysisTake(before,after);
   chart.melody={...previousChart.melody,stale:Boolean(previousChart.melody.stale||!same)};
   preserveTrackReviews(chart, previousChart, "melody");
 }
