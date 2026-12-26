@@ -117,10 +117,24 @@ function createReviewPacket(bytes) {
         alternatives:event.evidence_stale ? [] : list(event.alternatives).slice(0,4).map(a=>pick(a,['chord','score'])),
       }))};
   });
+  const engine = chart.analysis_engine || {};
+  // Only known engine identifiers enter the portable packet. Configuration
+  // paths and arbitrary upstream diagnostics are not evidence.
+  const allowed = {
+    chord_engine:['classic','sheetsage2-refined','chordformer','chordmini'],
+    bass_engine:['classic','dettato'], drum_engine:['classic','dettato'],
+    melody_engine:['classic','dettato','sheetsage2-refined'],
+    lyrics_engine:['whisper','faster-whisper','moss-music-8b']
+  };
+  const engine_provenance = Object.fromEntries(Object.entries(allowed)
+    .filter(([slot,values])=>values.includes(engine[slot])).map(([slot])=>[slot,engine[slot]]));
+  const estimated=engine.rhythm_engine==='sheetsage2 estimated clock';
+  const rhythm=estimated?engine.rhythm_engine:
+    ['onset','beat_this','beat_this_steady'].includes(engine.options?.rhythm_engine)?engine.options.rhythm_engine:'unspecified';
   return { schema:'chordpilot.ai-review.v1', session_sha256:createHash('sha256').update(bytes).digest('hex'),
     clock:'Original source seconds. Labels are in written key; note evidence is in concert pitch. Detector scores are not human labels.',
     ...pick(chart,['title','duration','key','native_key','detected_key','key_offset','tempo','time_signature','beat_times','downbeat_times']),
-    rhythm_engine:chart.analysis_engine?.options?.rhythm_engine ?? 'unspecified',
+    rhythm_engine:rhythm, engine_provenance, grid_status:estimated?'Estimated SheetSage score clock; source alignment not verified.':'Detected or saved grid; not independent human timing truth.',
     bars };
 }
 function checkProposal(packet, proposal) {

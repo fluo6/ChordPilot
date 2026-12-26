@@ -171,17 +171,20 @@ function syncPrototypeWorkspace() {
   const symbols=chart?.bars?.slice(0,4).map(bar=>bar.chord)||['Cmaj7','Am7','Dm7','G7'];
   for(const canvas of document.querySelectorAll('[data-prototype-workflow-wave]'))drawWaveform(canvas,chart?.waveform||[],'waveform');
   symbols.forEach((symbol,index)=>{const cell=prototypeElement('div');cell.append(prototypeElement('small','',String(index+1)),prototypeElement('strong','',displayChordSymbol(symbol,false)));example.append(cell);});
-  const chartContext=document.getElementById('prototypeChartMeta');if(chartContext)chartContext.textContent=`Key: ${chart?chartKeyText(chart):'—'}   ·   Tempo: ${chart?.tempo||'—'} BPM   ·   ${chart?.time_signature||'—'}`;
+  const chartContext=document.getElementById('prototypeChartMeta');if(chartContext)chartContext.textContent=`Key: ${chart?chartKeyText(chart):'—'}   ·   Tempo: ${chart?.tempo||'—'} BPM   ·   ${chart?.time_signature||'—'}${chart?.analysis_engine?.rhythm_engine==='sheetsage2 estimated clock'?' · estimated grid':''}`;
   const run=document.getElementById('prototypeRunTargets');
   const selected=[...document.querySelectorAll('[data-prototype-target]:checked')].map(input=>input.value);
   const busy=prototypeWorkspace.running||state.isAnalyzing||state.drumBusy||state.melodyBusy||state.study?.busy;
   const sourceReady=Boolean(state.audio?.path)&&state.audio.exists!==false;
+  const external = prototypeExternalEngines(new Set(selected));
+  const engineBlocked = typeof optionalEngineBlockReason==='function' ? optionalEngineBlockReason(external) : '';
   let hint=hasChart()?'Reanalyse selected results; unselected analyses are kept.':'Run Chords first to create the timeline. Lyrics and other targets can run with it.';
   if(!sourceReady)hint='Choose or relink the source audio before running analysis.';
   else if(!selected.length)hint='Select at least one analysis target.';
   else if(busy)hint='Analysis is running. Progress is available in Log.';
-  else if(hasChart() && Object.keys(prototypeExternalEngines(new Set(selected))).length)hint='Optional engines: open the recording in a new session to preserve the current chart.';
-  run.disabled=busy||!sourceReady||!selected.length||(!hasChart()&&!selected.includes('chords'));
+  else if(engineBlocked)hint=engineBlocked;
+  else if(hasChart() && Object.keys(external).length)hint='Optional engines: open the recording in a new session to preserve the current chart.';
+  run.disabled=Boolean(engineBlocked)||busy||!sourceReady||!selected.length||(!hasChart()&&!selected.includes('chords'));
   run.textContent=prototypeWorkspace.running?'Running Selected…':`Run Selected (${selected.length})`;
   document.getElementById('analysisSetupRunHint').textContent=hint;
   syncAnalysisWorkspace();
@@ -334,6 +337,7 @@ function abandonPrototypeTargets(){
 function prototypeExternalEngines(selected) {
   const result = {};
   if (selected.has('chords') && ['sheetsage2-refined','chordformer','chordmini'].includes(elements.chordEngineInput?.value)) result.chord_engine=elements.chordEngineInput.value;
+  if (result.chord_engine==='sheetsage2-refined' && elements.sheetsageGridInput?.value==='model') result.sheetsage_grid='model';
   if ((selected.has('chords') || selected.has('melody')) && elements.notesEngineInput?.value === 'dettato') result.notes_engine='dettato';
   if (selected.has('drums') && elements.drumEngineInput?.value === 'dettato') result.drum_engine='dettato';
   if (selected.has('lyrics') && elements.lyricsEngineInput?.value === 'moss-music-8b') result.lyrics_engine='moss-music-8b';
@@ -344,6 +348,8 @@ async function runPrototypeTargets() {
   const firstAnalysis=!hasChart();
   if(prototypeWorkspace.running||state.isAnalyzing||state.drumBusy||state.melodyBusy||state.study?.busy||!state.audio?.path||state.audio.exists===false||!selected.size||(firstAnalysis&&!selected.has('chords')))return;
   const external = prototypeExternalEngines(selected);
+  const engineBlocked = typeof optionalEngineBlockReason==='function' ? optionalEngineBlockReason(external) : '';
+  if (engineBlocked) {showErrorDialog('Optional local engines',engineBlocked);return;}
   if (!firstAnalysis && Object.keys(external).length) {
     showErrorDialog('Optional local engines','Open the recording in a new session before running optional engines. Your current chart and reviews are kept.');
     return;
@@ -452,6 +458,9 @@ function toggleChartLyricsDisclosure(lyrics, button) {
   }
   targets.append(choices);setupGrid.prepend(intro,targets);
   for(const control of [elements.chordEngineInput,elements.notesEngineInput,elements.drumEngineInput,elements.lyricsEngineInput])control?.addEventListener('change',syncPrototypeWorkspace);
+  elements.chordEngineInput?.addEventListener('change',syncSheetSageGridControl);
+  elements.sheetsageGridInput?.addEventListener('change',syncPrototypeWorkspace);
+  syncSheetSageGridControl();
   const advancedLabel=prototypeElement('p','analysis-setup-advanced-label','Advanced settings');
   setupGrid.querySelector('.analysis-settings-group').before(advancedLabel);
   const footer=prototypeElement('div','analysis-setup-footer');

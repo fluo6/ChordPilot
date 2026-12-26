@@ -282,3 +282,29 @@ test("external full-recording targets avoid classic stem processing and keep exi
 test("changing an optional engine select refreshes the setup run hint immediately", ()=>{
   assert.match(read('prototype-workspace.js'), /chordEngineInput.*notesEngineInput.*drumEngineInput.*lyricsEngineInput.*addEventListener\('change',syncPrototypeWorkspace\)/);
 });
+
+test("model clock travels only with selected SheetSage chords and never replaces an existing chart",async()=>{
+ for(const fresh of [true,false]){
+   const env=environment(['chords'],fresh);
+   env.elements.chordEngineInput={value:'sheetsage2-refined'};
+   env.elements.sheetsageGridInput={value:'model'};
+   env.context.collectAnalysisOptions=()=>({sheetsage_grid:'model'});
+   assert.equal(env.context.prototypeExternalEngines(new Set(['chords'])).sheetsage_grid,'model');
+   const original=env.state.chart;
+   await env.run();
+   if(fresh)assert.equal(env.calls[0].args[2].sheetsage_grid,'model');
+   else {assert.equal(env.calls.length,0);assert.equal(env.state.chart,original);}
+   env.elements.chordEngineInput.value='chordmini';
+   assert.equal(env.context.prototypeExternalEngines(new Set(['chords'])).sheetsage_grid,undefined);
+ }
+});
+
+test('an unavailable optional engine never starts a classic pre-pass, but Classic still runs',async()=>{
+ const env=environment(['chords','drums'],true);
+ env.elements.chordEngineInput={value:'chordmini',options:[]};
+ env.context.window.chordPilot.engineAvailability=async()=>({ok:true,engines:{'sheetsage2-refined':false,chordformer:false,chordmini:false,dettato:false,'moss-music-8b':false}});
+ await env.context.refreshEngineAvailability();
+ await env.run();assert.equal(env.calls.length,0);assert.match(env.errors.at(-1)[1],/not configured/);
+ env.elements.chordEngineInput.value='classic';
+ await env.run();assert.equal(env.calls.length,1);assert.equal(env.calls[0].name,'analyze');
+});

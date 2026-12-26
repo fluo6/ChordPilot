@@ -791,10 +791,16 @@ function collectOptionalEngineOptions() {
     drum_engine: ['drumEngineInput', ['dettato']],
     lyrics_engine: ['lyricsEngineInput', ['moss-music-8b']]
   };
-  return Object.fromEntries(Object.entries(choices).flatMap(([slot,[control,allowed]]) => {
+  const result = Object.fromEntries(Object.entries(choices).flatMap(([slot,[control,allowed]]) => {
     const value = elements[control]?.value;
     return allowed.includes(value) && (slot !== "lyrics_engine" || elements.lyricsEnabledInput?.checked) ? [[slot,value]] : [];
   }));
+  if (result.chord_engine === 'sheetsage2-refined' && elements.sheetsageGridInput?.value === 'model') result.sheetsage_grid='model';
+  return result;
+}
+
+function syncSheetSageGridControl() {
+  if (elements.sheetsageGridInput) elements.sheetsageGridInput.disabled=elements.chordEngineInput?.value !== 'sheetsage2-refined';
 }
 
 function collectAnalysisOptions() {
@@ -840,6 +846,10 @@ function applyAnalysisOptions(options = {}, { legacyDefaults = false } = {}) {
     ["lyricsEngineInput","lyrics_engine",["moss-music-8b"],"whisper"]
   ]) {
     if (elements[id]) elements[id].value = allowed.includes(options[slot]) ? options[slot] : defaultValue;
+  }
+  if (elements.sheetsageGridInput) {
+    elements.sheetsageGridInput.value = options.chord_engine === 'sheetsage2-refined' && options.sheetsage_grid === 'model' ? 'model' : 'measured';
+    syncSheetSageGridControl();
   }
   if (elements.rhythmEngineInput) elements.rhythmEngineInput.value = ['beat_this','beat_this_steady'].includes(options.rhythm_engine) ? options.rhythm_engine : 'onset';
   elements.chordTimingInput.value = options.chord_timing || (legacyDefaults ? "legacy" : "auto");

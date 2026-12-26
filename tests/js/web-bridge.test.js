@@ -171,6 +171,7 @@ test("web bridge exposes the complete preload method surface", () => {
     "deleteSession",
     "downloadSavedSession",
     "downloadYoutubeAudio",
+    "engineAvailability",
     "exportAudioTrack",
     "exportChart",
     "isWebRuntime",
@@ -842,4 +843,15 @@ test("MusicXML export forwards the explicit score mode without changing other fo
   assert.equal(payloads[0].musicxmlMode,"full-score");
   await runtime.bridge.exportChart({title:"Score",bars:[]},"txt");
   assert.equal(payloads[1].musicxmlMode,undefined);
+});
+
+test("web bridge engine flags are read-only and discard paths and malformed responses",async()=>{
+ const flags={'sheetsage2-refined':false,chordformer:true,chordmini:false,dettato:true,'moss-music-8b':false};
+ let count=0;
+ const runtime=bridgeEnvironment({fetch:async(url,init)=>{
+  assert.equal(url,'/api/engine-availability');assert.equal(init.cache,'no-store');assert.equal(init.method,undefined);
+  return response(count++===0?{ok:true,engines:{...flags,runner_path:'/private/file'}}:{ok:true,engines:{...flags,dettato:'/private/path'}});
+ }});
+ assert.deepEqual(plain(await runtime.bridge.engineAvailability()),{ok:true,engines:flags});
+ await assert.rejects(()=>runtime.bridge.engineAvailability(),error=>/configuration/.test(error.message)&&!error.message.includes('/private'));
 });

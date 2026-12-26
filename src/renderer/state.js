@@ -145,6 +145,7 @@ const elements = {
   barPhaseInput: document.getElementById("barPhaseInput"),
   rhythmEngineInput: document.getElementById("rhythmEngineInput"),
   chordEngineInput: document.getElementById("chordEngineInput"),
+  sheetsageGridInput: document.getElementById("sheetsageGridInput"),
   notesEngineInput: document.getElementById("notesEngineInput"),
   drumEngineInput: document.getElementById("drumEngineInput"),
   lyricsEngineInput: document.getElementById("lyricsEngineInput"),

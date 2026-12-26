@@ -1,4 +1,4 @@
-const {validateMusicxmlMode} = require('../runtime/engine-options');
+const {validateMusicxmlMode, sanitizeEngineAvailability} = require('../runtime/engine-options');
 const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, clipboard, shell } = require("electron");
 const fs = require("fs");
 const os = require("os");
@@ -252,6 +252,11 @@ ipcMain.handle("audio:exportTrack", async (_event, payload) => {
 });
 
 ipcMain.handle("audio:lookupMetadata", async (_event, audio) => services.lookupAudioMetadata(audio || {}));
+
+ipcMain.handle("engine:availability", async () => {
+  try { return sanitizeEngineAvailability(await services.engineAvailability()); }
+  catch (_) { throw new Error("Optional engine configuration could not be checked."); }
+});
 
 ipcMain.handle("chart:analyze", async (_event, payload) => {
   const safePayload = payload && typeof payload === "object" ? payload : {};

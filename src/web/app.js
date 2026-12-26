@@ -1,4 +1,4 @@
-const {validateEngineOptions, validateMusicxmlMode} = require('../runtime/engine-options');
+const {validateEngineOptions, validateMusicxmlMode, sanitizeEngineAvailability} = require('../runtime/engine-options');
 const {assertRequestedStemHashes} = require("../runtime/source-identity");
 const express = require("express");
 const multer = require("multer");
@@ -431,6 +431,15 @@ function createWebApp({
     res.json({ ok: true, queue: queue.state() });
   });
 
+  app.get("/api/engine-availability", asyncRoute(async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(sanitizeEngineAvailability(await services.engineAvailability()));
+    } catch (_) {
+      res.status(503).json({error:{code:"ENGINE_AVAILABILITY_UNAVAILABLE", message:"Optional engine configuration could not be checked."}});
+    }
+  }));
+
   app.get("/api/version", (_req, res) => {
     res.json(buildInfo);
   });
@@ -778,7 +787,7 @@ function createWebApp({
       const elapsedSeconds = (Date.now() - (startedAt || queuedAt)) / 1000;
       logBroker.publish(`analysis: failed (${elapsedSeconds.toFixed(1)}s): Analysis could not be completed.`);
       if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
-      if (error?.code === "OPTIONAL_ENGINE_GRID") throw new HttpError(422,"OPTIONAL_ENGINE_GRID","SheetSage score and detected grid disagree. Try Beat This! on the full recording, or select Classic.");
+      if (error?.code === "OPTIONAL_ENGINE_GRID") throw new HttpError(422,"OPTIONAL_ENGINE_GRID","SheetSage score and detected grid disagree. Try Beat This! on the full recording, explicitly choose SheetSage Model grid (estimated) for a new project, or select Classic.");
       if (error?.code === "OPTIONAL_ENGINE") throw new HttpError(422,"OPTIONAL_ENGINE","Optional engine failed or is not configured on the server. Select Classic or configure the local engine.");
       throw error;
     }

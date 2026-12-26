@@ -1,4 +1,4 @@
-const {validateEngineOptions, validateMusicxmlMode} = require('./engine-options');
+const {validateEngineOptions, validateMusicxmlMode, sanitizeEngineAvailability} = require('./engine-options');
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
@@ -824,6 +824,8 @@ function createChordPilotServices({
   }
 
   function runBackend(args, input) {
+    // Availability checks must not emit interpreter paths or private stderr.
+    const backendLog = args[0] === "engine-availability" ? () => {} : log;
     const melodyVenv=path.join(appRoot,'.tool-cache','melody','venv',process.platform==='win32'?'Scripts':'bin',process.platform==='win32'?'python.exe':'python');
     const optionalPython=args[0]==='analyze-melody'?(configuredEnv.CHORDPILOT_MELODY_PYTHON||(fs.existsSync(melodyVenv)?melodyVenv:null)):
       args[0]==='analyze-drums'?configuredEnv.CHORDPILOT_DRUM_PYTHON:null;
@@ -841,7 +843,7 @@ function createChordPilotServices({
       const candidate = candidates[index];
       return new Promise((resolve, reject) => {
         let settled = false;
-        log(`backend: trying ${candidate.command}`);
+        backendLog(`backend: trying ${candidate.command}`);
         const child = trackSpawn(
           candidate.command,
           [...(candidate.prefix || [backendScript]), ...args],
@@ -875,14 +877,14 @@ function createChordPilotServices({
             .map((line) => line.trim())
             .filter(Boolean)
             .filter((line) => !isBenignLibraryWarning(line))
-            .forEach(log);
+            .forEach(backendLog);
         });
         child.on("error", (error) => {
           if (settled) return;
           settled = true;
           const message = `${candidate.command}: ${error.message}`;
           errors.push(message);
-          log(`backend: ${message}`);
+          backendLog(`backend: ${message}`);
           attempt(index + 1)
             .then(resolve)
             .catch(reject);
@@ -908,7 +910,7 @@ function createChordPilotServices({
                   "Optional engine: SheetSage score does not align to the existing source measures."
                 ].includes(failure.error);
                 const message = gridMismatch
-                  ? "SheetSage score and detected grid disagree. Try Beat This! on the full recording, or select Classic. No chart was replaced."
+                  ? "SheetSage score and detected grid disagree. Try Beat This! on the full recording, explicitly choose SheetSage Model grid (estimated) for a new project, or select Classic. No chart was replaced."
                   : "Optional engine failed or is not configured. See docs/optional-engines.md, or select Classic.";
                 reject(Object.assign(new Error(message), {code:gridMismatch?"OPTIONAL_ENGINE_GRID":"OPTIONAL_ENGINE"})); return;
               }
@@ -932,7 +934,7 @@ function createChordPilotServices({
             } catch (_) { /* Interpreter startup failures still try the next candidate. */ }
             const message = `${candidate.command}: ${stderr || `exited with code ${code}`}`;
             errors.push(message);
-            log(`backend: ${candidate.command} failed, trying next option`);
+            backendLog(`backend: ${candidate.command} failed, trying next option`);
             attempt(index + 1)
               .then(resolve)
               .catch(reject);
@@ -940,7 +942,7 @@ function createChordPilotServices({
           }
           try {
             const payload = JSON.parse(stdout);
-            log("backend: complete");
+            backendLog("backend: complete");
             resolve(payload);
           } catch (error) {
             reject(
@@ -957,6 +959,18 @@ function createChordPilotServices({
     }
 
     return attempt(0);
+  }
+
+  let availabilityPending = null;
+  function engineAvailability() {
+    // Share concurrent read-only checks but do not cache across explicit rechecks.
+    if (!availabilityPending) {
+      availabilityPending = runBackend(["engine-availability"])
+        .then(sanitizeEngineAvailability)
+        .catch(() => { throw new Error("Optional engine configuration could not be checked."); })
+        .finally(() => { availabilityPending = null; });
+    }
+    return availabilityPending;
   }
 
   async function analyze({ audioPath, mode = "fast", options = {}, expectedSourceHash } = {}) {
@@ -1436,6 +1450,7 @@ function createChordPilotServices({
   return {
     buildAudioPayload,
     exportSavedClick,
+    engineAvailability,
     downloadYoutubeAudio,
     lookupAudioMetadata,
     processAudioPreview,

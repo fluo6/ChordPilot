@@ -124,3 +124,17 @@ test('legacy numeric strings cannot become proposal target bounds',()=>{
   const p=createReviewPacket(Buffer.from(JSON.stringify(copy)));
   assert.equal(p.bars[1].events[0].proposal_allowed,false);
 });
+
+test("review packet labels actual estimated model clock and safe engine provenance",()=>{
+ const copy=structuredClone(session);
+ copy.chart.analysis_engine={rhythm_engine:'sheetsage2 estimated clock',chord_engine:'sheetsage2-refined',
+   bass_engine:'dettato',drum_engine:'dettato',melody_engine:'sheetsage2-refined',lyrics_engine:'C:/PRIVATE/secret.py',
+   options:{rhythm_engine:'onset'}};
+ const packet=createReviewPacket(Buffer.from(JSON.stringify(copy)));
+ assert.equal(packet.rhythm_engine,'sheetsage2 estimated clock');
+ assert.match(packet.grid_status,/estimated/i);
+ assert.equal(packet.engine_provenance.chord_engine,'sheetsage2-refined');
+ assert.equal(packet.engine_provenance.bass_engine,'dettato');
+ assert.equal(packet.engine_provenance.lyrics_engine,undefined);
+ assert.equal(JSON.stringify(packet).includes('PRIVATE'),false);
+});

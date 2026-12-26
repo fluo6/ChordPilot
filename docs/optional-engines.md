@@ -12,7 +12,11 @@ personal server to untrusted users merely to offer model access.
 1. Save your existing session. Open the recording as a **new project** so this
    first-pass full-recording import cannot discard reviewed notes or chord/lyric edits.
 2. In Analysis Setup, select Chords, and optionally Drums / Melody / Lyrics.
-   Expand **Optional local engines**. Choose a configured engine; Classic
+   Expand **Optional local engines**. Runner availability is checked on open;
+   unavailable models are disabled, and **Recheck engine configuration** retries
+   the local host. “Configured” confirms a runner exists, not verified weights,
+   dependencies or GPU health. If status is unknown, the normal backend guard
+   still applies. Choose a configured engine; Classic
    (Whisper for lyrics) remains the default. A notes selection of dettato
    supplies bass and melody; SheetSage supplies its estimated melody with chords.
    A dettato drum selection requires the Drums target. MOSS requires Lyrics.
@@ -115,9 +119,21 @@ rather than reports silence. The note/drum slots share one dettato call.
 The ABC parser supports standard major/minor key, fixed tempo, measured meter and
 opening pickup, ties, section comments, note/rest durations, chord quotes,
 multi-bar rests and aligned voices. Select Beat This! if supported for a measured
-bar grid. If bar/pulse count or ownership disagrees, the first-pass importer
-refuses to force alignment. It does not extrapolate missing music or treat
-model estimates as musician-confirmed labels. Unsupported repeat expansions,
+bar grid. **Detected grid (strict)** remains the default and refuses a bar/pulse
+mismatch rather than forcing alignment. For a new, unedited recording only,
+you may explicitly choose **SheetSage timing → Model grid (estimated)** (or add
+`--sheetsage-grid model` to a SheetSage CLI analysis). Reset analysis start,
+manual beat offset and bar phase to zero. This uses the ABC meter, pickup and
+nominal tempo from the original source beginning, with no tempo stretching to
+fit the recording. It accepts only a small terminal duration discrepancy,
+clips a partial ending or leaves an unmatched tail unknown, and rejects larger
+disagreements. The source duration stays authoritative. Classic bass fragments
+are reprojected only when their exact source-time attack identity is available;
+otherwise omitted explicitly. Timed lyric references and independent detected
+notes retain source seconds. The app and offline AI review packet identify the
+estimated clock; compare it with the source audio before using the chart in a gig.
+Neither timing mode extrapolates missing music or treats model estimates as
+musician-confirmed labels. Unsupported repeat expansions,
 modal keys, mid-score key or tempo changes and other ABC constructs fail
 explicitly. Native model outputs and Windows GPU integration need independent
 review before promotion.
@@ -134,7 +150,12 @@ review before promotion.
 - MOSS: plain UTF-8/UTF-16 lyrics transcript. Text-only, no timestamps imagined.
 
 The external engine names and source receipts are recorded in the canonical
-chart, not its host executable paths. New score modes also work without any
+chart, not its host executable paths. Open **Song Details → Model tracks ·
+read-only** to inspect named extra transcriptions, valid note counts, native
+MIDI pitch ranges and available velocity ranges. These are estimates from the
+full mix, not individual isolated audio tracks. This summary does not export
+extra parts or change the existing detected MIDI / MusicXML modes.
+New score modes also work without any
 external engine. For CLI export use
 `python backend/chordpilot.py export chart.json musicxml score.musicxml --musicxml-mode full-score`
 (the input is a chart JSON, not a complete session envelope). Do not overwrite input recordings.
