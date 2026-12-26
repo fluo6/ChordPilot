@@ -164,6 +164,21 @@ def event_offset_quarters(chart: dict[str, Any], bar_start: float, event_start: 
                     return beat_index - 1 + fraction
             span = beats[-1] - beats[-2]
             return len(beats) - 1 + (time - beats[-1]) / span if span > 0 else len(beats) - 1
+        if denominator != 4 and bar_end is not None and measure_beats is not None and bar_end > bar_start:
+            measure_quarters = measure_beats * 4.0 / denominator
+            start_on_beat = any(abs(t - bar_start) <= .04 for t in beats)
+            end_on_beat = any(abs(t - bar_end) <= .04 for t in beats)
+            internal = [t for t in beats if bar_start + .04 < t < bar_end - .04]
+            bar_span = beat_position(bar_end) - beat_position(bar_start)
+            if denominator == 8 and measure_beats in (3, 6, 9, 12) and start_on_beat and not end_on_beat:
+                if len(internal) == measure_beats // 3 - 1 and (measure_beats > 3 or bar_span < 2.0):
+                    result = min(measure_quarters, max(0.0, beat_position(event_start) - beat_position(bar_start)) * 1.5)
+                    return result if math.isfinite(result) else 0.0
+            if measure_quarters != measure_beats and (
+                    (end_on_beat and abs(bar_span - measure_quarters) <= 0.15)
+                    or (start_on_beat and not end_on_beat and measure_quarters == round(measure_quarters)
+                        and len(internal) == int(measure_quarters) - 1)):
+                beat_scale = 1.0
         result = max(0.0, beat_position(event_start) - beat_position(bar_start)) * beat_scale
         return result if math.isfinite(result) else 0.0
     tempo = _timing_tempo(chart)
@@ -696,15 +711,19 @@ def _score_spans(events, clock, bass=False, semitones=0, finer_clocks=(), diagno
 
 
 def _score_voice_spans(spans):
-    """Separate genuine simultaneous pitches into voices instead of discarding notes."""
-    voices = []
+    """Group simultaneous identical-interval pitches as chords; split staggered overlaps into voices."""
+    grouped = {}
     for left, right, pitch in spans:
+        grouped.setdefault((left, right), []).append(pitch)
+    voices = []
+    for (left, right), pitches in sorted(grouped.items()):
+        row = (left, right, tuple(sorted(pitches)))
         for voice in voices:
             if voice[-1][1] <= left:
-                voice.append((left, right, pitch))
+                voice.append(row)
                 break
         else:
-            voices.append([(left, right, pitch)])
+            voices.append([row])
     return voices
 
 
@@ -712,15 +731,26 @@ def _score_pitch(note, midi, fifths):
     names = (["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"] if fifths < 0
              else ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] if fifths > 0
              else PITCH_NAMES)
-    name = names[midi % 12]
+    pc = midi % 12
+    octave = midi // 12 - 1
+    if fifths <= -6 and pc == 11:
+        name, octave = "Cb", (midi + 1) // 12 - 1
+    elif fifths <= -7 and pc == 4:
+        name = "Fb"
+    elif fifths >= 6 and pc == 5:
+        name = "E#"
+    elif fifths >= 7 and pc == 0:
+        name, octave = "B#", (midi - 1) // 12 - 1
+    else:
+        name = names[pc]
     pitch = ET.SubElement(note, "pitch")
     ET.SubElement(pitch, "step").text = name[0]
     if len(name) > 1:
         ET.SubElement(pitch, "alter").text = "1" if name[1] == "#" else "-1"
-    ET.SubElement(pitch, "octave").text = str(midi // 12 - 1)
+    ET.SubElement(pitch, "octave").text = str(octave)
 
 
-def _score_note_duration(measure, length, voice, *, midi=None, fifths=0, tie_in=False, tie_out=False,
+def _score_note_duration(measure, length, voice, *, midi=None, midis=None, fifths=0, tie_in=False, tie_out=False,
                          drum=None, chord=False, measure_rest=False):
     # Every duration is in 96th-quarter divisions and all written pieces are
     # conventional note/rest types. Split non-simple lengths with ties.
@@ -733,39 +763,41 @@ def _score_note_duration(measure, length, voice, *, midi=None, fifths=0, tie_in=
         pieces.append(match); remaining -= match[0]
     if measure_rest:
         pieces = [(length, None, 0)]
+    pitches = tuple(midis) if midis is not None else ((midi,) if midi is not None else (None,))
     for index, (duration, kind, dots) in enumerate(pieces):
-        note = ET.SubElement(measure, "note")
-        if chord:
-            ET.SubElement(note, "chord")
-        if drum is not None:
-            _, _, step, octave, _ = _SCORE_DRUMS[drum]
-            unpitched = ET.SubElement(note, "unpitched")
-            ET.SubElement(unpitched, "display-step").text = step
-            ET.SubElement(unpitched, "display-octave").text = str(octave)
-        elif midi is not None:
-            _score_pitch(note, midi, fifths)
-        else:
-            ET.SubElement(note, "rest", {"measure": "yes"} if measure_rest else {})
-        ET.SubElement(note, "duration").text = str(duration)
-        ties = []
-        if midi is not None:
-            if tie_in or index > 0: ties.append("stop")
-            if tie_out or index < len(pieces) - 1: ties.append("start")
-        for tie in ties:
-            ET.SubElement(note, "tie", type=tie)
-        if drum is not None:
-            ET.SubElement(note, "instrument", id=f"P3-I{_SCORE_DRUMS[drum][0]}")
-        ET.SubElement(note, "voice").text = str(voice)
-        if kind:
-            ET.SubElement(note, "type").text = kind
-        for _ in range(dots):
-            ET.SubElement(note, "dot")
-        if drum is not None and _SCORE_DRUMS[drum][4]:
-            ET.SubElement(note, "notehead").text = _SCORE_DRUMS[drum][4]
-        if ties:
-            notation = ET.SubElement(note, "notations")
+        for pitch_index, pitch_midi in enumerate(pitches):
+            note = ET.SubElement(measure, "note")
+            if chord or pitch_index > 0:
+                ET.SubElement(note, "chord")
+            if drum is not None:
+                _, _, step, octave, _ = _SCORE_DRUMS[drum]
+                unpitched = ET.SubElement(note, "unpitched")
+                ET.SubElement(unpitched, "display-step").text = step
+                ET.SubElement(unpitched, "display-octave").text = str(octave)
+            elif pitch_midi is not None:
+                _score_pitch(note, pitch_midi, fifths)
+            else:
+                ET.SubElement(note, "rest", {"measure": "yes"} if measure_rest else {})
+            ET.SubElement(note, "duration").text = str(duration)
+            ties = []
+            if pitch_midi is not None:
+                if tie_in or index > 0: ties.append("stop")
+                if tie_out or index < len(pieces) - 1: ties.append("start")
             for tie in ties:
-                ET.SubElement(notation, "tied", type=tie)
+                ET.SubElement(note, "tie", type=tie)
+            if drum is not None:
+                ET.SubElement(note, "instrument", id=f"P3-I{_SCORE_DRUMS[drum][0]}")
+            ET.SubElement(note, "voice").text = str(voice)
+            if kind:
+                ET.SubElement(note, "type").text = kind
+            for _ in range(dots):
+                ET.SubElement(note, "dot")
+            if drum is not None and _SCORE_DRUMS[drum][4]:
+                ET.SubElement(note, "notehead").text = _SCORE_DRUMS[drum][4]
+            if ties:
+                notation = ET.SubElement(note, "notations")
+                for tie in ties:
+                    ET.SubElement(notation, "tied", type=tie)
 
 
 def _score_pitched_measure(measure, voices, start, length, fifths, meter):
@@ -779,7 +811,7 @@ def _score_pitched_measure(measure, voices, start, length, fifths, meter):
         if i:
             ET.SubElement(ET.SubElement(measure, "backup"), "duration").text = str(length)
         cursor = start
-        for left, right, midi in rows:
+        for left, right, midis in rows:
             a, b = max(start, left), min(end, right)
             if a > cursor:
                 _score_note_duration(measure, a - cursor, voice)
@@ -788,12 +820,12 @@ def _score_pitched_measure(measure, voices, start, length, fifths, meter):
             # Preserve downbeat durations, other meters, and source attacks.
             middle = start + 2 * _SCORE_DIVISIONS
             if meter == (4, 4, 4) and start < a < middle < b:
-                _score_note_duration(measure, middle - a, voice, midi=midi, fifths=fifths,
+                _score_note_duration(measure, middle - a, voice, midis=midis, fifths=fifths,
                                      tie_in=left < start, tie_out=True)
-                _score_note_duration(measure, b - middle, voice, midi=midi, fifths=fifths,
+                _score_note_duration(measure, b - middle, voice, midis=midis, fifths=fifths,
                                      tie_in=True, tie_out=right > end)
             else:
-                _score_note_duration(measure, b - a, voice, midi=midi, fifths=fifths,
+                _score_note_duration(measure, b - a, voice, midis=midis, fifths=fifths,
                                      tie_in=left < start, tie_out=right > end)
             cursor = b
         if cursor < end:
@@ -824,7 +856,13 @@ def _score_drum_measure(measure, hits, start, length):
     for hit_index, (time, instruments) in enumerate(selected):
         if time > cursor:
             _score_note_duration(measure, time - cursor, 1)
-        duration = min(24, selected[hit_index + 1][0] - time if hit_index + 1 < len(selected) else end - time)
+        next_time = selected[hit_index + 1][0] if hit_index + 1 < len(selected) else end
+        # Let drum hits span up to a clean beat value (max quarter note) rather
+        # than cluttering 8th-note grooves with 16th rests after every hit.
+        rel = time - start
+        next_beat = start + ((rel // _SCORE_DIVISIONS) + 1) * _SCORE_DIVISIONS
+        max_span = min(_SCORE_DIVISIONS, next_time - time, next_beat - time, end - time)
+        duration = next((d for d, _, _ in _SCORE_TYPES if d <= max_span), max_span)
         for index, instrument in enumerate(sorted(instruments, key=lambda key: _SCORE_DRUMS[key][0])):
             _score_note_duration(measure, duration, 1, drum=instrument, chord=index > 0)
         cursor = time + duration
@@ -859,6 +897,11 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
     # Preserve reusable written metadata before replacing the placeholder rests.
     templates = [copy.deepcopy(measure) for measure in measures]
     for i, measure in enumerate(measures):
+        # MusicXML <harmony><function/></harmony> (N.C.) defaults to below-staff
+        # placement in MuseScore; keep it aligned above the Lead Sheet staff.
+        for harmony in measure.findall("harmony"):
+            if harmony.find("function") is not None and "placement" not in harmony.attrib:
+                harmony.set("placement", "above")
         original = measure.find("note")
         measure.remove(original)
         right = measure.find("barline[@location='right']")

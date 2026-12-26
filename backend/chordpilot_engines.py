@@ -289,23 +289,27 @@ def _ratio(value):
     return Fraction(value)
 
 
-def _abc_midi(token,key,accidentals):
+def _abc_midi(token,key,accidentals,*,tied=None):
     match=re.fullmatch(r"(\^\^|__|\^|_|=)?([A-Ga-g])([,']*)",token)
     accidental,letter,octave=match.groups()
-    midi=60+_BASE[letter.upper()]+(12 if letter.islower() else 0)+12*(octave.count("'")-octave.count(","))
+    base=60+_BASE[letter.upper()]+(12 if letter.islower() else 0)+12*(octave.count("'")-octave.count(","))
     if accidental:
         alteration=accidental.count("^")-accidental.count("_")
-        accidentals[midi]=alteration
+        accidentals[base]=alteration
+        midi=base+alteration
+    elif tied is not None and tied[1]==base:
+        # Per ABC 2.1, an accidental carries onto the tied note across a barline
+        # without restatement and without altering later un-tied notes in the bar.
+        midi=tied[0]
     else:
-        alteration=accidentals.get(midi,key.get(letter.upper(),0))
-    midi+=alteration
+        midi=base+accidentals.get(base,key.get(letter.upper(),0))
     if not 0<=midi<=127:
         raise EngineError("ABC note is outside MIDI range.")
-    return midi
+    return midi,base
 
 
 def _key_signature(value):
-    key=re.fullmatch(r"([A-G][#b]?)(m|min|minor|maj|major)?",value.strip())
+    key=re.fullmatch(r"([A-G][#b]?)\s*(m|min|minor|maj|major)?",value.strip())
     if not key:
         raise EngineError("unsupported ABC key.")
     root=key[1]; minor=key[2] in ("m","min","minor")
@@ -351,7 +355,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
     """
     text=_text(data)
     meter="4/4"; unit=Fraction(1,8); tempo=None; key_name="C"; signature={}
-    initial_meter=meter; initial_key=key_name; key_supplied=False
+    initial_meter=meter; initial_unit=unit; initial_section=""; initial_key=key_name; key_supplied=False
     voices={}; names={}; current="1"; section=""
     body_started=False
 
@@ -359,8 +363,9 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
         if current not in voices:
             if len(voices)>=8: raise EngineError("too many ABC voices.")
             voices[current]=_abc_voice()
-            voices[current]["section"]=section
-            voices[current]["meter"]=meter
+            voices[current]["section"]=initial_section if body_started else section
+            voices[current]["meter"]=initial_meter
+            voices[current]["unit"]=initial_unit
         return voices[current]
 
     def finish(v):
@@ -374,7 +379,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
         v["bar_start"]=v["position"];v["accidentals"]={}
 
     def field(kind,value):
-        nonlocal meter,unit,tempo,key_name,signature,initial_meter,initial_key,key_supplied
+        nonlocal meter,unit,tempo,key_name,signature,initial_meter,initial_unit,initial_key,key_supplied
         value=value.strip()
         if kind=="M":
             if value in ("C","C|"): value="4/4" if value=="C" else "2/2"
@@ -382,11 +387,22 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             if parsed>16 or int(value.split("/")[1]) not in (1,2,4,8,16,32,64):
                 raise EngineError("unsupported ABC meter.")
             meter=value
-            if not body_started: initial_meter=meter
-            v=get_voice()
-            if v["bar_start"]!=v["position"]: raise EngineError("ABC meter change inside a measure.")
-            v["meter"]=meter
-        elif kind=="L": unit=_ratio(value)
+            if not body_started:
+                initial_meter=meter
+                for voice in voices.values():
+                    if not voice["started"]: voice["meter"]=meter
+            else:
+                v=get_voice()
+                if v["bar_start"]!=v["position"]: raise EngineError("ABC meter change inside a measure.")
+                v["meter"]=meter
+        elif kind=="L":
+            unit=_ratio(value)
+            if not body_started:
+                initial_unit=unit
+                for voice in voices.values():
+                    if not voice["started"]: voice["unit"]=unit
+            else:
+                get_voice()["unit"]=unit
         elif kind=="K":
             key_supplied=True
             key_name,signature=_key_signature(value)
@@ -408,8 +424,17 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             label=line.lstrip("%").strip()
             if re.fullmatch(r"(?:intro|verse|pre[- ]chorus|chorus|bridge|outro|interlude|instrumental|solo|refrain|post[- ]chorus|breakdown)(?:[ -]?\d+)?",label,re.I):
                 section=label
-                for voice in voices.values():
-                    if voice["position"]==voice["bar_start"]:voice["section"]=section
+                if not body_started and not (key_supplied and current in voices):
+                    initial_section=section
+                    for voice in voices.values():
+                        if voice["position"]==voice["bar_start"]:voice["section"]=section
+                else:
+                    # Update only voices already aligned at the same bar boundary
+                    # (SheetSage interleaves voices bar-block by bar-block with % section headers).
+                    target_pos=voices[current]["position"] if current in voices else None
+                    for voice in voices.values():
+                        if voice["position"]==voice["bar_start"] and (target_pos is None or voice["position"]==target_pos):
+                            voice["section"]=section
             continue
         head=re.match(r"^([A-Za-z]):(.*)$",line)
         if head:
@@ -455,10 +480,10 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             else:
                 m=re.fullmatch(r"((?:\^\^|__|\^|_|=)?[A-Ga-gzxy][,']*)(\d{0,4}/{0,8}\d{0,4})(-?)",token)
                 note,length,tie=m.groups()
-                length=4*unit*_note_length(length)
+                length=4*v["unit"]*_note_length(length)
                 start=v["position"];end=start+length
                 if note[0] not in "zxy":
-                    pitch=_abc_midi(note,signature,v["accidentals"])
+                    pitch,base=_abc_midi(note,signature,v["accidentals"],tied=v["tie"])
                     if v["tie"] is not None:
                         prior=v["notes"][-1]
                         if prior["midi"]!=pitch or prior["end"]!=start:raise EngineError("invalid ABC tie.")
@@ -466,7 +491,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
                     else:
                         if len(v["notes"])>=MAX_EVENTS:raise EngineError("too many ABC note events.")
                         v["notes"].append({"start":start,"end":end,"midi":pitch})
-                    v["tie"]=pitch if tie else None
+                    v["tie"]=(pitch,base) if tie else None
                 elif tie or v["tie"] is not None:raise EngineError("invalid ABC rest or tie.")
                 v["position"]=end
     if tempo is None or not key_supplied:raise EngineError("ABC tempo and key are required.")
@@ -538,7 +563,8 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
     segments=[item for item in segments if item["start"]<item["end"]]
     result_bars=[]
     for i,(qs,qe,local,section_name) in enumerate(bars):
-        bar={"number":i+1,"start":seconds(qs),"section":section_name,"time_signature":initial_meter if i==0 and pickup else local}
+        resolved_section=section_name or next((v["bars"][i][3] for _,v in active if v["bars"][i][3]),"")
+        bar={"number":i+1,"start":seconds(qs),"section":resolved_section,"time_signature":initial_meter if i==0 and pickup else local}
         if i==0 and pickup:
             length=(qe-qs)*int(bar["time_signature"].split("/")[1])/4
             if length.denominator!=1:raise EngineError("unsupported ABC pickup length.")

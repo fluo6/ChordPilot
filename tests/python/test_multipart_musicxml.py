@@ -172,3 +172,41 @@ class MultipartMusicXmlTests(unittest.TestCase):
         chart['melody']['events']=[{'start':0,'end':1.5,'midi':60}]
         measure=ET.fromstring(render_musicxml(chart,'lead-sheet')).find('./part/measure')
         self.assertEqual([int(n.findtext('duration')) for n in measure.findall('note[pitch]')],[288])
+
+    def test_non_quarter_sheetsage_beats_and_final_compound_bar_timing(self):
+        # SheetSage emits quarter-note beat_times in 6/8 and 2/2.
+        c68={'title':'6/8','tempo':120,'time_signature':'6/8','duration':3.0,
+             'beat_times':[0.0,0.5,1.0,1.5,2.0,2.5],
+             'bars':[{'start':0.0,'time_signature':'6/8','chord_events':[{'start':0.0,'end':0.75,'chord':'C'},{'start':0.75,'end':1.5,'chord':'G'}]},
+                     {'start':1.5,'time_signature':'6/8','chord_events':[{'start':1.5,'end':3.0,'chord':'Am'}]}],
+             'melody':{'ok':True,'events':[{'start':0.0,'end':0.75,'midi':60},{'start':0.75,'end':1.5,'midi':67}]}}
+        xml68=ET.fromstring(render_musicxml(c68,'lead-sheet'))
+        m1=xml68.find('./part/measure[@number="1"]')
+        self.assertEqual(m1.findall('harmony')[1].findtext('offset'),'144')
+        self.assertEqual([int(n.findtext('duration')) for n in m1.findall('note[pitch]')],[144,144])
+        # Final bar of compound 6/8 with dotted-quarter beats and trailing tail.
+        c68_final={'title':'6/8 tail','tempo':120,'time_signature':'6/8','duration':3.2,
+                   'beat_times':[0.0,0.75,1.5,2.25],
+                   'bars':[{'start':0.0,'time_signature':'6/8','chord_events':[{'start':0.0,'end':1.5,'chord':'C'}]},
+                           {'start':1.5,'time_signature':'6/8','chord_events':[{'start':1.5,'end':2.25,'chord':'G'},{'start':2.25,'end':3.2,'chord':'D'}]}]}
+        m2=ET.fromstring(render_musicxml(c68_final,'lead-sheet')).findall('./part/measure')[1]
+        self.assertEqual(m2.findall('harmony')[1].findtext('offset'),'144')
+
+    def test_simultaneous_equal_pitches_use_chord_not_duplicate_voices_and_clean_drums_and_nc_above(self):
+        chart={'title':'Engraving','key':'Gb','tempo':120,'time_signature':'4/4','duration':2.0,
+               'bars':[{'start':0.0,'chord':'N.C.'}],
+               'melody':{'ok':True,'events':[
+                   {'start':0.0,'end':1.0,'midi':71},  # Cb5 in Gb major
+                   {'start':0.0,'end':1.0,'midi':66}]}, # Gb4 simultaneous dyad
+               'drums':{'ok':True,'events':[
+                   {'time':0.0,'instrument':'hihat'},{'time':0.25,'instrument':'hihat'},
+                   {'time':0.5,'instrument':'hihat'},{'time':0.75,'instrument':'hihat'}]}}
+        xml=ET.fromstring(render_musicxml(chart,'full-score'))
+        p1=xml.find('./part[@id="P1"]/measure')
+        self.assertEqual(p1.find('harmony').get('placement'),'above')
+        self.assertIsNone(p1.find('backup'))
+        self.assertEqual(len(p1.findall('note/chord')),1)
+        steps={(n.findtext('pitch/step'),n.findtext('pitch/alter','0'),n.findtext('pitch/octave')) for n in p1.findall('note[pitch]')}
+        self.assertIn(('C','-1','5'),steps)
+        p3=xml.find('./part[@id="P3"]/measure')
+        self.assertEqual([int(n.findtext('duration')) for n in p3.findall('note[unpitched]')],[48,48,48,48])

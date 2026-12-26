@@ -25,7 +25,11 @@ def from_harte(label):
     root = re.match(r"^([A-G])([#b]?)",label)
     if not root:
         raise ValueError("Unsupported ChordFormer label.")
-    label=label.replace(":sus4(b7)",":7sus4").replace(":min(maj7)",":mmaj7")
+    for src, dst in (
+        (":sus4(b7,9)", ":9sus4"), (":sus4(b7)", ":7sus4"), (":min(maj7)", ":mmaj7"),
+        (":maj(9)", ":add9"), (":min(9)", ":madd9"), (":maj(6)", ":6"), (":min(6)", ":m6"),
+    ):
+        label = label.replace(src, dst)
     degree=re.search(r"/([b#]?)([1-9]|1[0-3])$",label)
     if degree:
         accidental,number=degree.groups()
@@ -33,6 +37,7 @@ def from_harte(label):
                + (0,2,4,5,7,9,11)[(int(number)-1)%7]
                + (1 if accidental=="#" else -1 if accidental=="b" else 0))%12
         label=label[:degree.start()]+"/"+PITCHES[index]
+    label=label.replace(":maj6(9)",":6/9").replace(":min6(9)",":m6/9")
     return normalize_chord(label)
 
 

@@ -14,6 +14,7 @@ https://github.com/scragnog/HOT-Step-CPP/blob/master/engine/tools/ace-caption.cp
 Real native GPU execution requires the owner's local model installation.
 """
 from pathlib import Path
+import importlib.util
 import json
 import os
 import subprocess
@@ -21,6 +22,7 @@ import sys
 import tempfile
 
 MAX_BYTES=64*1024*1024
+_CUDA12_DLLS=("cublas64_12.dll","cudart64_12.dll")
 
 
 class RunnerError(ValueError):
@@ -37,6 +39,55 @@ def configured(name, *, directory=False, executable=False):
     return path.resolve()
 
 
+def _has_cuda12_dlls(directory):
+    return all((directory/dll).is_file() for dll in _CUDA12_DLLS)
+
+
+def _child_env(exe):
+    if os.name!="nt":
+        return None
+    env=os.environ.copy()
+    path_entries=[Path(p) for p in env.get("PATH","").split(os.pathsep) if p]
+    if any(_has_cuda12_dlls(entry) for entry in path_entries):
+        return None
+    candidates=[]
+    if env.get("CHORDPILOT_HOTSTEP_CUDA_DIR"):
+        candidates.append(configured("CHORDPILOT_HOTSTEP_CUDA_DIR",directory=True))
+    candidates.append(Path(exe).resolve().parent)
+    if env.get("CUDA_PATH"):
+        candidates.append(Path(env["CUDA_PATH"])/"bin")
+    spec=importlib.util.find_spec("torch")
+    if spec and spec.submodule_search_locations:
+        for loc in spec.submodule_search_locations:
+            candidates.append(Path(loc)/"lib")
+    for candidate in candidates:
+        if candidate.is_dir() and _has_cuda12_dlls(candidate):
+            env["PATH"]=str(candidate)+(os.pathsep+env["PATH"] if env.get("PATH") else "")
+            return env
+    return None
+
+
+def _prepare_audio(source, work):
+    if source.suffix.lower() in (".wav",".mp3"):
+        return source
+    backend_dir=str(Path(__file__).resolve().parents[2]/"backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0,backend_dir)
+    from chordpilot_audio import resolve_ffmpeg
+    ffmpeg=resolve_ffmpeg()
+    if not ffmpeg:
+        raise RunnerError("Install ffmpeg or use a WAV/MP3 recording.")
+    wav=work/"input.wav"
+    result=subprocess.run(
+        [ffmpeg,"-y","-v","error","-xerror","-abort_on","empty_output_stream",
+         "-i",str(source),"-vn","-c:a","pcm_s16le",str(wav)],
+        cwd=work,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+        shell=False,check=False,timeout=600)
+    if result.returncode!=0 or not wav.is_file() or wav.stat().st_size==0:
+        raise RunnerError("Could not decode recording to WAV for local inference.")
+    return wav
+
+
 def read_output(path):
     if not path.is_file() or path.stat().st_size>MAX_BYTES or path.stat().st_size==0:
         raise RunnerError("Tool returned no usable output.")
@@ -45,19 +96,22 @@ def read_output(path):
 
 def execute(argv, directory, stdout):
     # The outer adapter also enforces a timeout and suppresses private logs.
+    env=_child_env(argv[0])
+    kwargs={"env":env} if env is not None else {}
     result=subprocess.run([str(value) for value in argv],cwd=directory,
                           stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL,
-                          shell=False,check=False,timeout=1700)
+                          shell=False,check=False,timeout=1700,**kwargs)
     if result.returncode!=0:
         raise RunnerError("Local inference tool failed.")
 
 
 def run(engine, source):
     source=Path(source).resolve()
-    if not source.is_file() or source.suffix.lower() not in (".wav",".mp3"):
-        raise RunnerError("Use a local WAV or MP3 recording.")
+    if not source.is_file():
+        raise RunnerError("Use a readable local audio recording.")
     with tempfile.TemporaryDirectory(prefix="chordpilot-hotstep-") as tmp:
         work=Path(tmp)
+        audio=_prepare_audio(source,work)
         if engine=="sheetsage2-refined":
             exe=configured("CHORDPILOT_HOTSTEP_ACE_TRAIN",executable=True)
             models=configured("CHORDPILOT_HOTSTEP_SHEETSAGE_MODELS",directory=True)
@@ -65,11 +119,11 @@ def run(engine, source):
             # a trainer despite living in ace-train. Do not request key-mode:
             # the canonical v1 import deliberately rejects unsupported modes.
             manifest=work/"manifest.json"
-            manifest.write_text(json.dumps({"sources":[{"name":"input","source":str(source)}]},ensure_ascii=False),encoding="utf8")
+            manifest.write_text(json.dumps({"sources":[{"name":"input","source":str(audio)}]},ensure_ascii=False),encoding="utf8")
             execute([exe,"yue2-sheet","--manifest",manifest,"--models",models,"--refined"],work,subprocess.DEVNULL)
             try:
                 record=json.loads(read_output(manifest).decode("utf-8-sig"))["sources"]
-                if len(record)!=1 or record[0].get("source")!=str(source) or record[0].get("abc_error"):
+                if len(record)!=1 or record[0].get("source")!=str(audio) or record[0].get("abc_error"):
                     raise RunnerError("SheetSage did not produce a complete score.")
                 abc=record[0].get("abc")
                 if not isinstance(abc,str) or not abc.strip():
@@ -84,14 +138,14 @@ def run(engine, source):
             # No MIDI file is published; only final JSONL facts are returned.
             events=work/"events.jsonl"
             with events.open("wb") as output:
-                execute([exe,"--dettato-model",models,"--transcribe",source,
+                execute([exe,"--dettato-model",models,"--transcribe",audio,
                          "--out",work/"temporary.mid","--jsonl","--device","auto"],work,output)
             return read_output(events)
         if engine=="moss-music-8b":
             exe=configured("CHORDPILOT_HOTSTEP_ACE_CAPTION",executable=True)
             models=configured("CHORDPILOT_HOTSTEP_MOSS_MODELS",directory=True)
             output=work/"lyrics.txt"
-            argv=[exe,"--models",models,"--src-audio",source,"--mode","lyrics",
+            argv=[exe,"--models",models,"--src-audio",audio,"--mode","lyrics",
                   "--family","moss","-o",output,"--max-seconds","420"]
             if os.environ.get("CHORDPILOT_HOTSTEP_MOSS_LM"):
                 argv += ["--lm",configured("CHORDPILOT_HOTSTEP_MOSS_LM")]
