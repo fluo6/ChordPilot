@@ -771,7 +771,10 @@ const ANALYSIS_PRESETS = {
 
 function applyAnalysisPreset(name) {
   const preset = ANALYSIS_PRESETS[name];
-  if (preset) applyAnalysisOptions({ ...collectAnalysisOptions(), ...preset.options });
+  if (!preset) return;
+  const savedLyricsEngine = elements.lyricsEngineInput?.value;
+  applyAnalysisOptions({ ...collectAnalysisOptions(), ...preset.options });
+  if (elements.lyricsEngineInput && savedLyricsEngine) elements.lyricsEngineInput.value = savedLyricsEngine;
 }
 
 function updateAnalysisPresetState() {
@@ -800,7 +803,11 @@ function collectOptionalEngineOptions() {
 }
 
 function syncSheetSageGridControl() {
-  if (elements.sheetsageGridInput) elements.sheetsageGridInput.disabled=elements.chordEngineInput?.value !== 'sheetsage2-refined';
+  if (!elements.sheetsageGridInput) return;
+  const isSheetSage = elements.chordEngineInput?.value === 'sheetsage2-refined';
+  const optionDisabled = Boolean(elements.chordEngineInput?.selectedOptions?.[0]?.disabled);
+  if (!isSheetSage) elements.sheetsageGridInput.value = 'measured';
+  elements.sheetsageGridInput.disabled = !isSheetSage || optionDisabled;
 }
 
 function collectAnalysisOptions() {
@@ -986,6 +993,12 @@ function updateButtons() {
   elements.exportButtons.forEach((button) => {
     button.disabled = !chartReady;
   });
+  if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+    const xmlMode = document.getElementById("musicxmlExportMode");
+    if (xmlMode) xmlMode.disabled = !chartReady;
+    const midiTrack = document.getElementById("midiExportTrack");
+    if (midiTrack) midiTrack.disabled = !chartReady;
+  }
   elements.saveSessionBtn.disabled = !state.audio && !chartReady;
   elements.saveSessionAsBtn.disabled = !state.audio && !chartReady;
 }

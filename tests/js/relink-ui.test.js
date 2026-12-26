@@ -156,3 +156,32 @@ test("desktop relink awaits native verification and preserves the old project on
  release(false);await pending;
  assert.equal(state.chart,chart);assert.equal(state.audio.path,"old");assert.equal(state.unlinkedSourceTime,12.5);
 });
+
+test("startProjectWithAudio resets optional engine and export selectors and markOriginalSourceUnverified refreshes bars and study",()=>{
+ const xmlMode={value:'full-score'},midiTrack={value:'all-with-accompaniment'};
+ const elements={
+  audioPlayer:{src:'',currentTime:0,pause(){},removeAttribute(){}},analyzeBtn:{},
+  chordEngineInput:{value:'sheetsage2-refined'},sheetsageGridInput:{value:'model'},
+  notesEngineInput:{value:'dettato'},drumEngineInput:{value:'dettato'},lyricsEngineInput:{value:'moss-music-8b'}
+ };
+ const state={audio:{path:'old.wav',url:'old.wav',exists:true},chart:{bars:[{chord:'C'}]}};
+ const calls=[];
+ const api=loadScript('src/renderer/actions.js',['startProjectWithAudio','markOriginalSourceUnverified'],{
+  state,elements,
+  document:{getElementById:id=>id==='musicxmlExportMode'?xmlMode:id==='midiExportTrack'?midiTrack:null},
+  syncSheetSageGridControl:()=>calls.push('syncGrid'),clearStems:noop,updateProjectIdentity:noop,applyPlaybackRate:noop,
+  renderMeta:noop,renderSourceInfo:noop,renderBars:()=>calls.push('bars'),renderTimeline:noop,openEditorPanel:noop,
+  renderHome:noop,renderStudy:()=>calls.push('study'),addJob:noop,setStatus:noop,updateAudioPreviewState:noop,updateButtons:()=>calls.push('buttons')
+ });
+ api.markOriginalSourceUnverified();
+ assert.ok(calls.includes('bars')&&calls.includes('study'));
+ api.startProjectWithAudio({path:'new.wav',url:'new.wav',name:'New'});
+ assert.equal(elements.chordEngineInput.value,'classic');
+ assert.equal(elements.sheetsageGridInput.value,'measured');
+ assert.equal(elements.notesEngineInput.value,'classic');
+ assert.equal(elements.drumEngineInput.value,'classic');
+ assert.equal(elements.lyricsEngineInput.value,'whisper');
+ assert.equal(xmlMode.value,'chords');
+ assert.equal(midiTrack.value,'all');
+ assert.ok(calls.includes('syncGrid'));
+});

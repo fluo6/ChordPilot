@@ -40,12 +40,13 @@ function melodyQualityDiagnostics(model,notes,voiceReview) {
 }
 
 function melodyBarNotes(chart,bar,end,projected) {
-  let previousEnd=0;
+  const polyphonic = chart.melody?.model === "dettato";
+  let previousBound=0;
   for(const note of chart.melody?.events||[]){
     if(!note||!Number.isInteger(note.midi)||note.midi<0||note.midi>127||!Number.isFinite(note.start)||note.start<0||!Number.isFinite(note.end)||note.end<=note.start||
-      note.start<previousEnd-1e-6||(Number.isFinite(chart.melody.duration)&&note.end>chart.melody.duration+1e-6))
+      note.start<previousBound-1e-6||(Number.isFinite(chart.melody.duration)&&note.end>chart.melody.duration+1e-6))
       throw Error(`Invalid vocal note at ${note?.start}s (MIDI ${note?.midi}). Review the melody evidence.`);
-    previousEnd=note.end;
+    previousBound=polyphonic ? note.start : note.end;
   }
   const stream = projected ?? (typeof reviewedMelodyTrack === 'function' ? reviewedMelodyTrack(chart) : null);
   const raw=stream ?? (typeof effectiveTranscriptionEvents==='function'

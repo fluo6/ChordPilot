@@ -73,4 +73,23 @@ test('UI retains Classic, marks configured outcomes honestly, blocks unavailable
  assert.equal(e.controls.notesEngineInput.value,'dettato');assert.equal(e.controls.notesEngineInput.options[1].disabled,false);
  assert.equal(e.context.optionalEngineBlockReason({notes_engine:'dettato'}),'');
  assert.match(e.status.textContent,/not.*(health|model)|does not.*(health|model)/i);
+ assert.match(e.context.optionalEngineBlockReason({lyrics_engine:'moss-music-8b'}),/Whisper/);
+ assert.doesNotMatch(e.context.optionalEngineBlockReason({lyrics_engine:'moss-music-8b'}),/Classic/);
+});
+
+test('rechecking engine availability keeps unavailable options disabled and syncs SheetSage grid control',async()=>{
+ const e=setupContext();
+ let synced=0;
+ e.context.syncSheetSageGridControl=()=>{synced++;};
+ await e.context.refreshEngineAvailability();
+ assert.equal(e.controls.chordEngineInput.options[2].disabled,true);
+ assert.equal(synced,2);
+ const prevDisabledDuringFetch=[];
+ e.context.window.chordPilot.engineAvailability=async()=>{
+  prevDisabledDuringFetch.push(e.controls.chordEngineInput.options[2].disabled);
+  return expected;
+ };
+ await e.context.refreshEngineAvailability();
+ assert.deepEqual(prevDisabledDuringFetch,[true]);
+ assert.equal(synced,4);
 });

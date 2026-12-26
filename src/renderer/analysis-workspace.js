@@ -8,7 +8,8 @@ function optionalEngineBlockReason(external) {
   if (!requested.length) return "";
   if (optionalEngineCheck) return "Checking optional engine configuration…";
   const missing = requested.filter(name=>optionalEngineFlags?.[name] === false);
-  return missing.length ? `${missing.join(", ")} not configured. Recheck configuration or select Classic.` : "";
+  const fallback = missing.length === 1 && missing[0] === "moss-music-8b" ? "Whisper" : "Classic";
+  return missing.length ? `${missing.join(", ")} not configured. Recheck configuration or select ${fallback}.` : "";
 }
 function renderEngineAvailability() {
   for (const control of [elements.chordEngineInput,elements.notesEngineInput,elements.drumEngineInput,elements.lyricsEngineInput]) {
@@ -18,9 +19,10 @@ function renderEngineAvailability() {
       const flag = optionalEngineFlags?.[option.value];
       const status = optionalEngineCheck ? "checking" : flag === true ? "configured" : flag === false ? "not configured" : "status unknown";
       option.textContent = `${option.dataset.engineBaseLabel} · ${status}`;
-      option.disabled = !optionalEngineCheck && flag === false;
+      option.disabled = flag === false;
     }
   }
+  if (typeof syncSheetSageGridControl === "function") syncSheetSageGridControl();
   const status = document.getElementById("optionalEngineStatus");
   if (status) {
     const prefix = optionalEngineCheck ? "Checking host configuration…" : optionalEngineFlags

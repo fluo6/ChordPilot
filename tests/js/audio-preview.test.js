@@ -660,3 +660,38 @@ test("stem preparation cancels pending preview only when take identity changed",
  f.api.context.invalidatePreviewForStemReplacement(bundle,{...bundle,stems:[{...bundle.stems[0],content_sha256:'b'.repeat(64)}]});assert.equal(signal.aborted,true);
  await job;assert.equal(f.state.audioPreviewBusy,false);assert.equal(f.master.src,'song.wav');
 });
+
+test("applyAnalyzedChart resets active audio preview back to original recording",()=>{
+ const f=previewSession();f.open('song.wav');
+ f.state.audioPreview={...preview('song.wav'),tempoRate:.5};
+ f.master.src=f.state.audioPreview.url;
+ f.master.currentTime=10;
+ Object.assign(f.api.context,{renderMeta:noop,renderBars:noop,renderHome:noop,updateButtons:noop});
+ f.api.applyAnalyzedChart({bars:[{chord:'C'}],tempo:120});
+ assert.equal(f.state.audioPreview,null);
+ assert.equal(f.master.src,'song.wav');
+ assert.equal(f.master.currentTime,5);
+});
+
+test("relink restores matching full-mix lyrics staleness and refreshes UI views on preview relink and unverified source",async()=>{
+ const digest='a'.repeat(64);
+ const f=previewSession();f.open('old.wav');
+ f.state.chart.lyrics={ok:true,source:'full mix',source_content_sha256:digest,stale:true,lines:[]};
+ const refreshed=[];
+ Object.assign(f.api.context,{
+  renderMeta:()=>refreshed.push('meta'),renderBars:()=>refreshed.push('bars'),
+  renderStems:()=>refreshed.push('stems'),renderStudy:()=>refreshed.push('study'),
+  renderHome:()=>refreshed.push('home'),updateButtons:()=>refreshed.push('buttons')
+ });
+ f.bridge.chooseAudio=async()=>({...source('restored.wav'),content_sha256:digest});
+ await f.api.applyAudioPreview();
+ assert.equal(f.state.chart.lyrics.stale,false);
+ for(const view of ['meta','bars','stems','study','home'])assert.ok(refreshed.includes(view),view);
+
+ // Mismatched hash leaves full-mix lyrics stale
+ const f2=previewSession();f2.open('old.wav');
+ f2.state.chart.lyrics={ok:true,source:'full mix',source_content_sha256:digest,stale:true,lines:[]};
+ f2.bridge.chooseAudio=async()=>({...source('other.wav'),content_sha256:'b'.repeat(64)});
+ await f2.api.applyAudioPreview();
+ assert.equal(f2.state.chart.lyrics.stale,true);
+});

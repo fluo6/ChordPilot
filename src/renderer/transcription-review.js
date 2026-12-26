@@ -417,8 +417,9 @@ function renderTranscriptionReview() {
   const end=barEndTime(state.selectedIndex),entry=bar.transcription_review?.[kind];
   const modelTrack=fullMixTranscriptionTrack(chart,kind);
   const signature=JSON.stringify([state.selectedIndex,kind,transcriptionBasis(chart,bar,end,kind),entry,chart.drums?.stale,chart.melody?.stale,
+    state.audio?.url || '',state.audio?.exists !== false,Boolean(state.audio?.sourceMismatch),
     modelTrack && [modelTrack.source,modelTrack.model || modelTrack.engine,modelTrack.source_content_sha256,modelTrack.stale,transcriptionModelSourceCurrent(chart,kind)],
-    kind==='melody'?transcriptionVerificationEvents(chart,bar,end,kind):null]);
+    ['melody','bass','drums'].includes(kind)?transcriptionVerificationEvents(chart,bar,end,kind):null]);
   if(panel._signature===signature && panel._chart===chart && panel._bar===bar)return;
   panel._signature=signature;panel._chart=chart;panel._bar=bar;
   const text=(tag,value,className='')=>{const n=document.createElement(tag);n.textContent=value;n.className=className;return n;};

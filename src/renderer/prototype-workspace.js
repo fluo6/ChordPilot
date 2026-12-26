@@ -184,6 +184,7 @@ function syncPrototypeWorkspace() {
   else if(busy)hint='Analysis is running. Progress is available in Log.';
   else if(engineBlocked)hint=engineBlocked;
   else if(hasChart() && Object.keys(external).length)hint='Optional engines: open the recording in a new session to preserve the current chart.';
+  else if(elements.lyricsEngineInput?.value==='moss-music-8b' && !selected.includes('lyrics'))hint='Enable the Lyrics target to run MOSS.';
   run.disabled=Boolean(engineBlocked)||busy||!sourceReady||!selected.length||(!hasChart()&&!selected.includes('chords'));
   run.textContent=prototypeWorkspace.running?'Running Selected…':`Run Selected (${selected.length})`;
   document.getElementById('analysisSetupRunHint').textContent=hint;
