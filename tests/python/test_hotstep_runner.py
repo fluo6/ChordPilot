@@ -59,3 +59,40 @@ class HotstepRunnerTests(unittest.TestCase):
     def test_sheet_contract(self):self.run_contract("sheetsage2-refined")
     def test_dettato_contract(self):self.run_contract("dettato")
     def test_moss_contract(self):self.run_contract("moss-music-8b")
+
+    def test_non_wav_mp3_transcodes_to_temp_wav_without_modifying_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            source=root/"recording.m4a";source.write_bytes(b"opaque-m4a")
+            exe=root/"tool.exe";exe.write_bytes(b"opaque");exe.chmod(0o755)
+            models=root/"models";models.mkdir()
+            env={"CHORDPILOT_HOTSTEP_ACE_MIDI":str(exe),"CHORDPILOT_HOTSTEP_DETTATO_MODELS":str(models)}
+            calls=[]
+            def simulate(args,**kwargs):
+                calls.append(args)
+                self.assertFalse(kwargs["shell"])
+                if args[0]=="fake-ffmpeg":
+                    Path(args[-1]).write_bytes(b"RIFF-wav")
+                else:
+                    transcribed=Path(args[args.index("--transcribe")+1])
+                    self.assertEqual(transcribed.suffix,".wav")
+                    self.assertNotEqual(transcribed,source)
+                    kwargs["stdout"].write(b'{"type":"done","notes":0}\n')
+                return type("Result",(),{"returncode":0})()
+            with patch.dict(os.environ,env,clear=True),patch("chordpilot_audio.resolve_ffmpeg",return_value="fake-ffmpeg"),patch.object(module.subprocess,"run",side_effect=simulate):
+                data=module.run("dettato",source)
+            self.assertEqual(len(calls),2)
+            self.assertEqual(source.read_bytes(),b"opaque-m4a")
+            self.assertEqual(data.strip(),b'{"type":"done","notes":0}')
+
+    def test_windows_cuda_dir_prepended_when_missing_from_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            cuda=root/"cuda";cuda.mkdir()
+            (cuda/"cublas64_12.dll").write_bytes(b"x")
+            (cuda/"cudart64_12.dll").write_bytes(b"x")
+            exe=root/"tool.exe";exe.write_bytes(b"x")
+            with patch.object(module.os,"name","nt"),patch.dict(os.environ,{"PATH":str(root),"CHORDPILOT_HOTSTEP_CUDA_DIR":str(cuda)},clear=True):
+                child=module._child_env(exe)
+            self.assertIsNotNone(child)
+            self.assertTrue(child["PATH"].startswith(str(cuda.resolve())))

@@ -21,4 +21,13 @@ class ChordFormerLabTests(unittest.TestCase):
         r=load()
         self.assertEqual(r.lab_segments("0 1 X\n1 2 N\n",2)[0]["chord"],"N.C.")
 
+    def test_extended_harte_qualities_map_to_supported_chords(self):
+        r=load()
+        expected={
+            "C:maj(9)":"Cadd9","C:min(9)":"Cmadd9","C:maj6(9)":"C6/9","C:min6(9)":"Cm6/9",
+            "G:sus4(b7,9)":"G9sus4","C:maj(6)":"C6","A:min(6)":"Am6",
+        }
+        for raw,want in expected.items():
+            self.assertEqual(r.from_harte(raw),want,raw)
+
 if __name__=="__main__": unittest.main()

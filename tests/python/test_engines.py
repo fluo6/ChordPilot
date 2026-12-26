@@ -210,3 +210,22 @@ K:C
         self.assertEqual(chart["bars"][0]["chord_events"][1]["start"],1)
         self.assertEqual(chart["bars"][0]["chord_events"][-1]["chord"],"N.C.")
         self.assertEqual(chart["bars"][0]["chord_events"][-1]["start"],2)
+
+    def test_abc_barline_tie_accidental_and_spaced_key_and_multivoice_headers(self):
+        abc=('X:1\nV:1\nV:2\nM:3/4\nL:1/8\nQ:1/4=120\nK:A minor\n'
+             '% Intro\nV:1\nz2 ^F4- | F2 z4 | [M:4/4] [L:1/16] C16 |\n'
+             'V:2\n"Am"z6 | "Dm"z6 | [M:4/4] "E7"z8 |\n')
+        chart=parse_sheetsage_abc(abc)
+        self.assertEqual(chart["key"],"Am")
+        self.assertEqual([b["time_signature"] for b in chart["bars"]],["3/4","3/4","4/4"])
+        self.assertEqual(chart["bars"][0]["section"],"Intro")
+        # Tied ^F across barline keeps MIDI 66 without altering later bars.
+        self.assertEqual(chart["melody"]["events"][0]["midi"],66)
+        self.assertAlmostEqual(chart["melody"]["events"][0]["end"],2.0)
+
+    def test_abc_multivoice_sections_in_first_voice_not_overwritten_on_chord_voice(self):
+        abc=('M:4/4\nL:1/8\nQ:1/4=120\nK:C\n'
+             'V:1\n% Intro\nC8 |\n% Verse\nD8 |\n% Chorus\nE8 |\n'
+             'V:2\n"C"z8 | "G"z8 | "Am"z8 |\n')
+        chart=parse_sheetsage_abc(abc)
+        self.assertEqual([b["section"] for b in chart["bars"]],["Intro","Verse","Chorus"])

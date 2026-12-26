@@ -106,13 +106,17 @@ and model directory:
 | MOSS | CHORDPILOT_HOTSTEP_ACE_CAPTION | CHORDPILOT_HOTSTEP_MOSS_MODELS |
 
 Optional `CHORDPILOT_HOTSTEP_MOSS_LM` is the absolute installed quantized LM file.
-On Windows, prepend a CUDA 12 runtime DLL directory (containing `cublas64_12.dll`
-and `cudart64_12.dll`, e.g. from CUDA 12 Toolkit or PyTorch's `torch\lib`) to
-`PATH` before launching ChordPilot so `ggml-cuda.dll` runs on GPU instead of
-falling back to CPU. `MOSS-Music-8B` (Q4_K_M LM + F16 audio encoder, ~6.6 GB
+On Windows, `hotstep-runner.py` automatically searches `PATH`, optional
+`CHORDPILOT_HOTSTEP_CUDA_DIR`, the tool directory, `CUDA_PATH\bin`, and an
+installed PyTorch `torch\lib` directory for CUDA 12 runtime DLLs
+(`cublas64_12.dll` and `cudart64_12.dll`) so `ggml-cuda.dll` uses GPU instead
+of falling back to CPU. `MOSS-Music-8B` (Q4_K_M LM + F16 audio encoder, ~6.6 GB
 weights plus KV cache) requires ~8 GiB free VRAM; on an 8 GiB GPU with other
 GPU apps open, WDDM shared-memory spill can slow inference sharply.
-These wrappers accept WAV/MP3 only; convert a **copy** of other formats if required.
+Native WAV/MP3 recordings pass directly; other formats (such as `.flac`,
+`.m4a`, `.ogg`, or `.webm`) are decoded read-only via `ffmpeg` into a temporary
+PCM WAV inside the runner's isolated scratch directory without modifying the
+original recording.
 The SheetSage command transcribes a temporary manifest (it does not train);
 dettato returns final indexed note events from JSONL and deletes its temporary MIDI;
 MOSS produces an untimed text reference (max 420 seconds; never silently aligns

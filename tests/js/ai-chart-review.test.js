@@ -137,4 +137,9 @@ test("review packet labels actual estimated model clock and safe engine provenan
  assert.equal(packet.engine_provenance.bass_engine,'dettato');
  assert.equal(packet.engine_provenance.lyrics_engine,undefined);
  assert.equal(JSON.stringify(packet).includes('PRIVATE'),false);
+ copy.chart.analysis_engine.bass_engine='classic (source-time fragments reprojected onto model grid)';
+ copy.chart.analysis_engine.sheetsage_clock={model_end:3.8,recording_end:4.0};
+ const modelPkt=createReviewPacket(Buffer.from(JSON.stringify(copy)));
+ assert.equal(modelPkt.engine_provenance.bass_engine,'classic (source-time fragments reprojected onto model grid)');
+ assert.deepEqual(modelPkt.sheetsage_clock,{model_end:3.8,recording_end:4.0});
 });

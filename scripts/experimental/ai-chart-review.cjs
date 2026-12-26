@@ -122,7 +122,8 @@ function createReviewPacket(bytes) {
   // paths and arbitrary upstream diagnostics are not evidence.
   const allowed = {
     chord_engine:['classic','sheetsage2-refined','chordformer','chordmini'],
-    bass_engine:['classic','dettato'], drum_engine:['classic','dettato'],
+    bass_engine:['classic','dettato','classic (source-time fragments reprojected onto model grid)','classic bass omitted: source-time fragment identity unavailable'],
+    drum_engine:['classic','dettato'],
     melody_engine:['classic','dettato','sheetsage2-refined'],
     lyrics_engine:['whisper','faster-whisper','moss-music-8b']
   };
@@ -131,10 +132,15 @@ function createReviewPacket(bytes) {
   const estimated=engine.rhythm_engine==='sheetsage2 estimated clock';
   const rhythm=estimated?engine.rhythm_engine:
     ['onset','beat_this','beat_this_steady'].includes(engine.options?.rhythm_engine)?engine.options.rhythm_engine:'unspecified';
+  const clock=engine.sheetsage_clock;
+  const sheetsage_clock=estimated && Number.isFinite(clock?.model_end) && clock.model_end>0 &&
+    Number.isFinite(clock?.recording_end) && clock.recording_end>0
+    ? {model_end:clock.model_end,recording_end:clock.recording_end} : undefined;
   return { schema:'chordpilot.ai-review.v1', session_sha256:createHash('sha256').update(bytes).digest('hex'),
     clock:'Original source seconds. Labels are in written key; note evidence is in concert pitch. Detector scores are not human labels.',
     ...pick(chart,['title','duration','key','native_key','detected_key','key_offset','tempo','time_signature','beat_times','downbeat_times']),
     rhythm_engine:rhythm, engine_provenance, grid_status:estimated?'Estimated SheetSage score clock; source alignment not verified.':'Detected or saved grid; not independent human timing truth.',
+    ...(sheetsage_clock ? {sheetsage_clock} : {}),
     bars };
 }
 function checkProposal(packet, proposal) {
