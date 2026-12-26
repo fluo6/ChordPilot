@@ -308,3 +308,31 @@ test('an unavailable optional engine never starts a classic pre-pass, but Classi
  env.elements.chordEngineInput.value='classic';
  await env.run();assert.equal(env.calls.length,1);assert.equal(env.calls[0].name,'analyze');
 });
+
+test('a classic chord-only refresh preserves independent model note streams and marks mismatched receipts historical',async()=>{
+ const env=environment(),old=env.state.chart,digest='a'.repeat(64);
+ env.state.audio.content_sha256=digest;
+ old.duration=4;old.bars=[{start:0,chord:'C'},{start:2,chord:'Dm'}];
+ const track={name:'estimated piano',model:'dettato',source:'full mix',source_content_sha256:digest,events:[{start:.25,end:.75,midi:60,velocity:80}]};
+ const stale={...track,name:'wrong source',source_content_sha256:'b'.repeat(64)};
+ old.tracks=[track,stale];
+ const previous=JSON.stringify(old.tracks);
+ env.context.window.chordPilot.analyze=async()=>({duration:4,bars:[{start:0,chord:'F'},{start:1,chord:'Dm'},{start:3,chord:'G'}]});
+ env.context.applyAnalyzedChart=result=>env.state.chart=result;
+ await env.context.reanalyzeSection('chords');
+ assert.equal(env.state.jobs[0].status,'done');assert.equal(env.state.chart.bars.length,3);
+ assert.equal(JSON.stringify(env.state.chart.tracks?.[0]),JSON.stringify(track));
+ assert.equal(env.state.chart.tracks?.[1].stale,true);
+ assert.equal(JSON.stringify(old.tracks),previous);
+});
+
+test('retaining model tracks never trusts an old structure hash without current media receipt, or replaces new model streams',()=>{
+ const env=environment(),hash='a'.repeat(64),track={name:'estimate',source:'full mix',model:'dettato',source_content_sha256:hash,events:[]};
+ const previous={tracks:[track]},candidate={structure:{analysis:{source_hash:hash}}};
+ env.context.preserveModelTracks(candidate,previous,{url:'unverified'});
+ assert.equal(candidate.tracks[0].stale,true);
+ assert.equal(track.stale,undefined);
+ const newlyEmitted={tracks:[{name:'new estimate'}]};
+ env.context.preserveModelTracks(newlyEmitted,previous,{url:'original',content_sha256:hash});
+ assert.deepEqual(newlyEmitted.tracks,[{name:'new estimate'}]);
+});

@@ -569,7 +569,7 @@ _SCORE_TYPES = [(1152, "breve", 1), (768, "breve", 0), (576, "whole", 1),
                 (384, "whole", 0), (288, "half", 1), (192, "half", 0),
                 (144, "quarter", 1), (96, "quarter", 0), (72, "eighth", 1),
                 (48, "eighth", 0), (36, "16th", 1), (24, "16th", 0),
-                (18, "32nd", 1), (12, "32nd", 0), (6, "64th", 0)]
+                (18, "32nd", 1), (12, "32nd", 0), (6, "64th", 0), (3, "128th", 0)]
 _SCORE_DRUMS = {
     "kick": (36, "Bass Drum", "F", 4, None),
     "snare": (38, "Snare Drum", "C", 5, None),
@@ -627,7 +627,7 @@ def _score_clock(chart, bars, grid_ticks=24):
     return starts, ends, offsets, lengths, grids, tick
 
 
-def _score_spans(events, clock, bass=False, semitones=0):
+def _score_spans(events, clock, bass=False, semitones=0, finer_clocks=(), diagnostics=None):
     """Merge only explicit bar pieces of a common detected bass attack."""
     starts, ends, offsets, lengths, grids, tick = clock
     if not starts:
@@ -646,6 +646,18 @@ def _score_spans(events, clock, bass=False, semitones=0):
         attack = event.get("attack_start")
         by_pitch.setdefault(pitch, set()).add((left, right, attack if bass and _score_number(attack) else None))
     result = []
+    def written_span(row, written_clock):
+        _, _, local_offsets, local_lengths, local_grids, local_tick = written_clock
+        left,right,_=row
+        a,b=local_tick(left, onset=True), local_tick(right)
+        if b<=a:
+            # Do not erase a short detected attack. Choose the local grid,
+            # not an unrelated later measure's subdivision.
+            from bisect import bisect_right
+            index=max(0,bisect_right(local_offsets,a)-1)
+            b=min(local_offsets[index]+local_lengths[index],a+local_grids[index])
+        return [a,b]
+
     for pitch, rows in by_pitch.items():
         merged = []
         for left, right, attack in sorted(rows, key=lambda r: (r[0], r[1], -1 if r[2] is None else r[2])):
@@ -656,13 +668,30 @@ def _score_spans(events, clock, bass=False, semitones=0):
                 if merged and left < merged[-1][1]:
                     merged[-1][1] = left
                 merged.append([left, right, attack])
-        for left, right, _ in merged:
-            a, b = tick(left, onset=True), tick(right)
-            if b <= a:
-                # Do not erase a short valid detected attack on quantization.
-                b = min(offsets[-1] + lengths[-1], a + min(grids))
-            if b > a:
-                result.append((a, b, pitch))
+        written=[written_span(row,clock) for row in merged]
+        # Separate attacks of the same pitch must not turn into simultaneous
+        # duplicate voices merely because their written sixteenth slots
+        # coincide. Refine only the colliding events, keeping all unrelated
+        # notation on its ordinary grid.
+        for fine in finer_clocks:
+            conflicts={i for j in range(1,len(written)) if written[j-1][1]>written[j][0]
+                       for i in (j-1,j)}
+            if not conflicts:break
+            for i in conflicts:written[i]=written_span(merged[i],fine)
+        clean=[]
+        for a,b in written:
+            if b<=a:continue
+            if clean and a<=clean[-1][0]:
+                # Distinct source attacks can remain indistinguishable even
+                # on the finest written grid. Retain one written pitch and
+                # record the limitation; native events/MIDI stay untouched.
+                clean[-1][1]=max(clean[-1][1],b)
+                if diagnostics is not None:diagnostics["collapsed"]=diagnostics.get("collapsed",0)+1
+                continue
+            if clean and a<clean[-1][1]:
+                clean[-1][1]=a
+            clean.append([a,b])
+        result.extend((a,b,pitch) for a,b in clean)
     return sorted(result)
 
 
@@ -813,7 +842,10 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
     # the displayed bass/melody notation while leaving native MIDI and source events intact.
     shift = chart.get("key_offset", 0)
     semitones = int(shift) if _score_number(shift) and -127 <= shift <= 127 and int(shift) == shift else 0
-    melody = _score_voice_spans(_score_spans(_score_events(chart.get("melody")), clock, semitones=semitones))
+    finer_clocks=tuple(_score_clock(chart,bars,grid_ticks=grid) for grid in (12,6,3))
+    quantization={}
+    melody = _score_voice_spans(_score_spans(_score_events(chart.get("melody")), clock, semitones=semitones,
+                                            finer_clocks=finer_clocks,diagnostics=quantization))
     # Preserve reusable written metadata before replacing the placeholder rests.
     templates = [copy.deepcopy(measure) for measure in measures]
     for i, measure in enumerate(measures):
@@ -826,7 +858,7 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
     if musicxml_mode == "full-score":
         bass = _score_voice_spans(_score_spans(
             [event for bar in bars for event in (bar.get("bass_events") if isinstance(bar.get("bass_events"), list) else [])],
-            clock, bass=True, semitones=semitones))
+            clock, bass=True, semitones=semitones,finer_clocks=finer_clocks,diagnostics=quantization))
         drum_clock = _score_clock(chart, bars, grid_ticks=12)
         drums = _score_drum_hits(_score_events(chart.get("drums")), drum_clock)
         for pid, name, sign, line in (("P2", "Bass", "F", "4"), ("P3", "Drums", "percussion", None)):
@@ -862,6 +894,13 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
                 right = template.find("barline[@location='right']")
                 if right is not None:
                     measure.append(copy.deepcopy(right))
+    if quantization.get("collapsed"):
+        identification=ET.Element("identification")
+        score.insert(list(score).index(part_list),identification)
+        field=ET.SubElement(ET.SubElement(identification,"miscellaneous"),"miscellaneous-field",
+                            name="ChordPilot written quantization")
+        field.text=(f'{quantization["collapsed"]} same-pitch reattack(s) could not be separated at '
+                    '128th-note written resolution; source events and MIDI are unchanged.')
     ET.indent(score, space="  ")
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(score, encoding="unicode")
 

@@ -88,7 +88,7 @@ function updateSongDetailsNotes(value) {
 function summarizeModelTracks(chart, audio) {
   const tracks = Array.isArray(chart?.tracks) ? chart.tracks : [];
   const duration = Number(chart?.duration);
-  const sourceHash = audio?.content_sha256 || chart?.structure?.analysis?.source_hash;
+  const sourceHash = audio?.content_sha256;
   return tracks.slice(0,64).flatMap(track => {
     if (typeof track?.name !== 'string' || !Array.isArray(track.events)) return [];
     let count=0, min=128,max=-1, vmin=128,vmax=0;
@@ -103,7 +103,9 @@ function summarizeModelTracks(chart, audio) {
     }
     const name=track.name.slice(0,64).replace(/_/g,' ');
     const receipt=track.source_content_sha256;
-    const stale=audio?.exists===false || track.stale===true || (typeof receipt==='string' && (!sourceHash || receipt.toLowerCase()!==String(sourceHash).toLowerCase()));
+    const stale=audio?.exists===false || audio?.sourceMismatch===true || track.stale===true ||
+      typeof sourceHash!=='string' || !/^[a-f0-9]{64}$/i.test(sourceHash) ||
+      typeof receipt!=='string' || receipt.toLowerCase()!==sourceHash.toLowerCase();
     const span=(a,b)=>a===b?String(a):a+'–'+b;
     return [{name,count,pitch:count?span(min,max):null,velocity:vmax?span(vmin,vmax):null,stale}];
   });
@@ -114,7 +116,7 @@ function syncModelTrackSummary(chart, audio) {
   if (!panel || !list) return;
   // Imported streams are read-only. Rebuild only on a new stream or source
   // receipt, not on each unrelated Song Details/meta update.
-  const inputs=[chart?.tracks,chart?.duration,audio?.content_sha256,audio?.exists,chart?.structure?.analysis?.source_hash];
+  const inputs=[chart?.tracks,chart?.duration,audio?.content_sha256,audio?.exists,audio?.sourceMismatch];
   if(panel._modelTrackInputs?.every((value,index)=>value===inputs[index]))return;
   panel._modelTrackInputs=inputs;
   const tracks=summarizeModelTracks(chart,audio);
@@ -123,6 +125,23 @@ function syncModelTrackSummary(chart, audio) {
     const text=[track.name,track.count+' note'+(track.count===1?'':'s'),track.pitch&&'MIDI '+track.pitch,track.velocity&&'velocity '+track.velocity,track.stale&&'source unverified'].filter(Boolean).join(' · ');
     return prototypeElement('p','prototype-muted model-track-summary-row',text);
   }));
+}
+
+// This is the original model score endpoint, not inferred from an N.C.
+// chord or from the edited chart. It cannot prove internal beat alignment.
+function modelGridEndNotice(chart) {
+  const engine=chart?.analysis_engine;
+  const clock=engine?.sheetsage_clock;
+  if(engine?.rhythm_engine!=='sheetsage2 estimated clock' ||
+     !Number.isFinite(clock?.model_end) || clock.model_end<=0 ||
+     !Number.isFinite(clock?.recording_end) || clock.recording_end<=0 ||
+     !Number.isFinite(chart.duration) || Math.abs(chart.duration-clock.recording_end)>.001) return '';
+  const delta=clock.recording_end-clock.model_end;
+  if(Math.abs(delta)<.05) return '';
+  const seconds=Math.abs(delta).toFixed(2);
+  return delta>0
+    ? `Estimated grid: recording extends ${seconds} s after the model score (no SheetSage score coverage for that tail).`
+    : `Estimated grid: ${seconds} s of the model score was clipped at the recording end.`;
 }
 
 function syncSongDetails() {
@@ -142,6 +161,8 @@ function syncSongDetails() {
   if(notes._audio!==audio||document.activeElement!==notes)notes.value=audio?.comment??audio?.description??'';
   notes._audio=audio;
   byId('songDetailsNotesHint').textContent=audio?'Notes are saved with the session.':'Open source audio to add session notes.';
+  const gridNotice=byId('songDetailsModelGridNotice');
+  gridNotice.textContent=modelGridEndNotice(chart);gridNotice.hidden=!gridNotice.textContent;
   syncModelTrackSummary(chart,audio);
   syncSongDetailsVisibility();
 }
@@ -177,6 +198,7 @@ function syncSongDetails() {
     input.readOnly=true;input.placeholder='Not provided';label.append(input);grid.append(label);
   }
   const music=prototypePanel('Musical Settings');music.lastElementChild.classList.add('song-details-music');music.lastElementChild.append(key,tempo,time);
+  const gridNotice=prototypeElement('p','prototype-muted model-grid-notice');gridNotice.id='songDetailsModelGridNotice';gridNotice.hidden=true;music.lastElementChild.append(gridNotice);
   const source=document.querySelector('.source-panel');source.querySelector('.collapse-toggle').remove();source.querySelector('strong').textContent='Source & Audio';
   const session=prototypePanel('Session');const sessionPath=prototypeElement('p','prototype-muted');sessionPath.id='songDetailsSessionPath';session.lastElementChild.append(sessionPath);
   const notesLabel=prototypeElement('label','','Notes'),notes=prototypeElement('textarea');notes.id='songDetailsNotes';notes.rows=3;

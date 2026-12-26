@@ -591,6 +591,7 @@ async function analyzeAudio(settings = {}) {
     if (previousChart?.title) result.title = previousChart.title;
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
+    preserveModelTracks(result, previousChart, state.audio);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,sourceAudio.path);SongStructure.preserve(result,previousChart);}
     invalidateAudioPreviewRequest();
     state.chart = result;
@@ -620,6 +621,8 @@ async function analyzeAudio(settings = {}) {
       appendLog(`lyrics: ${state.chart.lyrics.error}`);
       showErrorDialog("Lyrics Unavailable", state.chart.lyrics.error, "Chord and stem analysis completed, but lyric transcription could not finish.");
     }
+    const gridNotice=typeof modelGridEndNotice==="function" ? modelGridEndNotice(state.chart) : "";
+    if(gridNotice)appendLog(gridNotice);
     appendLog(`result: ${state.chart.bars.length} bars, key ${chartKeyText(state.chart)}, tempo ${state.chart.tempo}`);
     finishJob(job, `Analysis ready: ${state.chart.bars.length} bars`);
     renderHome();
@@ -637,6 +640,20 @@ async function analyzeAudio(settings = {}) {
   } finally {
     if(endRendererAnalysisJob(owner))setAnalysisActive(false);
   }
+}
+
+// Chord refresh changes measure ownership, not source-time model note streams.
+// Keep the independent read-only evidence even when Classic no longer emits
+// tracks, and label contradictory receipts historical rather than deleting it.
+function preserveModelTracks(chart, previousChart, audio) {
+  if (!Array.isArray(previousChart?.tracks) || !previousChart.tracks.length ||
+      (Array.isArray(chart.tracks) && chart.tracks.length)) return;
+  chart.tracks=previousChart.tracks.map(track=>{
+    const actual=audio?.content_sha256;
+    const verified=audio?.exists!==false && !audio?.sourceMismatch && typeof actual==='string' && /^[a-f0-9]{64}$/i.test(actual) ? actual : '';
+    const match=StemManifest.fullMixTrackMatches?.(track,chart,verified);
+    return match===false ? {...track,stale:true} : track;
+  });
 }
 
 function preserveDrumAnalysis(chart, previousChart) {
@@ -859,6 +876,7 @@ async function reanalyzeSection(section) {
     StemManifest.markLyricSourceReview(result, state.audio, previousChart?.stems);
     preserveDrumAnalysis(result, previousChart);
     preserveMelodyAnalysis(result, previousChart);
+    preserveModelTracks(result, previousChart, state.audio);
     if(typeof SongStructure!=='undefined'){SongStructure.bindSource(result,state.audio?.path);SongStructure.preserve(result,previousChart,true);}
     applyAnalyzedChart(result, { resetSelection: false });
     setStatus(`Chords refreshed: ${result.bars.length} bars`);

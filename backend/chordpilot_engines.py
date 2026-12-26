@@ -554,7 +554,8 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             "melody":{"ok":True,"source":"sheetsage2 vocal","engine":"sheetsage2-refined","events":tracks[vocal_name]},
             "tracks":[{"name":names.get(name,"voice "+name),"events":track} for name,track in tracks.items()],
             "analysis_engine":{"chord_engine":"sheetsage2-refined","rhythm_engine":"aligned source grid" if beats else "sheetsage2 estimated clock",
-                               "melody_engine":"sheetsage2-refined"}}
+                               "melody_engine":"sheetsage2-refined",
+                               **({"sheetsage_clock":{"model_end":round(nominal_duration,9),"recording_end":duration}} if not beats and not db else {})}}
 
 def _drum_class(pitch):
     if pitch in (35,36):return "kick"
@@ -803,6 +804,8 @@ def apply_external_engines(chart, source_path, options):
             for field in ("bars","tempo","tempo_exact","beat_times","downbeat_times","time_signature"):
                 result[field]=parsed[field]
             provenance["rhythm_engine"]="sheetsage2 estimated clock"
+            if "sheetsage_clock" in parsed["analysis_engine"]:
+                provenance["sheetsage_clock"]=parsed["analysis_engine"]["sheetsage_clock"]
             if model_grid:
                 provenance.update(sheetsage_grid="model",tempo_beats="sheetsage2 estimated clock",
                     bar_alignment="SheetSage model clock (estimated; not measured downbeats)",

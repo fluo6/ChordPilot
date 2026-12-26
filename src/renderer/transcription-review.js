@@ -40,9 +40,14 @@ function transcriptionRawEvents(chart,bar,end,kind) {
 function transcriptionBasis(chart,bar,end,kind) {
   const fields=kind==='melody'?['start','end','midi','pitch_midi','source_start','source_end']:kind==='drums' ? ['time','instrument','score'] : kind==='bass'
     ? ['start','end','midi','confidence','frequency_hz','attack_start'] : ['start','end','chord','confidence','evidence_stale'];
+  const modelTrack=fullMixTranscriptionTrack(chart,kind);
   return JSON.stringify([chart.source_path,bar.start,end,(chart.beat_times || []).filter(t=>t>=bar.start && t<=end),
     ['drums','melody'].includes(kind) ? [chart[kind]?.model,chart[kind]?.fingerprint] : chart.analysis_engine?.options,
-    transcriptionRawEvents(chart,bar,end,kind).map(event=>fields.map(field=>event[field]))]);
+    transcriptionRawEvents(chart,bar,end,kind).map(event=>fields.map(field=>event[field])),
+    // Classic review basis is unchanged. Full-mix model reviews additionally
+    // bind the receipt even when a replacement happens to emit identical notes.
+    ...(modelTrack ? [[modelTrack.model || modelTrack.engine,modelTrack.source,
+      typeof modelTrack.source_content_sha256==='string' ? modelTrack.source_content_sha256.toLowerCase() : null]] : [])]);
 }
 
 function effectiveTranscriptionEvents(chart,bar,end,kind,bassPhraseBar) {
@@ -154,14 +159,16 @@ function transcriptionReviewStatus(chart,bar,end,kind) {
   if(['drums','melody'].includes(kind) && chart[kind]?.stale) return 'Needs review';
   if(entry?.basis && entry.basis!==transcriptionBasis(chart,bar,end,kind)) return 'Needs review';
   if(!entry?.verified)return 'Unverified';
+  if(!transcriptionModelSourceCurrent(chart,kind))return 'Needs review';
   const current=transcriptionVerificationEvents(chart,bar,end,kind);
   if(entry?.verified && entry.verified.events!==current)return 'Needs review';
   return entry?.verified?.events===current && entry.basis===transcriptionBasis(chart,bar,end,kind) ? 'Verified' : 'Unverified';
 }
 
 function verifyTranscription(chart,bar,end,kind,verified) {
-  if(verified && ((['drums','melody'].includes(kind) && (!chart[kind]?.ok || chart[kind].stale)) || (kind==='bass' && !hasReviewedBassEvents(chart,bar,end)))) return false;
+  if(verified && (!transcriptionModelSourceCurrent(chart,kind) || (['drums','melody'].includes(kind) && (!chart[kind]?.ok || chart[kind].stale)) || (kind==='bass' && !hasReviewedBassEvents(chart,bar,end)))) return false;
   const entry=(bar.transcription_review ||= {})[kind] ||= {};
+  if (!verified && fullMixTranscriptionTrack(chart,kind)) {entry.verified=null;return true;}
   // A stale correction must be reset or edited before accepting new evidence.
   if(verified && entry.events && entry.basis!==transcriptionBasis(chart,bar,end,kind)) return false;
   entry.basis=transcriptionBasis(chart,bar,end,kind);
@@ -306,8 +313,37 @@ function stopTranscriptionListen() {
   }
 }
 
+// Optional transcription adapters analyze the original recording, not an
+// isolated lane. Never silently substitute a different stem as review evidence.
+function fullMixTranscriptionTrack(chart, kind) {
+  const track=kind==='bass' ? chart?.bass_transcription : ['melody','drums'].includes(kind) ? chart?.[kind] : null;
+  return track?.source==='full mix' && ['dettato','sheetsage2-refined'].includes(track.model || track.engine) ? track : null;
+}
+function transcriptionModelSourceCurrent(chart, kind) {
+  const track=fullMixTranscriptionTrack(chart,kind);
+  if (!track) return true;
+  const audio=typeof state==='undefined' ? null : state.audio;
+  const actual=audio?.content_sha256,expected=track.source_content_sha256;
+  // A saved structure hash describes old evidence, not a verified current
+  // recording. Require the media receipt even if structure still matches.
+  return Boolean(audio?.url && audio.exists!==false && !audio.sourceMismatch && !track.stale &&
+    typeof actual==='string' && /^[a-f0-9]{64}$/i.test(actual) &&
+    typeof expected==='string' && actual.toLowerCase()===expected.toLowerCase());
+}
+function transcriptionVerificationIntent(chart,bar,end,kind,status) {
+  const sourceCurrent=transcriptionModelSourceCurrent(chart,kind);
+  const verified=status!=='Verified' && !(fullMixTranscriptionTrack(chart,kind) &&
+    !sourceCurrent && bar.transcription_review?.[kind]?.verified);
+  const blocked=verified && (!sourceCurrent || (['drums','melody'].includes(kind) && (!chart[kind]?.ok || chart[kind].stale))
+    || (kind==='bass' && !hasReviewedBassEvents(chart,bar,end)));
+  return {verified,blocked};
+}
 function transcriptionAudioRow(chart, source) {
   if (source === 'full_mix') return state.audio;
+  const track=fullMixTranscriptionTrack(chart,source);
+  if (track) {
+    return transcriptionModelSourceCurrent(chart,source) ? state.audio : null;
+  }
   if (!chart?.stems?.ok) return null;
   const lane = source === 'melody' ? (chart.melody?.source === 'vocals_lead' ? 'vocals_lead' : 'vocals') : source;
   return lane === 'vocals_lead' ? StemManifest.isolatedLeadLane(chart.stems)
@@ -328,7 +364,7 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   const row = transcriptionAudioRow(chart, source);
   const ref = value => value?.url ? StemManifest.takeIdentity(value) : null;
   const take = ref(row);
-  if (!take) {setStatus('This audio source is unavailable.');return;}
+  if (!take) {setStatus(fullMixTranscriptionTrack(chart,source) ? 'The analysed full mix receipt is unverified. Relink the original recording before listening.' : 'This audio source is unavailable.');return;}
   if (!Number.isFinite(bar.start) || !Number.isFinite(end) || bar.start < 0 || end <= bar.start) {
     setStatus('This bar has an invalid playback interval.');return;
   }
@@ -379,7 +415,9 @@ function renderTranscriptionReview() {
   panel.hidden=!bar;if(!bar)return;
   const kind=state.reviewKind || (state.chartRenderer==='numbered'?'melody':['bass','drums','melody'].includes(state.chartRenderer)?state.chartRenderer:'chords');
   const end=barEndTime(state.selectedIndex),entry=bar.transcription_review?.[kind];
+  const modelTrack=fullMixTranscriptionTrack(chart,kind);
   const signature=JSON.stringify([state.selectedIndex,kind,transcriptionBasis(chart,bar,end,kind),entry,chart.drums?.stale,chart.melody?.stale,
+    modelTrack && [modelTrack.source,modelTrack.model || modelTrack.engine,modelTrack.source_content_sha256,modelTrack.stale,transcriptionModelSourceCurrent(chart,kind)],
     kind==='melody'?transcriptionVerificationEvents(chart,bar,end,kind):null]);
   if(panel._signature===signature && panel._chart===chart && panel._bar===bar)return;
   panel._signature=signature;panel._chart=chart;panel._bar=bar;
@@ -395,16 +433,20 @@ function renderTranscriptionReview() {
   }
   select.value=kind;select.onchange=()=>{state.reviewKind=select.value;renderTranscriptionReview();renderChartReasonPane();};controls.append(select);
   const button=(label,run)=>{const n=text('button',label);n.type='button';n.onclick=run;return n;};
-  controls.append(button('Listen to bar',()=>listenTranscriptionBar(chart,bar,end)));
-  if(kind!=='chords') controls.append(button('Listen to stem',()=>listenTranscriptionBar(chart,bar,end,kind)));
+  if(modelTrack) controls.append(button('Listen to analysed mix',()=>listenTranscriptionBar(chart,bar,end,kind)));
+  else {
+    controls.append(button('Listen to bar',()=>listenTranscriptionBar(chart,bar,end)));
+    if(kind!=='chords') controls.append(button('Listen to stem',()=>listenTranscriptionBar(chart,bar,end,kind)));
+  }
   controls.append(button('Stop',stopTranscriptionListen));
-  const verify=button(status==='Verified'?'Mark unverified':'Mark verified',()=>{
-    if(!verifyTranscription(chart,bar,end,kind,status!=='Verified')) {setStatus('Reset stale edits or refresh analysis before verifying.');return;}
+  const intent=transcriptionVerificationIntent(chart,bar,end,kind,status);
+  const verify=button(intent.verified?'Mark verified':'Mark unverified',()=>{
+    if(!verifyTranscription(chart,bar,end,kind,intent.verified)) {setStatus(!transcriptionModelSourceCurrent(chart,kind)?'Relink the verified original recording before verifying model notes.':'Reset stale edits or refresh analysis before verifying.');return;}
     renderChartPreview();renderTranscriptionReview();renderChartReasonPane();
   });
-  verify.disabled=(['drums','melody'].includes(kind) && (!chart[kind]?.ok || chart[kind].stale)) || (kind==='bass' && !hasReviewedBassEvents(chart,bar,end));
+  verify.disabled=intent.blocked;
   controls.append(verify);body.append(controls);
-  body.append(text('p',kind==='melody'?'Review original vocal pitches against the vocals stem. The score follows display transposition. Check harmonies, octave errors, slides and repeated syllables.':kind==='drums' ? 'Kit classes are model guesses. Scores are model activations, not accuracy. Environmental percussion may not fit these classes.'
+  body.append(text('p',modelTrack ? 'Estimated notes from the full recording, not an isolated stem. Listen to the analysed mix before verifying pitches, timing and instrument labels.' : kind==='melody'?'Review original vocal pitches against the vocals stem. The score follows display transposition. Check harmonies, octave errors, slides and repeated syllables.':kind==='drums' ? 'Kit classes are model guesses. Scores are model activations, not accuracy. Environmental percussion may not fit these classes.'
     : kind==='bass' ? 'Measured low-register pitches; instrument and fingering are interpretations. Periodicity is signal evidence, not transcription accuracy.'
       : 'Detected chords and manual reference candidates are separate. A reference note never changes the detector.','study-muted'));
   if(kind==='drums') {

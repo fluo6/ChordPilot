@@ -130,4 +130,29 @@ class SheetSageGridTests(unittest.TestCase):
                 self.assertEqual(len(result["bars"]),2)
                 self.assertEqual(result["bars"][1]["start"],1.5)
 
+
+class SheetSageClockNoticeTests(unittest.TestCase):
+    overlay=SheetSageGridTests.overlay
+    # Isolate score end versus audio end. No protected musical material.
+    def test_terminal_clock_receipt(self):
+        for duration in (3.3,3.5,3.7):
+            chart=baseline();chart["duration"]=duration
+            result=self.overlay(chart,{"sheetsage_grid":"model"})
+            self.assertEqual(result["analysis_engine"]["sheetsage_clock"],
+                             {"model_end":3.5,"recording_end":duration})
+        for tempo,bars,before,duration,expected in ((103,108,0,252.253,0.603),(66,83,1,300.617,1.526)):
+            # Replicate only reported nominal durations with opaque rests,
+            # not a real song's melody, harmony or meter sequence.
+            abc=f'M:4/4\nL:1/4\nQ:1/4={tempo}\nK:C\n'
+            abc+=('z1|'+'z4|'*(bars-1)) if before else 'z4|'*bars
+            long_chart={"duration":duration,"bars":[{"start":0,"number":1,"chord":"N.C."}]}
+            result=self.overlay(long_chart,{"sheetsage_grid":"model"},abc=abc)
+            receipt=result["analysis_engine"]["sheetsage_clock"]
+            self.assertAlmostEqual(receipt["recording_end"]-receipt["model_end"],expected,places=3)
+        # The measured grid is not an estimate and must not acquire a receipt.
+        chart=baseline();chart["beat_times"]=[0,.5,1,1.5,2,2.5,3]
+        chart["downbeat_times"]=[1.5];chart["bars"][1]["start"]=1.5
+        result=self.overlay(chart)
+        self.assertNotIn("sheetsage_clock",result["analysis_engine"])
+
 if __name__=="__main__":unittest.main()

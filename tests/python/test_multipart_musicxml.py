@@ -128,3 +128,29 @@ class MultipartMusicXmlTests(unittest.TestCase):
             self.assertEqual(len(xml.findall('.//harmony')),1,symbol)
             if '/' in symbol:
                 self.assertIsNotNone(xml.find('.//harmony/bass'))
+
+    def test_close_same_pitch_reattacks_do_not_create_duplicate_voices(self):
+        chart=control();chart["melody"]["events"]=[
+            {"start":.5,"end":.53,"midi":60},{"start":.56,"end":.63,"midi":60}]
+        before=copy.deepcopy(chart)
+        xml=ET.fromstring(render_musicxml(chart,"lead-sheet"))
+        measure=xml.find('./part/measure[@number="1"]')
+        attacks=[n for n in measure.findall("note[pitch]") if n.find('tie[@type="stop"]') is None]
+        self.assertEqual(len(attacks),2)
+        self.assertEqual({n.findtext("voice") for n in attacks},{"1"})
+        self.assertIsNone(measure.find("backup"))
+        self.assertEqual(measure_ticks(measure),384)
+        self.assertTrue(any(n.findtext("type") in ("32nd","64th","128th") for n in attacks))
+        self.assertEqual(chart,before)
+
+    def test_unresolvable_written_reattack_has_explicit_metadata(self):
+        chart=control();chart["melody"]["events"]=[
+            {"start":.5,"end":.5005,"midi":60},{"start":.501,"end":.505,"midi":60}]
+        xml=ET.fromstring(render_musicxml(chart,"lead-sheet"))
+        measure=xml.find('./part/measure[@number="1"]')
+        attacks=[n for n in measure.findall("note[pitch]") if n.find('tie[@type="stop"]') is None]
+        self.assertEqual(len(attacks),1)
+        report=xml.find('./identification/miscellaneous/miscellaneous-field[@name="ChordPilot written quantization"]')
+        self.assertIsNotNone(report)
+        self.assertIn("1",report.text)
+        self.assertIn("source",report.text.lower())

@@ -24,7 +24,10 @@ personal server to untrusted users merely to offer model access.
    reports an error rather than claiming a different engine ran. Choose Classic
    to return to the original behavior. Optional results are not cached, because
    locally installed weights/runners may change independently of ChordPilot.
-4. Save As a new ChordPilot session. For MusicXML export choose Chord chart (the
+4. If the estimated SheetSage clock ends noticeably before or after the audio,
+   Song Details and the analysis log display the original model score end
+   discrepancy. This is not proof of internal beat alignment or drift.
+   Save As a new ChordPilot session. For MusicXML export choose Chord chart (the
    existing export), Lead sheet, or Full score. Full score has melody/chords,
    bass and drums; absent/stale material is left silent. The score quantizes
    notes/rests to readable notation; source seconds remain in the session. New score
