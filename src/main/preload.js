@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld("chordPilot", {
   copySpreadsheetChart: (payload) => ipcRenderer.invoke("clipboard:spreadsheetChart", payload),
   exportReviewedDrumVelocity: () => ipcRenderer.invoke("chart:exportReviewedDrumVelocity"),
   prepareDrumVelocityReview: () => ipcRenderer.invoke("chart:exportReviewedDrumVelocity", true),
-  exportChart: (chart, format, printRequest, protectedPaths) => ipcRenderer.invoke("chart:export", { chart, format, printRequest, protectedPaths }),
+  exportChart: (chart, format, printRequest, protectedPaths, musicxmlMode) => ipcRenderer.invoke("chart:export", { chart, format, printRequest, protectedPaths, ...(musicxmlMode !== undefined ? {musicxmlMode} : {}) }),
   exportReviewedMelodyMidi: (track, editedProjection, combinedMode, protectedPaths) => ipcRenderer.invoke("chart:exportReviewedMelodyMidi", track, editedProjection, combinedMode, protectedPaths),
   importVocalPair: () => ipcRenderer.invoke("session:importVocalPair"),
   generateVocalPair: () => ipcRenderer.invoke("session:importVocalPair", true),

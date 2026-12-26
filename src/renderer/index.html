@@ -634,6 +634,23 @@ fresh power(f, t) = max(0, current power(f, t)
             <span id="analysisPresetHint">Mixed instruments or an unfamiliar recording: keeps brief changes with no sustain-tail subtraction. Choose a more specific texture when useful.</span>
           </div>
           <fieldset class="option-group">
+            <legend>Optional local engines (setup required)</legend>
+            <div class="option-group-grid">
+              <label title="Classic is installed by default. Optional local runners require setup in docs/optional-engines.md. Use a new recording/session for optional engine analysis.">Chord engine
+                <select id="chordEngineInput"><option value="classic">Classic</option><option value="sheetsage2-refined">SheetSage2 · local</option><option value="chordformer">ChordFormer · local</option><option value="chordmini">ChordMini · local</option></select>
+              </label>
+              <label title="dettato requires a configured local runner. Transcribes bass and melody from the original recording.">Notes engine
+                <select id="notesEngineInput"><option value="classic">Classic</option><option value="dettato">dettato · local</option></select>
+              </label>
+              <label title="Choose dettato for the selected drums target. A configured local runner is required.">Drum engine
+                <select id="drumEngineInput"><option value="classic">Classic</option><option value="dettato">dettato · local</option></select>
+              </label>
+              <label title="MOSS is lyrics-only. Enable the lyrics target and configure a local runner.">Lyrics engine
+                <select id="lyricsEngineInput"><option value="whisper">Whisper (default)</option><option value="moss-music-8b">MOSS · local</option></select>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset class="option-group">
             <legend>Timing + Key</legend>
             <div class="option-group-grid">
           <label title="Auto groups supported chord changes; Fixed keeps each grid cell; Legacy analyzes one chord per bar. Older sessions without this setting are shown as Legacy.">
@@ -893,6 +910,11 @@ fresh power(f, t) = max(0, current power(f, t)
             <button data-export="txt" type="button" disabled>TXT</button>
             <button data-export="csv" type="button" disabled>CSV</button>
             <button data-export="json" type="button" disabled>JSON</button>
+            <select id="musicxmlExportMode" aria-label="MusicXML score contents">
+              <option value="chords">Chord chart</option>
+              <option value="lead-sheet">Lead sheet (detected melody)</option>
+              <option value="full-score">Full score (detected tracks)</option>
+            </select>
             <button data-export="musicxml" type="button" disabled>MusicXML</button>
             <select id="midiExportTrack" aria-label="MIDI tracks">
               <option value="all">All tracks (detected)</option>

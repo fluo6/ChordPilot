@@ -106,6 +106,7 @@ function analysisDefaultTrackHeight() {
   elements.analysisModeInput.addEventListener('change',()=>{mode.value=elements.analysisModeInput.value;});
   const groups=[
     ['Sources & stems',[modeLabel,'chordSourceInput','demucsModelInput','vocalSeparatorInput','dereverbInput','useCacheInput','structureEnabledInput'],false],
+    ['Optional local engines · setup required',['chordEngineInput','notesEngineInput','drumEngineInput','lyricsEngineInput'],false],
     ['Timing & key',['rhythmEngineInput','analysisKeyInput','minBpmInput','maxBpmInput','analysisStartInput','beatOffsetInput','barPhaseInput','onsetFrameInput','onsetHopInput'],false],
     ['Chords & filtering',['chordTimingInput','chordGridInput','chordStabilityInput','alternativesInput','chromaLowInput','chromaHighInput','tailReductionInput','tailHalfLifeInput','overtoneWeightingInput','simplifyChordsInput'],false],
     ['Lyrics',['lyricsEnabledInput','lyricsSourceInput','lyricsModelInput','lyricsLanguageInput'],false]
@@ -121,6 +122,11 @@ function analysisDefaultTrackHeight() {
       content.append(label);
     }
     fields.append(content);
+    if (controls.includes('chordEngineInput')) {
+      const note=node('p','prototype-muted');
+      note.textContent='Classic works out of the box. Local models need host setup (docs/optional-engines.md). Start a new session to keep your current chart and reviews.';
+      fields.append(note);
+    }
     if (controls.includes('demucsModelInput')) {
       section.id = 'stemSeparationSettings';
       const runStems = node('button');

@@ -1,3 +1,4 @@
+const {validateEngineOptions, validateMusicxmlMode} = require('../runtime/engine-options');
 const {assertRequestedStemHashes} = require("../runtime/source-identity");
 const express = require("express");
 const multer = require("multer");
@@ -735,6 +736,7 @@ function createWebApp({
     if (mode !== "fast" && mode !== "high-quality") throw new HttpError(400, "INVALID_STUDY", "Analysis mode must be fast or high-quality.");
     const options = req.body?.options === undefined ? {} : req.body.options;
     if (!options || typeof options !== "object" || Array.isArray(options)) throw new HttpError(400, "INVALID_STUDY", "Analysis settings must be an object.");
+    try { validateEngineOptions(options); } catch (error) { throw new HttpError(400,"INVALID_ENGINE",error.message); }
     const media = await resolveMedia(req.body?.mediaId);
     if (media.kind !== "source") throw new HttpError(400, "INVALID_STUDY", "Original audio is unavailable.");
     const queuedAt = Date.now();
@@ -776,6 +778,8 @@ function createWebApp({
       const elapsedSeconds = (Date.now() - (startedAt || queuedAt)) / 1000;
       logBroker.publish(`analysis: failed (${elapsedSeconds.toFixed(1)}s): Analysis could not be completed.`);
       if (error?.code === "SOURCE_UNVERIFIED") throw new HttpError(409, "SOURCE_UNVERIFIED", "The original recording changed or is unavailable. Relink the original recording.");
+      if (error?.code === "OPTIONAL_ENGINE_GRID") throw new HttpError(422,"OPTIONAL_ENGINE_GRID","SheetSage score and detected grid disagree. Try Beat This! on the full recording, or select Classic.");
+      if (error?.code === "OPTIONAL_ENGINE") throw new HttpError(422,"OPTIONAL_ENGINE","Optional engine failed or is not configured on the server. Select Classic or configure the local engine.");
       throw error;
     }
   }));
@@ -881,6 +885,8 @@ function createWebApp({
     if (!CHART_EXPORT_FORMATS.has(format)) {
       throw new HttpError(400, "UNSUPPORTED_CHART_FORMAT", "Unsupported chart export format.");
     }
+    const musicxmlMode = req.body?.musicxmlMode;
+    try { validateMusicxmlMode(format, musicxmlMode); } catch (error) { throw new HttpError(400,"INVALID_SCORE_MODE",error.message); }
     const chart = req.body?.chart;
     if (!chart || typeof chart !== "object" || Array.isArray(chart)) {
       throw new HttpError(400, "INVALID_CHART_UPLOAD", "Chart data is invalid.");
@@ -895,7 +901,7 @@ function createWebApp({
       exported = await queue.enqueue("chart-export", async () => {
         if (req.aborted || res.destroyed) return;
         try {
-          await services.exportChart({ chart: redactLocationMetadata(chart), format, outputPath });
+          await services.exportChart({ chart: redactLocationMetadata(chart), format, outputPath, ...(musicxmlMode !== undefined ? {musicxmlMode} : {}) });
           if (req.aborted || res.destroyed) return;
           return await registerExport({ outputPath, filename, format });
         } catch (error) {

@@ -1803,3 +1803,26 @@ test("reviewed contour service carries live protected paths into final backend p
  assert.ok(calls[0].includes("--protected-path="+live));assert.ok(calls[0].includes("--protected-path="+other));
  assert.equal(fs.readFileSync(live,"utf8"),"opaque source");assert.equal(fs.readFileSync(alias,"utf8"),"opaque source");
 });
+
+test("optional engine names and MusicXML modes are validated before spawning", async t => {
+  let calls=[];
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:'python'}],spawnImpl(_cmd,args){calls.push(args);return fakeChild({stdout:'{"ok":true,"bars":[]}'});}});
+  const audioPath=path.join(root,'original.wav');fs.writeFileSync(audioPath,'recording');
+  for(const value of ['../secret.exe',{},null,'']) {
+    await assert.rejects(services.analyze({audioPath, options:{chord_engine:value}}),/optional engine/i);
+  }
+  await assert.rejects(services.exportChart({chart:{title:'song'},format:'musicxml',outputPath:path.join(root,'score.xml'),musicxmlMode:'../secret'}),/MusicXML mode/i);
+  assert.equal(calls.length,0);
+  await services.analyze({audioPath,options:{chord_engine:'chordmini'}});
+  assert.equal(JSON.parse(calls[0][calls[0].indexOf('--options')+1]).chord_engine,'chordmini');
+  await services.exportChart({chart:{title:'song'},format:'musicxml',outputPath:path.join(root,'score.xml'),musicxmlMode:'full-score'});
+  assert.deepEqual(calls[1].slice(-2),['--musicxml-mode','full-score']);
+});
+
+test("optional model failure is redacted and does not retry another interpreter", async t=>{
+  let calls=0;
+  const {root,services}=makeServices(t,{pythonCandidates:[{command:'python1'},{command:'python2'}],spawnImpl(){calls++;return fakeChild({code:1,stdout:JSON.stringify({ok:false,error_code:'OPTIONAL_ENGINE',error:'Optional engine: private C:\\secret\\model.exe'})});}});
+  const audioPath=path.join(root,'test.wav');fs.writeFileSync(audioPath,'bytes');
+  await assert.rejects(services.analyze({audioPath,options:{chord_engine:'chordmini'}}),err=>err.code==='OPTIONAL_ENGINE'&&!err.message.includes('secret'));
+  assert.equal(calls,1);
+});

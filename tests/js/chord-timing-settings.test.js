@@ -109,3 +109,16 @@ test("analysis timing options default to Auto/beat and round-trip through contro
   assert.equal(collectAnalysisOptions().vocal_separator, "auto");
   assert.equal(collectAnalysisOptions().dereverb, false);
 });
+
+test("optional engine selections round-trip, but defaults leave legacy options unchanged", () => {
+  const base = new Proxy({}, {get(target,key){return target[key] ||= control();}});
+  const {collectAnalysisOptions,applyAnalysisOptions}=loadScript("src/renderer/shell.js",["collectAnalysisOptions","applyAnalysisOptions"],{elements:base});
+  applyAnalysisOptions({chord_engine:"chordmini",notes_engine:"dettato",drum_engine:"dettato",lyrics_engine:"moss-music-8b",lyrics_enabled:true});
+  const chosen=collectAnalysisOptions();
+  assert.equal(chosen.chord_engine,"chordmini");
+  assert.equal(chosen.notes_engine,"dettato");
+  assert.equal(chosen.drum_engine,"dettato");
+  assert.equal(chosen.lyrics_engine,"moss-music-8b");
+  applyAnalysisOptions({});
+  assert.equal(collectAnalysisOptions().chord_engine,undefined);
+});

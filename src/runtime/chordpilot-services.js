@@ -1,3 +1,4 @@
+const {validateEngineOptions, validateMusicxmlMode} = require('./engine-options');
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
@@ -899,6 +900,18 @@ function createChordPilotServices({
             // Retrying another interpreter would hide the error and repeat expensive work.
             try {
               const failure = JSON.parse(stdout);
+              if (failure?.ok === false && args[0] === "analyze" && failure.error_code === "OPTIONAL_ENGINE") {
+                // Do not expose executable paths, tool stderr, or arbitrary model text.
+                const gridMismatch = [
+                  "Optional engine: ABC bar count does not match the source downbeats.",
+                  "Optional engine: ABC beat count does not match the source grid.",
+                  "Optional engine: SheetSage score does not align to the existing source measures."
+                ].includes(failure.error);
+                const message = gridMismatch
+                  ? "SheetSage score and detected grid disagree. Try Beat This! on the full recording, or select Classic. No chart was replaced."
+                  : "Optional engine failed or is not configured. See docs/optional-engines.md, or select Classic.";
+                reject(Object.assign(new Error(message), {code:gridMismatch?"OPTIONAL_ENGINE_GRID":"OPTIONAL_ENGINE"})); return;
+              }
               if (failure?.ok === false && ["analyze", "prepare-stems"].includes(args[0])) {
                 // Deliberately allowlist exact backend diagnostics. Other failures may include
                 // private paths or interpreter details and keep normal retry/error handling.
@@ -947,6 +960,7 @@ function createChordPilotServices({
   }
 
   async function analyze({ audioPath, mode = "fast", options = {}, expectedSourceHash } = {}) {
+    validateEngineOptions(options);
     if (!readableAudioFile(audioPath)) throw new Error("Original audio is unavailable.");
     const current = beginStudySourceUpdate(audioPath);
     const verify = await guardAudioInputs({original:audioPath, expectedSourceHash});
@@ -1232,7 +1246,9 @@ function createChordPilotServices({
     return requestLead?{...result,source,...(!lead?{source_fallback:'vocals_lead'}:{})}:result;
   }
 
-  async function exportChart({ chart, format, outputPath, protectedPaths } = {}) {
+  async function exportChart({ chart, format, outputPath, protectedPaths, musicxmlMode } = {}) {
+    validateMusicxmlMode(format, musicxmlMode);
+    const modeArgs = musicxmlMode && musicxmlMode !== "chords" ? ["--musicxml-mode",musicxmlMode] : [];
     const inputs = [...chartInputPaths(chart), ...(Array.isArray(protectedPaths) ? protectedPaths : [])];
     assertExportDestination(outputPath, inputs);
     const inputPath = path.join(
@@ -1242,10 +1258,10 @@ function createChordPilotServices({
     fs.writeFileSync(inputPath, JSON.stringify(chart, null, 2), "utf8");
     let staging;
     try {
-      if (!inputs.length) return await runBackend(["export", inputPath, format, outputPath]);
+      if (!inputs.length) return await runBackend(["export", inputPath, format, outputPath, ...modeArgs]);
       staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(outputPath)), ".chordpilot-export-"));
       const stagedPath = path.join(staging, path.basename(outputPath));
-      const result = await runBackend(["export", inputPath, format, stagedPath]);
+      const result = await runBackend(["export", inputPath, format, stagedPath, ...modeArgs]);
       assertExportDestination(outputPath, inputs);
       renameWithWindowsRetry(stagedPath, outputPath);
       return { ...result, path: outputPath };

@@ -1,0 +1,144 @@
+# Optional local recognition engines (experimental)
+
+ChordPilot remains usable offline with its existing built-in engines. These optional
+plugins are **not** installed automatically. Recognition defaults and detected-only
+MIDI exports are unchanged. No model weights or third-party binaries ship with
+ChordPilot. Only configure code and models you trust, under their own licenses.
+The Web runtime runs the same local backend on its host; never expose the
+personal server to untrusted users merely to offer model access.
+
+## Use
+
+1. Save your existing session. Open the recording as a **new project** so this
+   first-pass full-recording import cannot discard reviewed notes or chord/lyric edits.
+2. In Analysis Setup, select Chords, and optionally Drums / Melody / Lyrics.
+   Expand **Optional local engines**. Choose a configured engine; Classic
+   (Whisper for lyrics) remains the default. A notes selection of dettato
+   supplies bass and melody; SheetSage supplies its estimated melody with chords.
+   A dettato drum selection requires the Drums target. MOSS requires Lyrics.
+3. Run Selected. A missing runner, invalid output or incompatible source grid
+   reports an error rather than claiming a different engine ran. Choose Classic
+   to return to the original behavior. Optional results are not cached, because
+   locally installed weights/runners may change independently of ChordPilot.
+4. Save As a new ChordPilot session. For MusicXML export choose Chord chart (the
+   existing export), Lead sheet, or Full score. Full score has melody/chords,
+   bass and drums; absent/stale material is left silent. The score quantizes
+   notes/rests to readable notation; source seconds remain in the session. New score
+   modes use detected performance events (not manual performance-track edits)
+   and transpose pitched notation into the selected written key. Percussion is unchanged.
+   Existing detected MIDI still uses neutral velocity 80; dettato measured
+   velocities stay in the session for review, not silently promoted to MIDI.
+
+## Host setup
+
+Use absolute local paths in environment variables **before** starting ChordPilot.
+A runner receives one source audio filename as an argv element and emits only the
+specified stdout result. The process uses an isolated temporary working directory,
+no shell; a trusted .py runner uses the application's Python. Dependencies must
+already be installed in that environment, or the wrapper can invoke a trusted
+separate Python (ChordFormer). Restart the app/server after configuring. The app
+does not install or fetch checkpoints, and HTTP/IPC requests cannot provide paths,
+commands, arguments or models for these slots.
+
+| Slot | Selection | Setup variable |
+|---|---|---|
+| Chords | chordmini | CHORDPILOT_CHORDMINI_RUNNER |
+| Chords | chordformer | CHORDPILOT_CHORDFORMER_RUNNER |
+| Chords | sheetsage2-refined | CHORDPILOT_SHEETSAGE2_REFINED_RUNNER |
+| Notes / drums | dettato | CHORDPILOT_DETTATO_RUNNER |
+| Lyrics | moss-music-8b | CHORDPILOT_MOSS_MUSIC_8B_RUNNER |
+
+### ChordMini (light CPU option)
+
+Use the [pinned model](https://huggingface.co/musetric/chordmini-onnx/tree/8ab85fc0f61439900cd07ac21257a43eac57075c)
+(MIT per model card). Install compatible numpy, scipy, librosa, onnxruntime in
+your local Python environment. Keep the two files in a local model directory:
+`chordnet.onnx` and `config.json`. The runner verifies SHA256 before inference.
+For example, Windows PowerShell in the repo root:
+
+```powershell
+$env:CHORDPILOT_CHORDMINI_RUNNER = (Resolve-Path scripts/experimental/chordmini-runner.py).Path
+$env:CHORDPILOT_CHORDMINI_MODEL_DIR = 'D:\models\chordmini'
+python backend/chordpilot.py analyze 'D:\music\my-recording.wav' --chord-engine chordmini
+```
+
+On Linux/macOS set `export CHORDPILOT_CHORDMINI_RUNNER="$PWD/scripts/experimental/chordmini-runner.py"`
+and `export CHORDPILOT_CHORDMINI_MODEL_DIR=/absolute/model/directory`. The runner uses
+the same verified decoded recording clock as the backend. It returns supported
+chord labels; N.C. includes unknown/out-of-vocabulary estimates, not proof of silence.
+Slash bass is not hallucinated. Existing classic bass note evidence remains available.
+
+### ChordFormer
+
+Configure a trusted local [upstream checkout at 3da11c0](https://github.com/mwaseemrandhawa/ChordFormer/tree/3da11c078c802b3f5a2ff0f6f8ec184a41537844)
+with dependencies/checkpoint(s) already installed; verify the upstream research
+license/terms separately. Set `CHORDPILOT_CHORDFORMER_RUNNER` to
+`scripts/experimental/chordformer-runner.py`, `CHORDPILOT_CHORDFORMER_REPO` to its checkout,
+and optionally `CHORDPILOT_CHORDFORMER_PYTHON` to the absolute Python executable
+in its venv. Default `CHORDPILOT_CHORDFORMER_FOLD=0` matches Codex's one-fold run;
+use 0–4 or `ensemble` with all five installed. `CHORDPILOT_CHORDFORMER_DICT=submission`
+(default) or `full` selects the upstream XHMM dictionary. The wrapper uses
+the installed upstream Conformer/XHMM entry point, reads its LAB file, translates
+degree-based slash basses, and rejects unsupported full-vocabulary formulas
+instead of guessing. GPU inference remains to be verified on the Windows host.
+
+### SheetSage2, dettato and MOSS through HOT-Step-CPP
+
+Install the local [HOT-Step-CPP toolset](https://github.com/scragnog/HOT-Step-CPP)
+and verified weights as described by the original projects. SheetSage2-Refined is
+non-commercial CC BY-NC 4.0 per Codex's review; keep weights separately installed.
+dettato 2.0 and MOSS model weights are reported Apache 2.0; check their model cards.
+Set each desired RUNNER variable to the absolute
+`scripts/experimental/hotstep-runner.py` path. Configure only the matching local tool
+and model directory:
+
+| Engine | Absolute executable env | Absolute model directory env |
+|---|---|---|
+| SheetSage2 | CHORDPILOT_HOTSTEP_ACE_TRAIN | CHORDPILOT_HOTSTEP_SHEETSAGE_MODELS |
+| dettato | CHORDPILOT_HOTSTEP_ACE_MIDI | CHORDPILOT_HOTSTEP_DETTATO_MODELS |
+| MOSS | CHORDPILOT_HOTSTEP_ACE_CAPTION | CHORDPILOT_HOTSTEP_MOSS_MODELS |
+
+Optional `CHORDPILOT_HOTSTEP_MOSS_LM` is the absolute installed quantized LM file.
+On Windows, prepend a CUDA 12 runtime DLL directory (containing `cublas64_12.dll`
+and `cudart64_12.dll`, e.g. from CUDA 12 Toolkit or PyTorch's `torch\lib`) to
+`PATH` before launching ChordPilot so `ggml-cuda.dll` runs on GPU instead of
+falling back to CPU. `MOSS-Music-8B` (Q4_K_M LM + F16 audio encoder, ~6.6 GB
+weights plus KV cache) requires ~8 GiB free VRAM; on an 8 GiB GPU with other
+GPU apps open, WDDM shared-memory spill can slow inference sharply.
+These wrappers accept WAV/MP3 only; convert a **copy** of other formats if required.
+The SheetSage command transcribes a temporary manifest (it does not train);
+dettato returns final indexed note events from JSONL and deletes its temporary MIDI;
+MOSS produces an untimed text reference (max 420 seconds; never silently aligns
+text to bars). If dettato does not return a drum track, a drums request fails
+rather than reports silence. The note/drum slots share one dettato call.
+
+The ABC parser supports standard major/minor key, fixed tempo, measured meter and
+opening pickup, ties, section comments, note/rest durations, chord quotes,
+multi-bar rests and aligned voices. Select Beat This! if supported for a measured
+bar grid. If bar/pulse count or ownership disagrees, the first-pass importer
+refuses to force alignment. It does not extrapolate missing music or treat
+model estimates as musician-confirmed labels. Unsupported repeat expansions,
+modal keys, mid-score key or tempo changes and other ABC constructs fail
+explicitly. Native model outputs and Windows GPU integration need independent
+review before promotion.
+
+## Runner output contracts
+
+- ChordMini / ChordFormer: UTF-8 object with `segments`, sorted nonoverlapping
+  `{start, end, chord}` in original audio seconds, supported chord spelling.
+- SheetSage: UTF-8 ABC transcription (not arbitrary command/text).
+- dettato: final UTF-8/UTF-16 JSONL; indexed `note_start` with instrument, pitch,
+  time, velocity; paired `note_end` with index/time; final `done` with note count.
+  An independently trusted wrapper can explicitly attest `drums_available:true`
+  in `done` only when the drum model actually ran.
+- MOSS: plain UTF-8/UTF-16 lyrics transcript. Text-only, no timestamps imagined.
+
+The external engine names and source receipts are recorded in the canonical
+chart, not its host executable paths. New score modes also work without any
+external engine. For CLI export use
+`python backend/chordpilot.py export chart.json musicxml score.musicxml --musicxml-mode full-score`
+(the input is a chart JSON, not a complete session envelope). Do not overwrite input recordings.
+
+For AI-assisted review see `skills/chordpilot-ai-review/SKILL.md` and the separate
+experimental read-only review bridge. It validates suggestions against the exact
+saved session and its existing musical edit locks. It does not apply suggestions.

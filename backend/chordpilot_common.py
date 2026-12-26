@@ -300,6 +300,8 @@ def normalize_analysis_options(raw: dict[str, Any] | None = None) -> dict[str, A
     if not re.match(r"^[a-z]{2,3}(-[a-z0-9]+)?$", lyrics_language):
         lyrics_language = ""
     options["lyrics_language"] = lyrics_language
+    from chordpilot_engines import normalize_engine_options
+    options.update(normalize_engine_options(raw))
     return options
 
 def options_cache_suffix(options: dict[str, Any]) -> str:

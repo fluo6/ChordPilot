@@ -180,6 +180,7 @@ function syncPrototypeWorkspace() {
   if(!sourceReady)hint='Choose or relink the source audio before running analysis.';
   else if(!selected.length)hint='Select at least one analysis target.';
   else if(busy)hint='Analysis is running. Progress is available in Log.';
+  else if(hasChart() && Object.keys(prototypeExternalEngines(new Set(selected))).length)hint='Optional engines: open the recording in a new session to preserve the current chart.';
   run.disabled=busy||!sourceReady||!selected.length||(!hasChart()&&!selected.includes('chords'));
   run.textContent=prototypeWorkspace.running?'Running Selected…':`Run Selected (${selected.length})`;
   document.getElementById('analysisSetupRunHint').textContent=hint;
@@ -330,10 +331,25 @@ function abandonPrototypeTargets(){
   prototypeWorkspace.runOwner=null;prototypeWorkspace.running=false;
   syncPrototypeWorkspace();
 }
+function prototypeExternalEngines(selected) {
+  const result = {};
+  if (selected.has('chords') && ['sheetsage2-refined','chordformer','chordmini'].includes(elements.chordEngineInput?.value)) result.chord_engine=elements.chordEngineInput.value;
+  if ((selected.has('chords') || selected.has('melody')) && elements.notesEngineInput?.value === 'dettato') result.notes_engine='dettato';
+  if (selected.has('drums') && elements.drumEngineInput?.value === 'dettato') result.drum_engine='dettato';
+  if (selected.has('lyrics') && elements.lyricsEngineInput?.value === 'moss-music-8b') result.lyrics_engine='moss-music-8b';
+  return result;
+}
 async function runPrototypeTargets() {
   const selected=new Set([...document.querySelectorAll('[data-prototype-target]:checked')].map(input=>input.value));
   const firstAnalysis=!hasChart();
   if(prototypeWorkspace.running||state.isAnalyzing||state.drumBusy||state.melodyBusy||state.study?.busy||!state.audio?.path||state.audio.exists===false||!selected.size||(firstAnalysis&&!selected.has('chords')))return;
+  const external = prototypeExternalEngines(selected);
+  if (!firstAnalysis && Object.keys(external).length) {
+    showErrorDialog('Optional local engines','Open the recording in a new session before running optional engines. Your current chart and reviews are kept.');
+    return;
+  }
+  const classicDrums=selected.has('drums') && !external.drum_engine;
+  const classicMelody=selected.has('melody') && !external.notes_engine && external.chord_engine!=='sheetsage2-refined';
   const owner={};prototypeWorkspace.runOwner=owner;prototypeWorkspace.running=true;
   setAnalysisSetupOpen(false, false);syncPrototypeWorkspace();
   openEditorPanel('log');const audio=state.audio;
@@ -341,15 +357,15 @@ async function runPrototypeTargets() {
     const tasks=[];
     if (!firstAnalysis && selected.has('stems')) tasks.push(() => prepareDrumStems());
     if(selected.has('chords'))tasks.push(()=>firstAnalysis
-      ?analyzeAudio({requireStems:selected.has('stems')||selected.has('drums')||selected.has('melody')})
+      ?analyzeAudio({requireStems:selected.has('stems')||classicDrums||classicMelody, external})
       :reanalyzeSection('chords'));
     // Initial analysis already includes the selected Lyrics control.
     if(selected.has('lyrics')&&!firstAnalysis)tasks.push(()=>reanalyzeSection('lyrics'));
     tasks.push(async()=>{
-      if((selected.has('drums')&&!hasDrumStem())||(selected.has('melody')&&!hasVocalStem()))await prepareDrumStems();
+      if((classicDrums&&!hasDrumStem())||(classicMelody&&!hasVocalStem()))await prepareDrumStems();
     });
-    if(selected.has('drums'))tasks.push(()=>analyzeDrums());
-    if(selected.has('melody'))tasks.push(()=>analyzeMelody());
+    if(classicDrums)tasks.push(()=>analyzeDrums());
+    if(classicMelody)tasks.push(()=>analyzeMelody());
     for(const task of tasks){
       if(prototypeWorkspace.runOwner!==owner||state.audio!==audio)break;const previousJob=state.jobs[0];await task();
       if(state.jobs[0]!==previousJob&&state.jobs[0]?.status==='error')break;
@@ -435,6 +451,7 @@ function toggleChartLyricsDisclosure(lyrics, button) {
     input.addEventListener('change',syncPrototypeWorkspace);choices.append(label);
   }
   targets.append(choices);setupGrid.prepend(intro,targets);
+  for(const control of [elements.chordEngineInput,elements.notesEngineInput,elements.drumEngineInput,elements.lyricsEngineInput])control?.addEventListener('change',syncPrototypeWorkspace);
   const advancedLabel=prototypeElement('p','analysis-setup-advanced-label','Advanced settings');
   setupGrid.querySelector('.analysis-settings-group').before(advancedLabel);
   const footer=prototypeElement('div','analysis-setup-footer');

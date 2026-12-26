@@ -784,8 +784,22 @@ function updateAnalysisPresetState() {
     "Custom settings. Choose a preset to fill the timing, sustain and overtone controls.";
 }
 
+function collectOptionalEngineOptions() {
+  const choices = {
+    chord_engine: ['chordEngineInput', ['sheetsage2-refined','chordformer','chordmini']],
+    notes_engine: ['notesEngineInput', ['dettato']],
+    drum_engine: ['drumEngineInput', ['dettato']],
+    lyrics_engine: ['lyricsEngineInput', ['moss-music-8b']]
+  };
+  return Object.fromEntries(Object.entries(choices).flatMap(([slot,[control,allowed]]) => {
+    const value = elements[control]?.value;
+    return allowed.includes(value) && (slot !== "lyrics_engine" || elements.lyricsEnabledInput?.checked) ? [[slot,value]] : [];
+  }));
+}
+
 function collectAnalysisOptions() {
   return {
+    ...collectOptionalEngineOptions(),
     rhythm_engine: elements.rhythmEngineInput?.value || 'onset',
     chord_timing: elements.chordTimingInput.value || "auto",
     chord_grid: elements.chordGridInput.value || "beat",
@@ -819,6 +833,14 @@ function collectAnalysisOptions() {
 }
 
 function applyAnalysisOptions(options = {}, { legacyDefaults = false } = {}) {
+  for (const [id,slot,allowed,defaultValue] of [
+    ["chordEngineInput","chord_engine",["sheetsage2-refined","chordformer","chordmini"],"classic"],
+    ["notesEngineInput","notes_engine",["dettato"],"classic"],
+    ["drumEngineInput","drum_engine",["dettato"],"classic"],
+    ["lyricsEngineInput","lyrics_engine",["moss-music-8b"],"whisper"]
+  ]) {
+    if (elements[id]) elements[id].value = allowed.includes(options[slot]) ? options[slot] : defaultValue;
+  }
   if (elements.rhythmEngineInput) elements.rhythmEngineInput.value = ['beat_this','beat_this_steady'].includes(options.rhythm_engine) ? options.rhythm_engine : 'onset';
   elements.chordTimingInput.value = options.chord_timing || (legacyDefaults ? "legacy" : "auto");
   elements.chordGridInput.value = options.chord_grid || "beat";
