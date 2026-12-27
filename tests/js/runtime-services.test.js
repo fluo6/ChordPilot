@@ -237,8 +237,8 @@ test("session file operations round-trip JSON without Electron", async (t) => {
 test("consecutive desktop session saves keep the most recent edit", async t => {
   const { root, services } = makeServices(t);
   const file = path.join(root, "session.json");
-  const first = services.writeSessionFile(file, { title: "old", notes: "x".repeat(4 * 1024 * 1024) });
-  const last = services.writeSessionFile(file, { title: "new" });
+  const first = services.writeSessionFile(file, {app:"ChordPilot",version:1,title: "old", notes: "x".repeat(4 * 1024 * 1024) });
+  const last = services.writeSessionFile(file, {app:"ChordPilot",version:1,title: "new" });
   await Promise.all([first, last]);
   assert.equal(JSON.parse(fs.readFileSync(file)).title, "new");
 });
@@ -252,7 +252,7 @@ test("failed session replacement preserves the previous JSON and removes its tem
     if (destination === filename) throw new Error("replacement failed");
     return rename(source, destination);
   });
-  await assert.rejects(services.writeSessionFile(filename, { version: 2 }), /replacement failed/);
+  await assert.rejects(services.writeSessionFile(filename, { app:"ChordPilot",version:1,chart:{title:"new"} }), /replacement failed/);
   assert.deepEqual(JSON.parse(fs.readFileSync(filename)), { version: 1 });
   assert.equal(fs.readdirSync(root).some((name) => name.endsWith(".part")), false);
 });
@@ -1926,4 +1926,22 @@ test("cancelling analysis releases the runner started by the backend, not just i
   fs.writeFileSync(src+".release","");
   await new Promise(r=>setTimeout(r,350));
   assert.equal(fs.existsSync(src+".late"),false,"cancelled model worker must not finish later");
+});
+
+test('desktop save rejects invalid envelopes without overwriting a readable existing session', async t=>{
+ const {root,services}=makeServices(t),file=path.join(root,'session.json');
+ const original={app:'ChordPilot',version:1,chart:{bars:[{start:0,chord:'C'}]}};
+ await services.writeSessionFile(file,original);
+ const bytes=fs.readFileSync(file);
+ for(const invalid of [
+  {app:'Other',version:1,chart:{bars:[]}},
+  {app:'ChordPilot',version:2},
+  {app:'ChordPilot',version:1,chart:{bars:[null]}},
+  {app:'ChordPilot',version:1,chart:{beat_times:{}}},
+  {app:'ChordPilot',version:1,studies:{}}
+ ]) {
+  await assert.rejects(services.writeSessionFile(file,invalid),/Session .*data is invalid|Session data is invalid/);
+  assert.deepEqual(fs.readFileSync(file),bytes);
+ }
+ assert.deepEqual((await services.readSessionFile(file)).session.chart.bars,original.chart.bars);
 });

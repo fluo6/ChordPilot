@@ -170,3 +170,5 @@ external engine. For CLI export use
 For AI-assisted review see `skills/chordpilot-ai-review/SKILL.md` and the separate
 experimental read-only review bridge. It validates suggestions against the exact
 saved session and its existing musical edit locks. It does not apply suggestions.
+
+In the app, **Lead sheet (with edits)** and **Full score (with edits)** use the reviewed source-time events and reject stale edits. Existing detected score choices and the default chord chart remain unchanged. The CLI MusicXML modes continue to accept the supplied chart events.

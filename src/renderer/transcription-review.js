@@ -98,17 +98,23 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
       note.continuesToNext=Boolean(source.continuesToNext&&source.end===note.end);}
   });
   let previous=bar.start;
+  const bassReleases = new Map();
   clean.forEach(event=>{
     const start=event.time ?? event.start;
     if(!Number.isFinite(start) || start<bar.start || start>=end) throw new Error('Onsets must be inside this bar.');
     if(kind==='drums') {
       if(!['kick','snare','tom','hihat','cymbal'].includes(event.instrument)) throw new Error('Choose a supported drum class.');
     } else {
-      if(!Number.isFinite(event.end) || event.end<=start || event.end>end || start<previous-1e-6) throw new Error('Use positive, non-overlapping durations inside this bar.');
+      if(!Number.isFinite(event.end) || event.end<=start || event.end>end ||
+          (kind!=='bass' && start<previous-1e-6)) throw new Error('Use positive durations inside this bar; melody and chord events must not overlap.');
       // Preserve valid imported MIDI pitches in the reviewer, even when the
       // detector or selected tuning has a narrower range. The notation layer
       // flags unplayable positions; only invalid MIDI values are rejected.
-      if(kind==='bass' && (!Number.isInteger(event.midi) || event.midi<0 || event.midi>127)) throw new Error('Bass pitches must be MIDI 0–127.');
+      if(kind==='bass') {
+        if(!Number.isInteger(event.midi) || event.midi<0 || event.midi>127) throw new Error('Bass pitches must be MIDI 0–127.');
+        if(start < (bassReleases.get(event.midi) ?? bar.start)-1e-6) throw new Error('Bass notes of the same pitch must not overlap.');
+        bassReleases.set(event.midi, event.end);
+      }
       if(kind==='melody' && (!Number.isInteger(event.midi)||event.midi<0||event.midi>127))throw Error('Vocal pitches must be MIDI 0–127.');
       if(kind==='chords' && (!event.chord || Math.abs(start-previous)>1e-6)) throw new Error('Chords must cover the bar without gaps.');
       previous=event.end;
@@ -359,8 +365,8 @@ function applyTranscriptionListenSettings() {
 }
 
 async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
-  stopTranscriptionListen();
   if (state.chart !== chart) return;
+  stopTranscriptionListen();
   const row = transcriptionAudioRow(chart, source);
   const ref = value => value?.url ? StemManifest.takeIdentity(value) : null;
   const take = ref(row);
@@ -370,21 +376,33 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   }
   elements.audioPlayer.pause();pauseStems();stopStudyPlayback();
   if (typeof stopMetronome === 'function') stopMetronome();
-  const player=new Audio(row.url);reviewPlayer=player;
+  // The audition belongs to the source interval selected when the user clicked.
+  // Retiming/removing the measure while media is preparing must not move that audition.
+  const start=bar.start;
+  const measureEnd=()=>{
+    if(!Array.isArray(chart.bars))return end; // Embedded interval-only audition.
+    const index=chart.bars.indexOf(bar);
+    return index<0 ? null : (chart.bars[index+1]?.start ?? chart.duration ?? end);
+  };
+  const originalMeasureEnd=measureEnd();
+  const player=new Audio(row.url);player.preload='auto';player.muted=true;reviewPlayer=player;
   applyTranscriptionListenSettings();
   const current = () => {
     if (reviewPlayer !== player) return false;
-    if (state.chart === chart && ref(transcriptionAudioRow(chart, source)) === take) return true;
+    if (state.chart === chart && ref(transcriptionAudioRow(chart, source)) === take) {
+      if (bar.start===start && measureEnd()===originalMeasureEnd && originalMeasureEnd!==null) return true;
+      stopTranscriptionListen();setStatus('The reviewed bar changed. Listen again.');return false;
+    }
     stopTranscriptionListen();setStatus('The reviewed source take changed. Listen again.');return false;
   };
   const coversBar=()=>{
     if (!current()) return false;
-    if (Number.isFinite(player.duration) && (player.duration <= bar.start || player.duration + 0.05 < end)) {
+    if (Number.isFinite(player.duration) && (player.duration <= start || player.duration + 0.05 < end)) {
       stopTranscriptionListen();setStatus('This source does not cover the reviewed bar.');return false;
     }
     return true;
   };
-  const seek=()=>{if(coversBar())player.currentTime=bar.start;};
+  const seek=()=>{if(coversBar())player.currentTime=start;};
   player.addEventListener('durationchange',coversBar);
   player.addEventListener('loadedmetadata',seek,{once:true});seek();
   if (!current()) return;
@@ -398,8 +416,37 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   });
   player.addEventListener('error',()=>{if(current()){stopTranscriptionListen();setStatus('Review audio could not be played.');}});
   try {
-    await player.play();
+    // Like Passage Lab, prime silently: an unseekable server may accept
+    // currentTime yet decode from zero, and play() may settle before a rewind.
+    const deadline=Date.now()+8000;
+    const playReady=async()=>{
+      let timer;
+      try {
+        await Promise.race([player.play(),new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(new Error('Unable to prepare the reviewed bar.')),Math.max(0,deadline-Date.now()));
+        })]);
+      } finally {clearTimeout(timer);}
+    };
+    await playReady();
     if(!current()){player.pause();return;}
+    if(!coversBar())return;
+    const canSeekToStart=()=>!player.seekable||Array.from({length:player.seekable.length},(_,i)=>i).some(i=>
+      player.seekable.start(i)<=start&&start<=player.seekable.end(i));
+    if(!canSeekToStart()&&Math.abs(player.currentTime-start)>.08)throw new Error('This source cannot seek to the reviewed bar.');
+    player.pause();
+    player.currentTime=start;
+    const unsettled=()=>player.seeking||player.readyState<3;
+    while(unsettled()){
+      if(!current())return;
+      if(Date.now()>=deadline)throw new Error('Unable to prepare the reviewed bar.');
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    if(!current())return;
+    if(Math.abs(player.currentTime-start)>.08)throw new Error('This source cannot seek to the reviewed bar.');
+    await playReady();
+    if(!current()){player.pause();return;}
+    if(player.paused||unsettled()||Math.abs(player.currentTime-start)>.12)throw new Error('Unable to start the reviewed bar at its selected time.');
+    player.muted=false;
     const tick=()=>{
       checkBoundary();
       if(reviewPlayer===player)player.reviewFrame=requestAnimationFrame(tick);
@@ -425,7 +472,7 @@ function renderTranscriptionReview() {
   const text=(tag,value,className='')=>{const n=document.createElement(tag);n.textContent=value;n.className=className;return n;};
   const summary=panel.querySelector('summary'),body=panel.querySelector('.transcription-review-body');
   const status=transcriptionReviewStatus(chart,bar,end,kind);
-  summary.textContent=`Review transcription · Bar ${bar.number || state.selectedIndex+1} · ${status}`;
+  summary.textContent=`Review transcription · Bar ${displayedBarNumber(bar, state.selectedIndex)} · ${status}`;
   body.replaceChildren();
   const controls=text('div','','transcription-review-controls'),select=document.createElement('select');
   select.setAttribute('aria-label','Review instrument');
@@ -448,13 +495,13 @@ function renderTranscriptionReview() {
   verify.disabled=intent.blocked;
   controls.append(verify);body.append(controls);
   body.append(text('p',modelTrack ? 'Estimated notes from the full recording, not an isolated stem. Listen to the analysed mix before verifying pitches, timing and instrument labels.' : kind==='melody'?'Review original vocal pitches against the vocals stem. The score follows display transposition. Check harmonies, octave errors, slides and repeated syllables.':kind==='drums' ? 'Kit classes are model guesses. Scores are model activations, not accuracy. Environmental percussion may not fit these classes.'
-    : kind==='bass' ? 'Measured low-register pitches; instrument and fingering are interpretations. Periodicity is signal evidence, not transcription accuracy.'
+    : kind==='bass' ? 'Measured low-register pitches; instrument and fingering are interpretations. Different bass pitches can overlap in the event editor and MIDI; a single-voice score may simplify them. Periodicity is signal evidence, not transcription accuracy.'
       : 'Detected chords and manual reference candidates are separate. A reference note never changes the detector.','study-muted'));
   if(kind==='drums') {
     const boundary=drumBarEvents(chart,bar,end).filter(hit=>hit.time<bar.start || hit.time>=end);
     boundary.forEach(hit=>{
       const owner=chart.bars.findIndex((item,i)=>hit.time>=item.start && hit.time<(chart.bars[i+1]?.start ?? chart.duration));
-      if(owner>=0)body.append(button(`Boundary hit ${hit.time.toFixed(3)}s — edit in Bar ${chart.bars[owner].number || owner+1}`,()=>selectBar(owner,true)));
+      if(owner>=0)body.append(button(`Boundary hit ${hit.time.toFixed(3)}s — edit in Bar ${displayedBarNumber(chart.bars[owner], owner)}`,()=>selectBar(owner,true)));
     });
   }
   const raw=transcriptionRawEvents(chart,bar,end,kind),effective=effectiveTranscriptionEvents(chart,bar,end,kind);

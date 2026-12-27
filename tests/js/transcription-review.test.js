@@ -94,9 +94,9 @@ test('drum class scores are preserved only on raw events and stale stems cannot 
   assert.deepEqual(plain(chart.drums.events),[{time:.25,instrument:'kick',score:.8}]);
 });
 
-test('edits reject invalid ranges, unknown classes, overlapping bass and chord gaps',()=>{
+test('edits reject invalid ranges, unknown classes, same-pitch overlapping bass and chord gaps',()=>{
   const a=api(),chart=fixture(),bar=chart.bars[0];
-  for(const [kind,events] of [['bass',[{start:0,end:3,midi:36}]],['bass',[{start:0,end:1,midi:36},{start:.5,end:2,midi:38}]],
+  for(const [kind,events] of [['bass',[{start:0,end:3,midi:36}]],['bass',[{start:0,end:1,midi:36},{start:.5,end:2,midi:36}]],
     ['drums',[{time:1,instrument:'water'}]],['chords',[{start:.1,end:2,chord:'C'}]]]) {
     assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,kind,events));
   }
@@ -177,12 +177,12 @@ test('reset restores captured chords at the current transposition and refuses ob
   assert.equal(bar.chord_events[0].chord,'G');
 });
 
-function listenFixture() {
+function listenFixture(onPlay) {
   const players=[],notices=[];let frame;
   class FakeAudio {
     constructor(url){this.src=url;this.events={};this.paused=true;this.currentTime=0;this.duration=10;players.push(this);}
     pause(){this.paused=true;}
-    async play(){this.paused=false;}
+    async play(){this.paused=false;await onPlay?.(this);}
     addEventListener(name,fn){this.events[name]=fn;}
   }
   const chart={bars:[{start:1}],melody:{source:'vocals_lead'},stems:{ok:true,stems:[
@@ -229,6 +229,23 @@ test('main volume and rate changes affect the active transcription audition',asy
   await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');
   f.state.masterVolume=.1;f.state.playbackRate=.75;f.applyTranscriptionListenSettings();
   assert.equal(f.players[0].volume,.1);assert.equal(f.players[0].playbackRate,.75);
+});
+test('review audition silently rejects a source that plays at the wrong unseekable position',async()=>{
+  const f=listenFixture(p=>{assert.equal(p.muted,true);p.currentTime=0;p.seekable={length:0};});
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');
+  assert.equal(f.players[0].paused,true);assert.match(f.notices.at(-1),/cannot seek/);
+});
+test('review audition waits for final positioning and never resumes a cancelled or superseded request',async()=>{
+  const observations=[];let first=true,release;
+  const f=listenFixture(async p=>{observations.push({muted:p.muted,time:p.currentTime});if(first){first=false;await new Promise(r=>release=r);}});
+  const pending=f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'bass');
+  f.stopTranscriptionListen();
+  await f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');
+  release();await pending;
+  assert.ok(observations.every(x=>x.muted));assert.ok(f.players[0].paused);assert.equal(f.players[1].muted,false);
+  assert.equal(f.players[1].currentTime,1);
+  await f.listenTranscriptionBar({bars:[{start:1}]},{start:1},2,'bass');
+  assert.equal(f.players[1].paused,false,'stale review must not cancel current audition');
 });
 test('starting main transport stops both study and review auditions but ignores queued play after pause',()=>{
  const vm=require('node:vm'),fs=require('node:fs');
@@ -397,4 +414,51 @@ test('renderTranscriptionReview invalidates cached signature when audio verifica
  state.audio.exists=true;state.audio.sourceMismatch=true;
  ctx.renderTranscriptionReview();
  assert.notEqual(panel._signature,sig2);
+});
+
+test('review can retain a performed bass double stop and edit one pitch without deleting the other',()=>{
+ const a=api(),chart=fixture(),bar=chart.bars[0];
+ bar.bass_events=[{start:.1,end:1.5,midi:40,attack_start:.1},{start:.4,end:1.8,midi:47,attack_start:.4}];
+ const detector=JSON.stringify(bar.bass_events);
+ a.setTranscriptionCorrection(chart,bar,2,'bass',[
+  {start:.1,end:1.5,midi:40},{start:.4,end:1.8,midi:48}
+ ]);
+ assert.equal(JSON.stringify(bar.bass_events),detector);
+ assert.deepEqual(plain(a.effectiveTranscriptionEvents(chart,bar,2,'bass').map(n=>[n.start,n.end,n.midi])),[[.1,1.5,40],[.4,1.8,48]]);
+ assert.deepEqual(plain(a.reviewedBassTrack(chart).map(n=>[n.start,n.end,n.midi])),[[.1,1.5,40],[.4,1.8,48]]);
+ assert.equal(a.verifyTranscription(chart,bar,2,'bass',true),true);
+ assert.equal(a.transcriptionReviewStatus(chart,bar,2,'bass'),'Verified');
+});
+test('same-pitch bass overlap is still rejected; distinct-pitch touching and reattack stay separate',()=>{
+ const a=api(),chart=fixture(),bar=chart.bars[0];
+ assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'bass',[{start:0,end:1,midi:40},{start:.5,end:2,midi:40}]));
+ a.setTranscriptionCorrection(chart,bar,2,'bass',[{start:0,end:1,midi:40},{start:.5,end:1.5,midi:47},{start:1,end:2,midi:40}]);
+ assert.equal(a.effectiveTranscriptionEvents(chart,bar,2,'bass').length,3);
+ assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'melody',[{start:0,end:1,midi:60},{start:.5,end:2,midi:64}]));
+});
+
+test('a delayed bar audition cannot release audio after its displayed measure boundaries change',async()=>{
+  let release;
+  const f=listenFixture(async p=>{if(!release)await new Promise(r=>release=r);});
+  const pending=f.listenTranscriptionBar(f.chart,f.chart.bars[0],2,'full_mix');
+  f.chart.bars[0].start=1.5;
+  release();await pending;
+  assert.equal(f.players[0].paused,true);
+  assert.equal(f.players[0].muted,true);
+  assert.match(f.notices.at(-1),/bar.*changed/i);
+});
+
+test('active reviewed audition stops if the next boundary moves or its selected bar is removed',async()=>{
+  for(const change of ['next','remove']){
+    const f=listenFixture();
+    const bar=f.chart.bars[0];
+    f.chart.bars.push({start:2});
+    await f.listenTranscriptionBar(f.chart,bar,2,'bass');
+    assert.equal(f.players[0].paused,false);
+    if(change==='next')f.chart.bars[1].start=2.5;
+    else f.chart.bars.splice(0,1);
+    f.players[0].events.timeupdate();
+    assert.equal(f.players[0].paused,true);
+    assert.match(f.notices.at(-1),/bar.*changed/i);
+  }
 });

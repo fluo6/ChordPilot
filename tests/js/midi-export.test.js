@@ -283,3 +283,16 @@ test('generated accompaniment transposes chords back to concert pitch when chart
   }
   assert.equal(JSON.stringify(chart), before);
 });
+
+test('reviewed polyphonic bass projection retains both distinct-pitch intervals and raw export stays unchanged',()=>{
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents']);
+ const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+ const chart={title:'Synthetic double-stop',tempo:120,time_signature:'4/4',duration:4,beat_times:[0,.5,1,1.5,2,2.5,3,3.5],
+  bars:[{start:0,bass_events:[{start:.1,end:2,midi:40,attack_start:.1},{start:.5,end:2,midi:47,attack_start:.5}]},
+        {start:2,bass_events:[{start:2,end:2.7,midi:40,attack_start:.1},{start:2,end:3.1,midi:47,attack_start:.5}]}]};
+ const before=JSON.stringify(midiExportData(chart,'bass'));
+ review.setTranscriptionCorrection(chart,chart.bars[1],4,'bass',[{start:2,end:2.7,midi:40},{start:2,end:3,midi:47}]);
+ const out=plain(midiExportData(chart,'bass-reviewed'));
+ assert.deepEqual(out.bars[1].bass_events.map(n=>[n.start,n.end,n.midi,n.attack_start]),[[2,2.7,40,.1],[2,3,47,.5]]);
+ assert.equal(JSON.stringify(midiExportData(chart,'bass')),before);
+});

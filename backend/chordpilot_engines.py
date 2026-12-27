@@ -17,6 +17,7 @@ from collections import defaultdict, deque
 from fractions import Fraction
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,71 @@ def engine_availability():
     return {engine: _runner(engine) is not None for engine in RUNNERS}
 
 
+def _terminate_timed_out_runner(proc):
+    """Stop only the runner we launched and, where supported, its descendants.
+
+    Keep runners in the backend process group so the application's existing
+    whole-job cancellation still works. Timeout cleanup happens independently:
+    Python's subprocess timeout otherwise kills only the immediate wrapper.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            # The Popen object retains the launched Windows process handle.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5, check=False,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        elif sys.platform.startswith("linux") and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+            # pidfds identify actual processes even if numeric PIDs are reused.
+            # Check parent ownership after opening each handle, and freeze
+            # parents before collecting their children (including other threads).
+            handles = []
+            def collect(pid, parent):
+                fd = None
+                try:
+                    fd = os.pidfd_open(pid)
+                    stat = Path(f"/proc/{pid}/stat").read_text()
+                    if int(stat[stat.rfind(")") + 2:].split()[1]) != parent:
+                        os.close(fd)
+                        return
+                    handles.append(fd)
+                    signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                    children = set()
+                    for entry in Path("/proc").iterdir():
+                        if not entry.name.isdecimal():
+                            continue
+                        try:
+                            raw = (entry / "stat").read_text()
+                            if int(raw[raw.rfind(")") + 2:].split()[1]) == pid:
+                                children.add(int(entry.name))
+                        except (OSError, ValueError, IndexError):
+                            continue
+                    for child in children:
+                        collect(child, pid)
+                except (OSError, ValueError, IndexError):
+                    if fd is not None and fd not in handles:
+                        os.close(fd)
+            try:
+                collect(proc.pid, os.getpid())
+            finally:
+                for fd in reversed(handles):
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    finally:
+                        os.close(fd)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        # Conservative fallback for unsupported hosts; never signal an
+        # inherited process group (which may include the user's shell).
+        if proc.poll() is None:
+            proc.kill()
+
+
 def run_local_engine(engine, source_path, *, timeout=1800):
     executable = _runner(engine)
     if not executable:
@@ -96,10 +162,15 @@ def run_local_engine(engine, source_path, *, timeout=1800):
             # in RAM. Child logs and paths are never echoed to clients.
             with tempfile.TemporaryFile() as output:
                 argv = [sys.executable, str(executable), str(path)] if executable.suffix.lower() == ".py" else [str(executable), str(path)]
-                proc = subprocess.run(argv, stdin=subprocess.DEVNULL,
-                    stdout=output, stderr=subprocess.DEVNULL, cwd=directory, timeout=timeout,
+                with subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=subprocess.DEVNULL, cwd=directory,
                     env={**os.environ,"CHORDPILOT_ACTIVE_ENGINE":engine},
-                    shell=False, check=False)
+                    shell=False) as proc:
+                    try:
+                        proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        _terminate_timed_out_runner(proc)
+                        raise
                 if proc.returncode != 0:
                     raise EngineError(f"{engine} runner failed. Check its local installation.")
                 output.seek(0, 2)

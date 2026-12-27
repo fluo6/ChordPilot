@@ -19,4 +19,20 @@ class RunnerClockTests(unittest.TestCase):
         self.assertTrue(all(a["end"]==b["start"] for a,b in zip(rows,rows[1:])))
         self.assertTrue(all(x["end"]>x["start"] for x in rows))
 
+    def test_explicitly_disable_platform_telemetry_before_local_model_session(self):
+        events=[]
+        class Ort:
+            @staticmethod
+            def disable_telemetry_events():
+                events.append("disabled")
+            class SessionOptions:
+                pass
+            @staticmethod
+            def InferenceSession(path, *, sess_options, providers):
+                events.append("session")
+                return (path,sess_options.intra_op_num_threads,sess_options.inter_op_num_threads,providers)
+        result=load()._cpu_session(Ort,Path("opaque.onnx"))
+        self.assertEqual(events,["disabled","session"])
+        self.assertEqual(result,("opaque.onnx",3,1,["CPUExecutionProvider"]))
+
 if __name__=="__main__": unittest.main()

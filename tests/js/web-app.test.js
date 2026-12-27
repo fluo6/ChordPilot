@@ -2714,3 +2714,27 @@ test("web /api/analyze surfaces allowlisted optional-engine errors and sanitizes
   assert.ok(!softErr.body.chart.stems.error.includes("secret"));
   assert.ok(!softErr.body.chart.lyrics.error.includes("secret"));
 });
+
+test('native review uploaded through web session endpoints keeps valid edits without exposing its source path',async t=>{
+ const runtime=await startTestServer(t,{services:{}});
+ const {loadScript}=require('./helpers/load-script');
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','verifyTranscription','transcriptionReviewStatus']);
+ const chart={source_path:'D:\\private-qa-user\\original.wav',duration:2,bars:[{start:0,chord:'C',bass_events:[{start:.1,end:1,midi:40}]}]};
+ review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:.1,end:.8,midi:40}]);
+ review.verifyTranscription(chart,chart.bars[0],2,'bass',true);
+ const original=JSON.stringify(chart);
+ const result=await postJson(runtime,'/api/sessions',{app:'ChordPilot',version:1,chart});
+ assert.equal(result.status,200,JSON.stringify(result.body));
+ const id=result.body.id;
+ for(const response of [
+  result.body,
+  await fetch(runtime.url+'/api/sessions/'+id).then(r=>r.json()),
+  await fetch(runtime.url+'/api/sessions/'+id+'/download').then(r=>r.json())
+ ]) {
+  assert.equal(JSON.stringify(response).includes('private-qa-user'),false);
+  const reopened=response.session?.chart||response.chart;
+  assert.equal(review.transcriptionReviewStatus(reopened,reopened.bars[0],2,'bass'),'Verified');
+  assert.equal(reopened.bars[0].transcription_review.bass.events[0].end,.8);
+ }
+ assert.equal(JSON.stringify(chart),original);
+});

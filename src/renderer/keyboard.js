@@ -20,14 +20,22 @@ function isSpaceTypingTarget(target) {
   return ["text", "search", "email", "url", "tel", "password", "checkbox", "radio"].includes(type);
 }
 
+let masterPlayToggleRequest = 0;
 function togglePlayback() {
-  if (!elements.audioPlayer.src) {
-    return;
-  }
-  if (elements.audioPlayer.paused) {
-    elements.audioPlayer.play().catch((error) => setStatus(error.message));
+  const player = elements.audioPlayer;
+  if (!player.src) return;
+  const request = ++masterPlayToggleRequest;
+  if (player.paused) {
+    const source = player.src;
+    const current = typeof captureProjectScope === "function" ? captureProjectScope() : () => true;
+    player.play().catch(error => {
+      // pause()/load() may reject a pending native media promise. Do not
+      // attach errors from that cancelled attempt to the new project.
+      if (error?.name !== "AbortError" && request === masterPlayToggleRequest &&
+          current() && elements.audioPlayer === player && player.src === source) setStatus(error.message);
+    });
   } else {
-    elements.audioPlayer.pause();
+    player.pause();
   }
 }
 
@@ -66,13 +74,14 @@ function canEditChartFromKeyboard() {
 function handleKeyboardShortcut(event) {
   // Modified keys belong to the OS/browser (Ctrl+A/S/D, etc.), not chart edits.
   if (event.target?.closest?.("dialog[open]") || (typeof document !== "undefined" && document.querySelector?.("dialog[open]"))) return;
-  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || (typeof state !== "undefined" && state.loadingCount > 0)) return;
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || (typeof state !== "undefined" && state.loadingCount > 0)) return;
   if (typeof state !== "undefined" && event.key.toLowerCase() === "escape" && state.study?.selectionAnchor !== null && state.study?.selectionAnchor !== undefined && !isTypingTarget(event.target)) {
     state.study.selectionAnchor = null; state.study.selectMode = false;
     if (typeof renderStudy === "function") renderStudy();
   }
   if (typeof state !== "undefined" && event.code === "Space" && state.currentView === "song" && state.editorPanel === "study" && !isSpaceTypingTarget(event.target)) {
     event.preventDefault();
+    if (event.repeat) return;
     if (isStudyPlaying()) stopStudyPlayback(); else playStudySelection();
     return;
   }
@@ -82,11 +91,18 @@ function handleKeyboardShortcut(event) {
       return;
     }
     event.preventDefault();
-    togglePlayback();
+    if (!event.repeat) togglePlayback();
     return;
   }
 
   if (isTypingTarget(event.target)) {
+    return;
+  }
+  // Holding a key is useful for navigation, not for repeated destructive
+  // edits or disruptive preview regeneration.
+  if (event.repeat && canEditChartFromKeyboard() &&
+      ["a", "d", "s", "delete", "backspace", "=", "+", "-", "_", "n"].includes(key)) {
+    event.preventDefault();
     return;
   }
 

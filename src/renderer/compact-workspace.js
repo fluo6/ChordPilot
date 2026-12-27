@@ -54,10 +54,10 @@ function syncCompactWorkspace() {
     (state.chart?.bars || []).forEach((bar, index) => {
       const section = String(bar.section || '').trim();
       const key=bar.section_id || section;
-      if (section && key !== previous) sections.push({section, index, number: bar.number || index + 1});
+      if (section && key !== previous) sections.push({section, index, number: displayedBarNumber(bar, index)});
       previous = key;
     });
-    if(typeof SongStructure!=='undefined')sections=SongStructure.navigation(state.chart).map(item=>({section:item.name,index:item.index,number:state.chart.bars[item.index]?.number || item.index+1,start:item.start,end:item.end,id:item.id}));
+    if(typeof SongStructure!=='undefined')sections=SongStructure.navigation(state.chart).map(item=>({section:item.name,index:item.index,number:displayedBarNumber(state.chart.bars[item.index], item.index),start:item.start,end:item.end,id:item.id}));
     const signature = JSON.stringify(sections);
     if (nav.dataset.sections !== signature) {
       nav.replaceChildren();

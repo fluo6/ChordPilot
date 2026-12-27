@@ -90,3 +90,35 @@ test("full and targeted analysis cannot commit after the same source becomes unv
   assert.equal(f.state.isAnalyzing,false);
  }
 });
+
+function fullRefreshFixture() {
+ const f=fixture(false);
+ f.state.chart={title:'old',duration:4,bars:[{start:0,chord:'C',lyrics:'old'},{start:2,chord:'G'}]};
+ for(const key of ['preserveMelodyAnalysis','ensureChartKeyState','ensureChartTempoState','renderStems','renderMeta','renderBars','renderHome']) f.api.context[key]=()=>{};
+ f.api.context.chartKeyText=()=>"C";
+ return f;
+}
+for(const [name,edit] of [
+ ['chord',chart=>{chart.bars[0].chord='Dm';chart.bars[0].manual=true;}],
+ ['lyric',chart=>{chart.bars[0].lyrics='musician cue';chart.bars[0].lyrics_source='manual';}],
+ ['barline',chart=>{chart.bars[1].start=2.2;}],
+ ['repeat',chart=>{chart.bars[0].repeat_start=true;}],
+ ['review',chart=>{chart.bars[0].transcription_review={bass:{events:[{start:0,end:1,midi:40}]}};}],
+ ['transposition',chart=>{chart.key_offset=2;chart.bars[0].chord='D';}]
+]) test(`full analysis retains a concurrent ${name} edit instead of replacing it`,async()=>{
+ const f=fullRefreshFixture(),original=f.state.chart,pending=f.api.analyzeAudio();
+ edit(original);const expected=JSON.stringify(original);
+ f.finish().resolve({title:'input',duration:4,bars:[{start:0,chord:'F'},{start:2,chord:'Am'}]});
+ await pending;
+ assert.equal(f.state.chart,original);
+ assert.equal(JSON.stringify(f.state.chart),expected);
+ assert.equal(f.notices.at(-1),'The chart changed during analysis. Your edits were retained; run again to refresh.');
+ assert.equal(f.state.isAnalyzing,false);
+});
+test('full refresh can safely carry an in-flight title edit into a fresh chart',async()=>{
+ const f=fullRefreshFixture(),pending=f.api.analyzeAudio(),result={title:'input',duration:4,bars:[{start:0,chord:'F'}]};
+ f.state.chart.title='New title';
+ f.finish().resolve(result);await pending;
+ assert.equal(f.state.chart,result);assert.equal(f.state.chart.title,'New title');
+ assert.equal(f.errors.length,0);
+});

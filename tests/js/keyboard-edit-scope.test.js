@@ -57,3 +57,40 @@ test('editable table inputs accept an explicit accessible label independent of t
  assert.equal(createInput('C',()=>{},'table-chord-input','Bar 2 chord')['aria-label'],'Bar 2 chord');
  assert.equal(createTextarea('words',()=>{},'lyrics-table-input','Bar 2 lyrics')['aria-label'],'Bar 2 lyrics');
 });
+
+test('holding a destructive shortcut does not edit additional bars on auto-repeat',()=>{
+ const f=fixture('song','analysis');
+ for(const key of ['a','d','s','Delete']){
+  assert.equal(f.press(key),true);
+  assert.equal(f.press(key,{repeat:true}),true);
+  assert.equal(f.press(key,{repeat:true}),true);
+ }
+ assert.deepEqual(f.actions,['a','d','s','delete']);
+});
+test('held Space toggles only once in transport and Passage Lab, keeping focus rules',()=>{
+ let transport=0,study=0,prevented=0;
+ const state={currentView:'song',editorPanel:'analysis'};
+ const {handleKeyboardShortcut}=loadScript('src/renderer/keyboard.js',['handleKeyboardShortcut'],{
+  state,elements:{audioPlayer:{src:'source.wav',paused:true,play(){transport++;return Promise.resolve();}}},
+  isStudyPlaying:()=>false,playStudySelection(){study++;},setStatus(){}
+ });
+ const send=repeat=>handleKeyboardShortcut({key:' ',code:'Space',repeat,target:{tagName:'DIV'},preventDefault(){prevented++;}});
+ send(false);send(true);send(true);
+ state.editorPanel='study';send(false);send(true);send(true);
+ assert.deepEqual([transport,study,prevented],[1,1,6]);
+});
+
+test('late master play failures and expected pause/load aborts cannot overwrite the replacement project status',async()=>{
+ const state={audio:{path:'source-a'},chart:{title:'A'},sessionPath:'a'},statuses=[],pending=[];
+ const player={src:'a.wav',paused:true,play(){return new Promise((resolve,reject)=>pending.push({resolve,reject}));},pause(){this.paused=true;}};
+ const {captureProjectScope}=loadScript('src/renderer/actions.js',['captureProjectScope'],{state});
+ const {togglePlayback}=loadScript('src/renderer/keyboard.js',['togglePlayback'],{state,captureProjectScope,elements:{audioPlayer:player},setStatus:s=>statuses.push(s)});
+ togglePlayback();state.audio={path:'source-b'};state.chart={title:'B'};state.sessionPath='b';player.src='b.wav';
+ pending.shift().reject(Error('previous song could not play'));await Promise.resolve();assert.deepEqual(statuses,[]);
+ togglePlayback();pending.shift().reject(Object.assign(Error('The play() request was interrupted'),{name:'AbortError'}));
+ await Promise.resolve();assert.deepEqual(statuses,[]);
+ togglePlayback();player.paused=false;togglePlayback();pending.shift().reject(Error('late attempt'));
+ await Promise.resolve();assert.deepEqual(statuses,[]);
+ togglePlayback();pending.shift().reject(Error('current codec unavailable'));await Promise.resolve();
+ assert.deepEqual(statuses,['current codec unavailable']);
+});

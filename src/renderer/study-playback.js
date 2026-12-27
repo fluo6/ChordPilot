@@ -93,6 +93,31 @@ async function playStudySelection({ loop = false } = {}) {
     if (players.some(lane => !canSeekTo(lane, range[0]) && Math.abs(lane.currentTime - range[0]) > .08))
       throw new Error("Source cannot seek to the selected interval.");
   }
+  async function finishPendingAlignment() {
+    const unsettled = () => players.some(lane => lane.seeking || lane.readyState < 3);
+    if (!unsettled()) return true;
+    // play() can resolve and a subsequent rewind can still be seeking. Park
+    // every lane until that rewind is decoded; do not release the fast lane
+    // or report a playable comparison during an outstanding source seek.
+    priming = true;
+    players.forEach(lane => { lane.muted = true; lane.pause(); });
+    const deadline = Date.now() + 8000;
+    while (unsettled()) {
+      if (generation !== studyPlayback.generation || !currentTake()) return false;
+      if (Date.now() >= deadline) throw new Error("Unable to prepare the selected interval.");
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (generation !== studyPlayback.generation || !currentTake()) return false;
+    if (players.some(lane => Math.abs(lane.currentTime - range[0]) > .08))
+      throw new Error("Sources could not align at the selection start.");
+    await Promise.all(players.map(lane => lane.play()));
+    if (generation !== studyPlayback.generation || !currentTake()) {
+      players.forEach(lane => lane.pause()); return false;
+    }
+    if (unsettled() || players.some(lane => lane.paused || Math.abs(lane.currentTime - range[0]) > .12))
+      throw new Error("Sources could not start together.");
+    return true;
+  }
   async function releaseTogether() {
     // A decoder can buffer again on the second play(), after initial priming.
     // Keep every lane muted and disable boundary/drift handling until all play
@@ -117,6 +142,7 @@ async function playStudySelection({ loop = false } = {}) {
       // Do not retry indefinitely or publish a partially playing comparison.
       if (players.some(player => player.paused)) throw new Error("Unable to start all selected sources together.");
     }
+    if (!await finishPendingAlignment()) return false;
     players.forEach(player => { player.muted = false; });
     priming = false;
     return true;
@@ -206,6 +232,8 @@ async function playStudySelection({ loop = false } = {}) {
     } else {
       await Promise.all(players.map((player) => player.play()));
       if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
+      if (!await finishPendingAlignment()) return false;
+      priming = false;
     }
     requireSelectionStart();
     players.forEach(player => { player.muted = false; });

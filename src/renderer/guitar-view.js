@@ -99,7 +99,7 @@ function renderDetailGuitar(bar, barEnd, time) {
   const current=activeGuitarFrame(container._guitarFrames,time);
   const notes=current?.notes || [];
   container.querySelector('.bass-view-current').textContent=bar
-    ? `Bar ${bar.number || state.selectedIndex+1} · ${notes.length ? notes.map(note=>bassPitchLabel(note.midi)).join(' · ') : 'No measured notes at cursor'}`
+    ? `Bar ${displayedBarNumber(bar, state.selectedIndex)} · ${notes.length ? notes.map(note=>bassPitchLabel(note.midi)).join(' · ') : 'No measured notes at cursor'}`
     : 'No bar selected';
   container.querySelectorAll('[data-fretboard-midi]').forEach(marker=>marker.classList.toggle('bass-current',notes.some(note=>
     note.midi===Number(marker.getAttribute('data-fretboard-midi')) && note.position?.string===Number(marker.getAttribute('data-fretboard-string'))

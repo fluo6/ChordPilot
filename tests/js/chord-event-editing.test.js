@@ -292,3 +292,14 @@ test("splitting an imported unsplit bass owner preserves its tail outside the tw
  assert.equal(all.filter(n=>n.midi===45).at(-1).end,2.4);
  assert.equal(review.effectiveTranscriptionEvents(env.state.chart,env.state.chart.bars[2],4,"bass")[0].end,2.4);
 });
+
+test('applying an unchanged chord does not discard confidence or detector evidence',()=>{
+ const bar={start:0,chord:'Cmaj7',confidence:.84,chord_events:[{start:0,end:2,chord:'Cmaj7',confidence:.84,evidence:{source:'full_mix'}}]};
+ const state={chart:{duration:2,bars:[bar]},selectedIndex:0,selectedChordEventIndex:0};
+ let captures=0;
+ const editor=loadScript('src/renderer/bars.js',['applySelectedChordCorrection'],{
+  ...helpers,state,hasChart:()=>true,getSelectedBar:()=>bar,captureDetectedChords(){captures++;}});
+ const original=JSON.stringify(bar);
+ editor.applySelectedChordCorrection('chord',' Cmaj7 ');
+ assert.equal(JSON.stringify(bar),original);assert.equal(captures,0);
+});
