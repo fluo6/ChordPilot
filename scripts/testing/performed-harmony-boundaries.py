@@ -15,7 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'backend'))
-from chordpilot_chords import parse_candidate_symbol
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from benchmark_chord_labels import signature
 SAVED_SESSION_HASH = 'f8314c2c538bdf06c7171931b7eacf6c430610f7856c816f276476ef80bb4f13'
 PCM_FILE_HASH = 'd8921168fc58c41aaf3dab8bdc82e8405aa9f4b9c17bc7995830dad32be7275d'
 PREFIX_FILE_HASH = '8cfdcf7151274314fb78a9f9bf58bb0d000bc56f2e7db36d51d0135156081b1f'
@@ -29,8 +30,7 @@ def bound_chart(audio_sha, chart_sha, doc):
 
 
 def _kind(symbol):
-    parsed=parse_candidate_symbol(symbol)
-    return parsed['symbol'] if parsed else symbol
+    return signature(symbol) or symbol
 
 
 def _number(t):

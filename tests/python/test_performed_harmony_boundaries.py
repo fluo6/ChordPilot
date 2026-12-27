@@ -55,3 +55,7 @@ class BoundaryTests(unittest.TestCase):
     def test_enharmonic_respell_does_not_create_boundary(self):
         evs=[{'start':0.,'end':1.,'chord':'C#7/B'},{'start':1.,'end':2.,'chord':'Db7/B'}]
         self.assertEqual(tool.changes(evs),[])
+
+    def test_unknown_alteration_not_normalized_to_plain_seventh_or_matching_minor(self):
+        events=[{'start':i,'end':i+1,'chord':s} for i,s in enumerate(['C7alt','C7','CM','Cm','Bø7','Bm7b5/B'])]
+        self.assertEqual(tool.changes(events),[1,2,3,4])

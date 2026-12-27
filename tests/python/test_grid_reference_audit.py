@@ -117,3 +117,25 @@ class GridAudit(unittest.TestCase):
         self.assertEqual(row["windows"][0]["extra_prediction"],[3.999])
         self.assertEqual(row["windows"][1]["missed_reference"],[4])
         self.assertEqual(result["downbeat"],{"scoring_status":"unsupported","reference_count":0})
+
+    def test_explicit_silence_cannot_match_a_neighbouring_pulse_or_bridge_the_hold(self):
+        # Three predictions touching a short, explicitly silent hold. One is
+        # inside, one is exactly at its end, one is beyond the scoring window.
+        ref, found = control(), predicted()
+        ref.update(windows={"beat":[[0,2]],"downbeat":[[0,2]]},
+                   points={"beat":[.99,1.5],"downbeat":[.99]},
+                   uncertain={},no_pulse=[[1,1.04]])
+        found.update(beats=[1,1.04,1.5,2], downbeats=[1])
+        result = grid.audit(ref,found,[.07],trace_points=True)
+        for kind, matches in (('beat',1),('downbeat',0)):
+            scored = result[kind]["point_scores"]["70ms"]
+            self.assertEqual(scored["matched"],matches)
+            self.assertEqual(result[kind]["no_pulse_false_outputs"],[1])
+            self.assertEqual(scored["windows"][0]["missed_reference"],[.99])
+        trace=result['beat']['point_scores']['70ms']['windows'][0]
+        self.assertEqual(trace['extra_prediction'],[1,1.04])
+        self.assertEqual(trace['matched'],[[1.5,1.5]])
+        self.assertEqual(result['beat']['predictions_outside_scored_windows'],1)
+        # The half-open end belongs to the resumed region, not the hold.
+        ref['points']['beat']=[1.04,1.5]
+        self.assertEqual(grid.audit(ref,found,[.07])['beat']['point_scores']['70ms']['matched'],2)

@@ -44,3 +44,15 @@ class ChordReferenceBenchmarkTests(unittest.TestCase):
         self.assertEqual(benchmark.agreement('C7', 'C9sus4'), (True, False))
         self.assertEqual(benchmark.agreement('F/A', 'Fadd9/A'), (True, True))
         self.assertEqual(benchmark.agreement('C7', 'Am7/C'), (False, False))
+
+    def test_undefined_suffix_never_gets_credit_as_an_unaltered_chord(self):
+        with self.assertRaisesRegex(ValueError,'Unsupported reference'):
+            benchmark.agreement('Cmaj7omit3/E','Cmaj7/E')
+        self.assertEqual(benchmark.agreement('C7','C7alt'),(False,False))
+        self.assertTrue(benchmark.exact_agreement('Bø7','Bm7b5/B'))
+        self.assertFalse(benchmark.exact_agreement('CM','Cm'))
+
+    def test_repeated_same_direction_changes_maximize_count_before_minimizing_error(self):
+        target=[{'time':t,'from_root':0,'to_root':7} for t in (1,1.2)]
+        events=[{'time':t,'from_root':0,'to_root':7} for t in (.85,1.04)]
+        self.assertEqual([b['detected_time'] for b in benchmark.match_boundaries(target, events, .18)],[.85,1.04])
