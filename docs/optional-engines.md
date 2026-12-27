@@ -125,10 +125,10 @@ rather than reports silence. The note/drum slots share one dettato call.
 
 For an optional local dettato installation whose default native batch fails
 under host memory pressure, set the host-only environment variable
-`CHORDPILOT_HOTSTEP_DETTATO_BATCH=1` (accepted batch sizes: 1–8). Leave it
-unset normally: the native default invocation is unchanged. This only
-selects the supported native runner batch size; no model, chart or cache
-setting is changed. Lower batching can be much slower. A Linux CPU test on
+`CHORDPILOT_HOTSTEP_DETTATO_BATCH=1`. Use one digit from 1 to 8 or leave
+the variable unset for the native default. An empty value is invalid.
+The setting controls only the native runner batch size. Lower batching
+can be much slower. A Linux CPU test on
 a 44.5s controlled drum rail failed with the native default and completed
 with batch 1 in 281s at about 1.23 GiB peak child RSS. On a shorter 10s
 control, both paths produced exactly the same parsed events, but actual
@@ -136,7 +136,6 @@ performance and equivalence may vary with tool version and source. This
 does not improve recognition accuracy or replace native CUDA validation.
 Use HOT-Step-CPP v1.7.1 or a compatible version supporting
 `--dettato-batch`.
-
 
 The ABC parser supports standard major/minor key, fixed tempo, measured meter and
 opening pickup, ties, section comments, note/rest durations, chord quotes,
@@ -187,3 +186,10 @@ experimental read-only review bridge. It validates suggestions against the exact
 saved session and its existing musical edit locks. It does not apply suggestions.
 
 In the app, **Lead sheet (with edits)** and **Full score (with edits)** use the reviewed source-time events and reject stale edits. Existing detected score choices and the default chord chart remain unchanged. The CLI MusicXML modes continue to accept the supplied chart events.
+
+If a sustained dettato bass note sounds again at a barline after another
+attack of the same pitch, choose **Bass (with edits)** or **All tracks
+(with edits)** for MIDI, or **Full score (with edits)** for MusicXML.
+These options reconnect contiguous pieces of the same original attack
+before resolving overlaps, even without a manual edit. The detected
+exports retain their original behavior and can include an extra attack.

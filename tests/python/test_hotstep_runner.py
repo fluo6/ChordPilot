@@ -18,7 +18,7 @@ spec.loader.exec_module(module)
 class HotstepRunnerTests(unittest.TestCase):
     def run_contract(self,engine,dettato_batch=None):
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder)
+            root=Path(folder).resolve()
             source=root/"source & opaque.wav";source.write_bytes(b"opaque")
             exe=root/"tool.exe";exe.write_bytes(b"opaque");exe.chmod(0o755)
             models=root/"models";models.mkdir()
@@ -79,6 +79,15 @@ class HotstepRunnerTests(unittest.TestCase):
                 self.run_contract("dettato",batch)
 
     def test_moss_contract(self):self.run_contract("moss-music-8b")
+
+    def test_invalid_dettato_batch_skips_audio_decode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/"recording.m4a"
+            source.write_bytes(b"opaque")
+            with patch.dict(os.environ,{"CHORDPILOT_HOTSTEP_DETTATO_BATCH":"0"},clear=True), \
+                 patch.object(module,"_prepare_audio",side_effect=AssertionError("unexpected decode")):
+                with self.assertRaisesRegex(module.RunnerError,"DETTATO_BATCH"):
+                    module.run("dettato",source)
 
     def test_dettato_batch_does_not_propagate_to_other_engines(self):
         for engine in ("sheetsage2-refined","moss-music-8b"):
