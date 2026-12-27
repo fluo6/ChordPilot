@@ -68,11 +68,12 @@ def _child_env(exe):
 
 
 def _prepare_audio(source, work):
-    if source.suffix.lower() in (".wav",".mp3"):
-        return source
     backend_dir=str(Path(__file__).resolve().parents[2]/"backend")
     if backend_dir not in sys.path:
         sys.path.insert(0,backend_dir)
+    from chordpilot_wav import has_iso_media_header
+    if source.suffix.lower() in (".wav",".mp3") and not has_iso_media_header(source):
+        return source
     from chordpilot_audio import resolve_ffmpeg
     ffmpeg=resolve_ffmpeg()
     if not ffmpeg:

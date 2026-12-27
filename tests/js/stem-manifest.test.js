@@ -160,3 +160,31 @@ test("current recording receipt takes precedence over historical structure when 
   const changed=make(); M.updatePreparedTrackReviews(changed,{}, {}, {content_sha256:other,exists:true});
   assert.equal(changed.drums.stale,true);assert.equal(changed.melody.stale,true);
 });
+
+test("a playback URL alias is decoded once even with different saved paths; unrelated locator namespaces stay distinct", () => {
+  const row = (name, fields) => ({stem:{name,...fields},lane:{id:name, mode:"base"},muted:false});
+  const a=row("vocals",{path:"/old/lead.wav",id:"lead-id",url:"blob:common"});
+  const b=row("bass",{path:"/restored/copy.wav",id:"other-id",url:"blob:common"});
+  const c=row("drums",{id:"/old/lead.wav",url:"blob:independent"});
+  assert.deepEqual(mixStemPlayers([a,b,c],null),[a,c]);
+  assert.deepEqual(mixStemPlayers([a,b,c],"bass"),[b],"an explicit solo remains independently addressable");
+});
+
+test("a component aliased to a base cannot suppress its own parent or reveal a muted base", () => {
+  const row = (id,mode,ref,parent) => ({lane:{id,mode,parent},stem:{name:id,url:"blob:"+ref},muted:false});
+  const other=row("other","base","other"),bass=row("bass","base","bass"),piano=row("piano","component","bass","other");
+  const residual=row("other_residual","component","residual","other");
+  for(const rows of [[other,bass,piano], [piano,other,bass]]) {
+    assert.deepEqual(mixStemPlayers(rows,null).map(p=>p.lane.id).sort(),["bass","other"]);
+  }
+  bass.muted=true;
+  assert.deepEqual(mixStemPlayers([other,bass,piano],null),[other]);
+  assert.deepEqual(mixStemPlayers([other,bass,piano,residual],null),[residual]);
+  assert.deepEqual(mixStemPlayers([other,bass,piano],"piano"),[piano]);
+});
+
+test("a restored intermediate locator links equivalent base takes even if its lane loses ordering", () => {
+  const row = (id,fields) => ({lane:{id,mode:"base"},stem:{name:id,...fields},muted:false});
+  const a=row("bass",{url:"blob:same",path:"/a.wav"}), b=row("guitar",{url:"blob:same",path:"/b.wav"}), c=row("drums",{url:"blob:restored",path:"/b.wav"});
+  for (const rows of [[a,b,c],[c,b,a],[a,c,b]]) assert.deepEqual(mixStemPlayers(rows,null),[rows[0]]);
+});

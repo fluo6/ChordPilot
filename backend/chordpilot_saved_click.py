@@ -51,17 +51,23 @@ def saved_click_events(chart, grouping):
            for i, t in zip(indices, starts)) or len(set(indices)) != len(indices):
         raise ValueError("Each saved bar anchor must coincide with a saved pulse.")
     default_meter = _signature(chart.get("time_signature"))
-    events = []
+    if grouping == "dotted-quarter" and indices[0] > 0:
+        raise ValueError("Dotted-quarter cannot infer grouping before the first saved bar anchor.")
+    # In saved-pulse mode, preserve source-time pulses before a first
+    # full bar as unaccented lead-in; they have no adjudicated downbeat.
+    events = [(t, False) for t in beats[:indices[0]]]
     for i, (lo, hi) in enumerate(zip(indices, indices[1:] + [len(beats)])):
         bar_meter = bars[i].get("time_signature")
         active_meter = _signature(bar_meter) if bar_meter else default_meter
         samples = beats[lo:hi]
         if grouping == "dotted-quarter":
+            if bars[i].get("pickup_beats"):
+                raise ValueError("Dotted-quarter cannot infer grouping for a pickup; select saved pulses.")
             if active_meter != (6, 8) or len(samples) not in (2, 6):
                 raise ValueError("Dotted-quarter requires explicit 6/8 and 2 or 6 saved pulses in each bar.")
             if len(samples) == 6:
                 samples = samples[::3]
-        events += [(t, j == 0) for j, t in enumerate(samples)]
+        events += [(t, j == 0 and not bars[i].get("pickup_beats")) for j, t in enumerate(samples)]
     if any(round(b * RATE) - round(a * RATE) < RATE // 50
            for (a, _), (b, _) in zip(events, events[1:])):
         raise ValueError("Saved pulses are too close together for an unambiguous click.")

@@ -69,11 +69,21 @@ elements.audioPlayer.addEventListener("timeupdate", () => {
   syncStemTimes({ isSeek: false });
   updatePlayhead();
 });
+elements.audioPlayer.addEventListener("seeking", () => resetMetronomeSchedule());
+elements.audioPlayer.addEventListener("waiting", () => {
+  cancelPendingMetronomeTicks();
+  pauseStems();
+});
+elements.audioPlayer.addEventListener("playing", () => {
+  startMetronome();
+  if (!elements.audioPlayer.paused && !isSourcePlaybackMode()) playStems();
+});
 elements.audioPlayer.addEventListener("seeked", () => {
   settleStemSeek();
   updateActiveBarFromPlayback();
   updatePlayhead();
   resetMetronomeSchedule();
+  startMetronome();
 });
 elements.audioPlayer.addEventListener("play", () => {
   if (elements.audioPlayer.paused) return;

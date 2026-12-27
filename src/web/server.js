@@ -1,3 +1,4 @@
+const { signalManagedChild } = require("../runtime/managed-child");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -200,7 +201,7 @@ function createWebRuntime(env = process.env, {
     for (const record of records) {
       if (!activeChildren.has(record.child)) continue;
       try {
-        record.child.kill(signal);
+        signalManagedChild(record.child, signal);
       } catch (cause) {
         const error = new Error(`Child process could not be signalled during server shutdown: ${cause.message}`);
         error.code = "SERVER_SHUTTING_DOWN";

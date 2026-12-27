@@ -13,12 +13,12 @@ function settleStemSeek({ afterStart = false } = {}) {
   if (!state.stemPlayers.length || isSourcePlaybackMode()) return;
   // A native scrub has no timeline click to clear any drift correction.
   if (!afterStart) syncStemTimes({ isSeek: true });
-  if (master.paused) return;
+  if (master.paused || master.readyState < 3) return;
   // On Windows a decoder can report "seeked" and then hold its clock
   // for several hundred ms. Check actual progress until playback settles.
   const until = Date.now() + 1600;
   stemSeekTimer = setInterval(() => {
-    if (master.paused || master.seeking || isSourcePlaybackMode() || Date.now() >= until) {
+    if (master.paused || master.seeking || master.readyState < 3 || isSourcePlaybackMode() || Date.now() >= until) {
       stopStemSeekCheck();
       return;
     }
@@ -497,7 +497,8 @@ function applyStemMix({ redraw = false } = {}) {
     if (!audible) player.audio.pause();
   });
 
-  if (elements.audioPlayer.paused) {
+  if (elements.audioPlayer.paused || elements.audioPlayer.readyState < 3) {
+    if (!elements.audioPlayer.paused) pauseStems();
     // The master clocks stem playback. Arm its mute before native play can
     // output frames while the renderer's play event is still queued.
     elements.audioPlayer.muted = hasStems || restrictedMix || Boolean(solo);
@@ -534,7 +535,7 @@ function applyStemMix({ redraw = false } = {}) {
       return false;
     }
   })).then((results) => {
-    if (request !== stemPlaybackRequest || isSourcePlaybackMode() || elements.audioPlayer.paused) {
+    if (request !== stemPlaybackRequest || isSourcePlaybackMode() || elements.audioPlayer.paused || elements.audioPlayer.readyState < 3) {
       return false;
     }
     const stemStarted = results.some(Boolean);
@@ -554,7 +555,7 @@ function applyStemMix({ redraw = false } = {}) {
     }
     return stemStarted;
   }).catch(() => {
-    if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused) {
+    if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused && !(elements.audioPlayer.readyState < 3)) {
       elements.audioPlayer.muted = restrictedMix || Boolean(solo);
     }
     return false;
@@ -624,7 +625,7 @@ function syncStemTimes({ isSeek = false } = {}) {
       if (!isSeek || elements.audioPlayer.currentTime >= audio.duration) return;
       audio.currentTime = elements.audioPlayer.currentTime;
       syncStemTime(player, { isSeek: true });
-      if (!elements.audioPlayer.paused && !isSourcePlaybackMode() && !audio.muted && !audio.error) {
+      if (!elements.audioPlayer.paused && !(elements.audioPlayer.readyState < 3) && !isSourcePlaybackMode() && !audio.muted && !audio.error) {
         audio.play().catch(() => {});
       }
       return;
@@ -643,6 +644,8 @@ function playStems() {
 }
 
 function pauseStems() {
+  // A delayed play rejection must not change the mute state after a hold.
+  stemPlaybackRequest++;
   stopStemSeekCheck();
   state.stemPlayers.forEach((player) => {
     player.audio.pause();

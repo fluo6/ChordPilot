@@ -1894,3 +1894,25 @@ test("aborting an in-flight backend call terminates the child and rejects with A
   await assert.rejects(pending,err=>err.code==='ABORT_ERR');
   assert.equal(killed,true);
 });
+
+test("cancelling analysis releases the runner started by the backend, not just its parent", {timeout:12_000}, async t=>{
+  const {root,services}=makeServices(t,{pythonCandidates:[{
+    command:process.execPath,
+    prefix:["-e",`const src=process.argv[2];
+      require("node:child_process").spawn(process.execPath,["-e",
+        'const fs=require("node:fs"),src=process.argv[1];process.on("SIGTERM",()=>{});fs.writeFileSync(src+".ready","");const t=setInterval(()=>{if(fs.existsSync(src+".release")){fs.writeFileSync(src+".late","");clearInterval(t);}},10);setTimeout(()=>clearInterval(t),2500).unref();',src],
+        {stdio:"ignore"});`]
+  }]});
+  const src=path.join(root,"source.wav");fs.writeFileSync(src,"test");
+  const control=new AbortController();
+  const result=services.analyze({audioPath:src,signal:control.signal}).catch(e=>e);
+  t.after(()=>{control.abort();services.cleanup();});
+  const until=Date.now()+5000;
+  while(!fs.existsSync(src+".ready")&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  assert.ok(fs.existsSync(src+".ready"),"nested local diagnostic worker reached ready");
+  control.abort();
+  assert.equal((await result).code,"ABORT_ERR");
+  fs.writeFileSync(src+".release","");
+  await new Promise(r=>setTimeout(r,350));
+  assert.equal(fs.existsSync(src+".late"),false,"cancelled model worker must not finish later");
+});

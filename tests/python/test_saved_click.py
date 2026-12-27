@@ -26,6 +26,36 @@ class SavedClickTests(unittest.TestCase):
         self.assertTrue(all(pcm[round(s*48000)] for s in c['beat_times']))
         self.assertGreater(max(pcm[115200:115350]),max(pcm[48960:49110]))
 
+    def test_explicit_pickup_pulses_never_receive_a_false_downbeat(self):
+        c=chart([0,.5,1,1.5,2,2.5],[0,1],['4/4','4/4'],3)
+        c['bars'][0]['pickup_beats']=2
+        self.assertEqual(saved_click_events(c,'saved'),
+                         [(0,False),(.5,False),(1,True),(1.5,False),(2,False),(2.5,False)])
+        with wave.open(io.BytesIO(render_saved_click(c,'saved'))) as w:
+            pcm=struct.unpack('<144000h',w.readframes(w.getnframes()))
+        self.assertLess(abs(pcm[0]),abs(pcm[48000]))
+
+    def test_saved_pulses_before_first_full_bar_are_kept_unaccented(self):
+        c=chart([.1,.6,1.1,1.6,2.1,2.6],[1.1],['4/4'],3.1)
+        self.assertEqual(saved_click_events(c,'saved'),
+                         [(.1,False),(.6,False),(1.1,True),(1.6,False),(2.1,False),(2.6,False)])
+        # A deliberately grouped compound click cannot guess phase from
+        # a pre-bar pulse; leave this unresolved.
+        c['time_signature']='6/8';c['bars'][0]['time_signature']='6/8'
+        c['beat_times']=[.1,.6,1.1,1.6]
+        with self.assertRaisesRegex(ValueError,'before the first'):
+            saved_click_events(c,'dotted-quarter')
+
+    def test_compound_pickup_does_not_claim_dotted_quarter_phase_from_pulse_count(self):
+        c = chart([0,.2,.4,.6,.8,1.0,1.2,1.4], [0,.4], ['6/8','6/8'], 1.6)
+        c['bars'][0]['pickup_beats'] = 2
+        # The two pickup pulses have identical spacing to the six pulses in
+        # the next measure. Counting two in the pickup cannot establish that
+        # they are already compound beats.
+        self.assertEqual(saved_click_events(c,'saved')[:3],[(0,False),(.2,False),(.4,True)])
+        with self.assertRaisesRegex(ValueError,'pickup'):
+            saved_click_events(c,'dotted-quarter')
+
     def test_irregular_compound_pulses_are_selected_not_averaged(self):
         c=chart([0,.21,.42,.63,.86,1.09,1.32,1.54,1.75,1.97,2.22,2.47],
                  [0,1.32],['6/8','6/8'],2.72)

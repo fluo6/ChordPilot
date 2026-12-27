@@ -414,6 +414,36 @@ class AudioTests(unittest.TestCase):
                     audio.load_audio(source)
             self.assertFalse(dest.exists())
 
+    def test_iso_file_type_box_must_fit_and_not_override_wave_magic(self):
+        from chordpilot_wav import has_iso_media_header
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "recording.wav"
+            for bad in [b"RIFFftypWAVE" + bytes(40), b"RF64ftypWAVE" + bytes(40),
+                        (24).to_bytes(4, "big") + b"ftypM4A ", (7).to_bytes(4, "big") + b"ftypM4A " + bytes(20)]:
+                with self.subTest(header=bad[:12]):
+                    p.write_bytes(bad)
+                    self.assertFalse(has_iso_media_header(p))
+            p.write_bytes((1).to_bytes(4,"big") + b"ftyp" + (24).to_bytes(8,"big") + b"M4A " + bytes(4))
+            self.assertTrue(has_iso_media_header(p))
+
+    def test_iso_media_with_wav_suffix_uses_same_decoder_and_clock_as_m4a(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CHORDPILOT_CACHE_DIR":directory}):
+            root=Path(directory)
+            original=b"\x00\x00\x00\x18ftypM4A "+bytes(16)
+            def convert(args, **kwargs):
+                with wave.open(str(args[-1]), "wb") as dst:
+                    dst.setparams((1, 2, 22050, 0, "NONE", "not compressed"))
+                    dst.writeframes(bytes(44100))
+                return type("OK", (), {"returncode": 0})()
+            for name in ("source.m4a", "同 名.wav"):
+                with self.subTest(name=name):
+                    src=root/name; src.write_bytes(original)
+                    with patch.object(audio, "resolve_ffmpeg", return_value="host-ffmpeg"), patch.object(audio.subprocess, "run", side_effect=convert):
+                        data,sr=audio.load_audio(src,target_sr=22050)
+                        self.assertEqual((len(data),sr),(22050,22050))
+                        self.assertEqual(audio.audio_duration(src),1)
+                    self.assertEqual(src.read_bytes(),original)
+
     def test_truncated_wav_does_not_become_partial_analysis_or_claim_header_duration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"truncated.wav"

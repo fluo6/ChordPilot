@@ -2,7 +2,9 @@
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -79,11 +81,26 @@ class HotstepRunnerTests(unittest.TestCase):
                     self.assertNotEqual(transcribed,source)
                     kwargs["stdout"].write(b'{"type":"done","notes":0}\n')
                 return type("Result",(),{"returncode":0})()
-            with patch.dict(os.environ,env,clear=True),patch("chordpilot_audio.resolve_ffmpeg",return_value="fake-ffmpeg"),patch.object(module.subprocess,"run",side_effect=simulate):
+            with patch.object(sys,"path",[str(PATH.parents[2]/"backend"),*sys.path]),patch.dict(os.environ,env,clear=True),patch("chordpilot_audio.resolve_ffmpeg",return_value="fake-ffmpeg"),patch.object(module.subprocess,"run",side_effect=simulate):
                 data=module.run("dettato",source)
             self.assertEqual(len(calls),2)
             self.assertEqual(source.read_bytes(),b"opaque-m4a")
             self.assertEqual(data.strip(),b'{"type":"done","notes":0}')
+
+    def test_iso_media_aliases_are_staged_for_native_wav_mp3_only_decoder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            def convert(args, **kwargs):
+                Path(args[-1]).write_bytes(b"RIFF"+bytes(4)+b"WAVE"+bytes(32))
+                return type("OK",(),{"returncode":0})()
+            for name in ("source.m4a","音 色.wav","音 色.mp3"):
+                with self.subTest(name=name):
+                    src=root/name; original=b"\x00\x00\x00\x18ftypM4A "+bytes(16); src.write_bytes(original)
+                    with patch.object(sys,"path",[str(PATH.parents[2]/"backend"),*sys.path]), patch("chordpilot_audio.resolve_ffmpeg",return_value="host-ffmpeg"), patch.object(module.subprocess,"run",side_effect=convert):
+                        prepared=module._prepare_audio(src,root)
+                    self.assertNotEqual(prepared,src)
+                    self.assertEqual(prepared.read_bytes()[:4],b"RIFF")
+                    self.assertEqual(src.read_bytes(),original)
 
     def test_windows_cuda_dir_prepended_when_missing_from_path(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -92,7 +109,12 @@ class HotstepRunnerTests(unittest.TestCase):
             (cuda/"cublas64_12.dll").write_bytes(b"x")
             (cuda/"cudart64_12.dll").write_bytes(b"x")
             exe=root/"tool.exe";exe.write_bytes(b"x")
-            with patch.object(module.os,"name","nt"),patch.dict(os.environ,{"PATH":str(root),"CHORDPILOT_HOTSTEP_CUDA_DIR":str(cuda)},clear=True):
-                child=module._child_env(exe)
-            self.assertIsNotNone(child)
-            self.assertTrue(child["PATH"].startswith(str(cuda.resolve())))
+            # Exercise Windows PATH handling without changing the process-wide
+            # os.name (which would make pathlib construct WindowsPath on Linux).
+            windows = SimpleNamespace(name="nt", pathsep=";", environ={
+                "PATH":str(root), "CHORDPILOT_HOTSTEP_CUDA_DIR":str(cuda)})
+            with patch.object(module, "os", windows):
+                child = module._child_env(exe)
+                self.assertEqual(child["PATH"], f"{cuda.resolve()};{root}")
+                windows.environ = child
+                self.assertIsNone(module._child_env(exe))

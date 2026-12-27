@@ -675,3 +675,39 @@ test("a same-path component replacement retires the old transformed solo by sour
  assert.equal(get(state,"bass").stem.content_sha256,newHash);
  api.clearStems();
 });
+
+test("a waiting master parks every stem, including mixer changes, and preserves solo on resume",async()=>{
+  const {api,state,elements}=renderer({setInterval:()=>1,clearInterval(){}});
+  api.createStemPlayers(fixture());
+  state.soloStem="bass";
+  Object.assign(elements.audioPlayer,{paused:false,readyState:2,currentTime:1.25,playbackRate:1});
+  await api.playStems();
+  assert.equal(get(state,"bass").audio.paused,true,"play before the master can advance must not start the bass");
+  assert.equal(elements.audioPlayer.muted,true);
+  elements.audioPlayer.readyState=4;await api.playStems();
+  assert.equal(get(state,"bass").audio.paused,false);
+  elements.audioPlayer.readyState=2;api.pauseStems();
+  state.soloStem="drums";await api.applyStemMix();
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused),"a mixer interaction must not escape buffering hold");
+  assert.equal(elements.audioPlayer.muted,true);
+  elements.audioPlayer.readyState=4;elements.audioPlayer.currentTime=2;await api.playStems();
+  assert.equal(get(state,"drums").audio.currentTime,2);
+  assert.equal(get(state,"drums").audio.paused,false);
+  assert.equal(get(state,"bass").audio.paused,true);
+  assert.equal(state.soloStem,"drums");
+  assert.equal(elements.audioPlayer.muted,true);
+});
+
+test("late failed stem start cannot relax master mute while the recording is buffering",async()=>{
+  const {api,state,elements}=renderer({setInterval:()=>1,clearInterval(){}});
+  api.createStemPlayers(fixture());
+  Object.assign(elements.audioPlayer,{paused:false,readyState:4,currentTime:1.25});
+  let reject;
+  const pending=new Promise((_,r)=>reject=r);
+  for(const p of state.stemPlayers)p.audio.play=()=>pending;
+  const starting=api.playStems();
+  elements.audioPlayer.readyState=2;api.pauseStems();
+  reject(new Error("play interrupted"));await starting;
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused));
+  assert.equal(elements.audioPlayer.muted,true,"old async failure must not unmute the source");
+});

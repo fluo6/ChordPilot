@@ -146,16 +146,31 @@ const StemManifest = (() => {
       // Solo is an audition, not a change to the stored mute in the normal mix.
       return player ? [player] : [];
     }
-    const selected = available.filter(p => !p.muted && p.lane?.mode !== "solo");
-    const decomposed = new Set(selected.filter(p => p.lane?.mode === "component").map(p => p.lane.parent));
-    const seen = new Set();
-    return selected.filter(p => {
-      if (decomposed.has(p.lane?.id)) return false;
-      const key = p.stem.path || p.stem.id || p.stem.url;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    // Relinking can leave one row sharing an ID with one take and a URL with
+    // another. Group overlapping locators before choosing audible lanes.
+    const groups = [];
+    for (const player of available) {
+      const keys = ["path","id","url"].filter(k => player.stem[k]).map(k => k + ":" + player.stem[k]);
+      const group = { players: [player], keys: new Set(keys) };
+      for (let i = groups.length - 1; i >= 0; --i) {
+        if (!keys.some(k => groups[i].keys.has(k))) continue;
+        group.players.push(...groups[i].players);
+        for (const k of groups[i].keys) group.keys.add(k);
+        groups.splice(i, 1);
+      }
+      groups.push(group);
+    }
+    const winners = new Set();
+    for (const group of groups) {
+      // A base file aliased as a component is not isolated, even when that
+      // base is muted. Do not let it replace a different combined parent.
+      const baseOnly = group.players.some(p => (p.lane?.mode || "base") === "base");
+      const winner = available.find(p => group.players.includes(p) && !p.muted &&
+        p.lane?.mode !== "solo" && (!baseOnly || p.lane?.mode !== "component"));
+      if (winner) winners.add(winner);
+    }
+    const decomposed = new Set([...winners].filter(p => p.lane?.mode === "component").map(p => p.lane.parent));
+    return available.filter(p => winners.has(p) && !decomposed.has(p.lane?.id));
   }
 
   return { withStemManifest, mixStemPlayers, usable, preferredRows, combinedVocalLane, isolatedLeadLane, drumLane, takeIdentity, sameAnalysisTake, fullMixTrackMatches, updatePreparedTrackReviews, markLyricSourceReview };

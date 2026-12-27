@@ -381,3 +381,73 @@ test("cancellation or take replacement during final-release recovery cannot rest
   assert.ok(env.players.every(p=>p.paused&&!p.src));assert.equal(env.isStudyPlaying(),false);
  }
 });
+
+test("Passage Lab does not double the same relinked source under two lane names", async () => {
+  for (const pair of [
+    [{url:"file:///kit.wav"}, {url:"file:///kit.wav"}],
+    [{url:"blob:a",path:"/kits/shared.wav"}, {url:"blob:b",path:"/kits/shared.wav"}]
+  ]) {
+    const env=setup();
+    env.state.study.draft.sources=["bass","other"];
+    env.setSources({bass:pair[0],other:pair[1]});
+    assert.equal(await env.playStudySelection({loop:true}),false);
+    assert.equal(env.players.length,0);
+    assert.match(env.messages.at(-1), /same audio|distinct sources/i);
+  }
+  const env=setup();
+  env.state.study.draft.sources=["bass","other"];
+  env.setSources({bass:{url:"blob:a",path:"/bass/take.wav"},other:{url:"blob:b",path:"/other/take.wav"}});
+  assert.equal(await env.playStudySelection({loop:true}),true);
+  assert.equal(env.players.length,2);
+  env.stopStudyPlayback();
+});
+
+test("a mid-comparison decoder stall parks both lanes at the last common source time and resumes only when ready",async()=>{
+ const e=setup();e.state.study.draft.sources=['other','full_mix'];await e.playStudySelection({loop:true});
+ const [a,b]=e.players;Object.assign(a,{readyState:4,currentTime:2.64});Object.assign(b,{readyState:2,currentTime:2.60});
+ b.events.waiting?.();assert.ok(a.paused&&b.paused&&a.muted&&b.muted);
+ e.tick();assert.equal(b.currentTime,2.60);a.events.canplay?.();assert.ok(a.paused);
+ b.readyState=4;b.events.canplay?.();await new Promise(setImmediate);
+ assert.ok(!a.paused&&!b.paused&&!a.muted&&!b.muted);assert.equal(a.currentTime,2.60);assert.equal(b.currentTime,2.60);
+});
+
+test("ready events from a stopped comparison cannot revive buffered audio",async()=>{
+ const e=setup();e.state.study.draft.sources=['other','full_mix'];await e.playStudySelection();
+ const [a,b]=e.players;Object.assign(a,{readyState:4,currentTime:2.64});Object.assign(b,{readyState:2,currentTime:2.60});
+ b.events.waiting?.();assert.ok(a.paused&&b.paused);e.stopStudyPlayback();b.readyState=4;b.events.canplay?.();await new Promise(setImmediate);
+ assert.equal(e.isStudyPlaying(),false);assert.ok(a.paused&&b.paused);
+});
+
+test("an unseekable resumed comparison never jumps to zero to correct a large clock mismatch",async()=>{
+ const e=setup();e.state.study.draft.sources=['other','full_mix'];await e.playStudySelection({loop:true});
+ const [a,b]=e.players;Object.assign(a,{readyState:4,currentTime:2.81,seekable:{length:0}});Object.assign(b,{readyState:2,currentTime:2.56,seekable:{length:0}});
+ b.events.waiting?.();b.readyState=4;b.events.canplay?.();await new Promise(setImmediate);
+ assert.equal(e.isStudyPlaying(),false);assert.ok(a.paused&&b.paused&&a.muted&&b.muted);assert.match(e.messages.at(-1),/could not resume together/);
+});
+
+test("recovery stays silent during a source seek even after every play promise would resolve",async()=>{
+ const e=setup();e.state.study.draft.sources=['other','full_mix'];await e.playStudySelection();
+ const [a,b]=e.players;Object.assign(a,{currentTime:2.65,readyState:4});Object.assign(b,{currentTime:2.60,readyState:2});
+ b.events.waiting();let t=a.currentTime,writes=0;Object.defineProperty(a,'currentTime',{get:()=>t,set:v=>{t=v;a.seeking=true;writes++;}});
+ b.readyState=4;b.events.canplay();await new Promise(setImmediate);
+ assert.ok(a.paused&&b.paused&&a.muted&&b.muted);e.tick();a.events.canplay();assert.equal(writes,1);
+ a.seeking=false;a.events.seeked();await new Promise(setImmediate);assert.ok(!a.paused&&!b.paused&&!a.muted&&!b.muted);
+});
+
+test("ordinary comparison never assigns a drift seek to pending or unseekable lanes",async()=>{
+ const e=setup();e.state.study.draft.sources=['other','full_mix'];await e.playStudySelection();
+ const [a,b]=e.players;a.currentTime=2.65;b.currentTime=2.4;b.seeking=true;e.tick();assert.equal(b.currentTime,2.4);
+ b.seeking=false;b.seekable={length:0};e.tick();assert.equal(b.currentTime,2.4);assert.ok(!e.isStudyPlaying());assert.match(e.messages.at(-1),/could not stay together/);
+});
+
+for (const lanes of [1, 2]) test("a non-seekable "+lanes+"-lane source cannot report playing a later interval", async () => {
+  const e = setup({perLane:true}); if (lanes === 2) e.state.study.draft.sources = ["other","full_mix"];
+  const pending=e.playStudySelection({loop:true});
+  for(const p of e.players) {
+    p.seekable={length:1,start:()=>0,end:()=>0};
+    Object.defineProperty(p,"currentTime",{get:()=>0,set:()=>{}});
+    p.ready();
+  }
+  assert.equal(await pending,false); assert.ok(e.players.every(p=>p.paused));
+  assert.match(e.messages.at(-1),/seek|selected interval/i);
+});

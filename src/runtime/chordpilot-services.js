@@ -7,6 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { withStemManifest, preferredRows, combinedVocalLane, isolatedLeadLane, markLyricSourceReview } = require("../renderer/stem-manifest");
 const { StringDecoder } = require("node:string_decoder");
 
+const { registerBackendChild, signalManagedChild } = require("./managed-child");
 const { usableLeadFile, completePcmWav } = require("./vocal-source");
 const { markContradictoryStructureSource, savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, assertRequestedStemHashes, verifyStemContent, markChangedStemReviews } = require("./source-identity");
 const { approvedOnlineCover } = require("./cover-art");
@@ -297,13 +298,7 @@ function createChordPilotServices({
   const activeChildren = new Set();
   function terminateChild(child) {
     activeChildren.delete(child);
-    try {
-      if (process.platform === "win32" && Number.isInteger(child?.pid) && child.pid > 0) {
-        require("node:child_process").spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
-      } else {
-        child?.kill?.("SIGTERM");
-      }
-    } catch (_) {}
+    try { signalManagedChild(child); } catch (_) {}
   }
   function trackSpawn(command, args, options) {
     const child = spawn(command, args, options);
@@ -865,10 +860,12 @@ function createChordPilotServices({
           [...(candidate.prefix || [backendScript]), ...args],
           {
             cwd: appRoot,
+            detached: process.platform !== "win32",
             env: { ...configuredEnv, ...(candidate.env || {}), ...(youtubeToolsReady ? { CHORDPILOT_FFMPEG: ffmpegPath } : {}) },
             windowsHide: true,
           },
         );
+        registerBackendChild(child, process.platform !== "win32");
         const onAbort = () => {
           if (settled) return;
           settled = true;

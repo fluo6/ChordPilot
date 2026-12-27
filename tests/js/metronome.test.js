@@ -222,3 +222,149 @@ test("sampled piano uses nearby recordings at the correct pitch, respects mute, 
   m.playPianoNote(60); m.playPianoNote(20); m.playPianoNote(109); m.playPianoNote(NaN);
   assert.equal(voices.length, voiceCount);
 });
+
+test("fallback click follows each saved meter and bar's original-clock length, without overfilling the final bar", () => {
+  const chart = {tempo:180, detected_tempo:120, time_signature:"4/4", duration:6.1, beat_times:[],
+    bars:[{start:0,pickup_beats:2},{start:1,time_signature:"2/4"},{start:2.2,time_signature:"6/8"},{start:5.2}]};
+  const m=load(chart);
+  m.context.state.audioPreview={tempoRate:1.5};
+  const ticks=()=>plain(m.collectMetronomeTicks(0,10)).map(t=>[Number(t.time.toFixed(3)),t.accented]);
+  assert.deepEqual(ticks(),[[0,false],[.5,false],[1,true],[1.6,false],[2.2,true],[2.7,false],[3.2,false],[3.7,false],[4.2,false],[4.7,false],[5.2,true],[5.7,false]]);
+  m.context.state.metronomeRate="bar";
+  assert.deepEqual(ticks(),[[1,true],[2.2,true],[5.2,true]]);
+});
+
+test("fallback does not create a ghost tick for a missing bar start",()=>{
+  const chart={tempo:120,duration:3,bars:[{start:null},{start:1,time_signature:"2/4"},{start:2,time_signature:"2/4"}]};
+  assert.deepEqual(plain(load(chart).collectMetronomeTicks(0,4)).map(t=>t.time),[1,1.5,2,2.5]);
+});
+
+test("pending browser seek cancels old clicks and reschedules on the new source clock only",()=>{
+  const voices=[];
+  const param={setValueAtTime(){},exponentialRampToValueAtTime(){}};
+  const ctx={currentTime:10,createGain:()=>({gain:param,connect(){}}),
+    createOscillator(){const voice={frequency:param,connect(){},start(t){this.when=t;},stop(t){this.cancelled=t===undefined;}};voices.push(voice);return voice;}};
+  const media={paused:false,currentTime:.4,playbackRate:1,seeking:false};
+  const state={metronomeEnabled:true,metronomeVolume:.5,chart:{duration:3,bars:[{start:0},{start:2}],beat_times:[0,.5,1,1.5,2,2.5]}};
+  const m=loadScript("src/renderer/metronome.js",["startMetronome","scheduleMetronomeTicks","resetMetronomeSchedule"],{
+    state,elements:{audioPlayer:media},window:{AudioContext:function(){return ctx;},setInterval:()=>1,clearInterval(){}}
+  });
+  m.startMetronome();
+  assert.equal(voices.length,1);assert.equal(voices[0].when,10.1);
+  media.seeking=true;media.currentTime=1.4;
+  m.scheduleMetronomeTicks();
+  assert.equal(voices[0].cancelled,true);
+  assert.equal(voices.length,1,"do not queue another sound during an unsettled seek");
+  media.seeking=false;ctx.currentTime=11;media.currentTime=1.4;
+  m.scheduleMetronomeTicks();
+  assert.equal(voices.length,2);assert.equal(voices[1].when,11.1);
+  m.resetMetronomeSchedule();
+  state.audioPreview={tempoRate:1.5};media.currentTime=.6;ctx.currentTime=12;
+  m.scheduleMetronomeTicks();
+  assert.equal(voices.length,3);assert.ok(Math.abs(voices[2].when-(12+(.1/1.5)))<1e-8);
+});
+
+test("click look-ahead is bounded by the shorter playable source in both modes",()=>{
+  const m=load({tempo:120,duration:4,beat_times:[0,.5,1,1.5,2,2.5,3,3.5],
+    bars:[{start:0,pickup_beats:2},{start:1},{start:3}]});
+  m.context.state.audioPreview={tempoRate:1.5};
+  m.context.elements.audioPlayer.duration=2;
+  const times=()=>plain(m.collectMetronomeTicks(0,5)).map(t=>t.time);
+  assert.deepEqual(times(),[0,.5,1,1.5,2,2.5]);
+  m.context.state.metronomeRate='bar';assert.deepEqual(times(),[1]);
+  m.context.state.chart.beat_times=[];
+  m.context.state.metronomeRate='beat';
+  assert.deepEqual(times(),[0,.5,1,1.5,2,2.5]);
+});
+
+test("resetting audio preview keeps fallback metronome on original tempo even if written chart tempo stays changed",()=>{
+  const chart={tempo:180,detected_tempo:120,duration:2,bars:[{start:0}]};
+  const m=load(chart);
+  const ticks=()=>plain(m.collectMetronomeTicks(0,3)).map(t=>t.time);
+  m.context.state.audioPreview={tempoRate:1.5};
+  assert.deepEqual(ticks(),[0,.5,1,1.5]);
+  // resetAudioPreview restores original media URL and nulls the preview,
+  // but retains the user's written tempo for notation and exports.
+  m.context.state.audioPreview=null;
+  assert.deepEqual(ticks(),[0,.5,1,1.5]);
+});
+
+test("buffering media cancels future clicks and does not duplicate an already sounded beat on resume",()=>{
+  const voices=[];
+  const param={setValueAtTime(){},exponentialRampToValueAtTime(){}};
+  const ctx={currentTime:10,createGain:()=>({gain:param,connect(){}}),
+    createOscillator(){const voice={frequency:param,connect(){},start(t){this.when=t;},stop(t){this.cancelled=t===undefined;}};voices.push(voice);return voice;}};
+  const media={paused:false,currentTime:.4,playbackRate:1,seeking:false,readyState:2};
+  const state={metronomeEnabled:true,metronomeVolume:.5,chart:{duration:3,bars:[{start:0},{start:2}],beat_times:[0,.5,1,1.5,2,2.5]}};
+  const m=loadScript("src/renderer/metronome.js",["startMetronome","scheduleMetronomeTicks"],{
+    state,elements:{audioPlayer:media},window:{AudioContext:function(){return ctx;},setInterval:()=>1,clearInterval(){}}
+  });
+  m.startMetronome();
+  assert.equal(voices.length,0,"play requested before future media data is available");
+  media.readyState=4;m.scheduleMetronomeTicks();
+  assert.equal(voices.length,1);assert.equal(voices[0].when,10.1);
+  media.readyState=2;ctx.currentTime=10.02;m.scheduleMetronomeTicks();
+  assert.equal(voices[0].cancelled,true);
+  assert.equal(voices.length,1,"no new clicks while waiting");
+  media.readyState=4;ctx.currentTime=11;m.scheduleMetronomeTicks();
+  assert.equal(voices.length,2);assert.equal(voices[1].when,11.1);
+  media.readyState=2;media.currentTime=.505;ctx.currentTime=11.105;m.scheduleMetronomeTicks();
+  media.readyState=4;ctx.currentTime=12;m.scheduleMetronomeTicks();
+  assert.equal(voices.length,2,"a sounded beat remains marked through a stall");
+});
+
+test("transport rate changes retime queued clicks but do not replay the immediately preceding sounded click",()=>{
+  const voices=[];const param={setValueAtTime(){},exponentialRampToValueAtTime(){}};
+  const ctx={currentTime:10,createGain:()=>({gain:param,connect(){}}),
+    createOscillator(){const voice={frequency:param,connect(){},start(t){this.when=t;},stop(t){this.cancelled=t===undefined;}};voices.push(voice);return voice;}};
+  const media={paused:false,currentTime:.4,playbackRate:1,readyState:4};
+  const state={metronomeEnabled:true,metronomeVolume:.5,playbackRate:1,stemPlayers:[],chart:{duration:3,bars:[{start:0}],beat_times:[0,.5,1,1.5]}};
+  const elements=new Proxy({audioPlayer:media},{get:(o,k)=>o[k] ||= {}});
+  const m=loadScript("src/renderer/metronome.js",["startMetronome","scheduleMetronomeTicks","resetMetronomeSchedule","cancelPendingMetronomeTicks"],{
+    state,elements,window:{AudioContext:function(){return ctx;},setInterval:()=>1,clearInterval(){}}
+  });
+  const {applyPlaybackRate}=loadScript("src/renderer/shell.js",["applyPlaybackRate"],{
+    state,elements,resetMetronomeSchedule:m.resetMetronomeSchedule,cancelPendingMetronomeTicks:m.cancelPendingMetronomeTicks,startMetronome:m.startMetronome
+  });
+  m.startMetronome();assert.equal(voices[0].when,10.1);
+  ctx.currentTime=10.02;media.currentTime=.42;state.playbackRate=2;applyPlaybackRate();m.scheduleMetronomeTicks();
+  assert.equal(voices[0].cancelled,true);assert.ok(Math.abs(voices[1].when-10.06)<1e-8);
+  ctx.currentTime=10.065;media.currentTime=.51;state.playbackRate=1;applyPlaybackRate();m.scheduleMetronomeTicks();
+  assert.equal(voices.length,2,"a rate change must preserve the recently sounded click");
+});
+
+test("measured pickup pulse is not accented by a missing saved bar anchor",()=>{
+  const chart={tempo:120,duration:3,beat_times:[0,.5,1,1.5,2,2.5],bars:[{start:null},{start:1},{start:2.5}]};
+  const ticks=plain(load(chart).collectMetronomeTicks(0,4));
+  assert.deepEqual(ticks.filter(t=>t.accented).map(t=>t.time),[1,2.5]);
+});
+
+test("volume changes cancel queued old-gain clicks and can restore a click before its beat",()=>{
+  const voices=[];const param={setValueAtTime(){},exponentialRampToValueAtTime(){}};
+  const ctx={currentTime:10,createGain:()=>({gain:param,connect(){}}),
+    createOscillator(){const voice={frequency:param,connect(){},start(t){this.when=t;},stop(t){this.cancelled=t===undefined;}};voices.push(voice);return voice;}};
+  const media={paused:false,currentTime:.4,playbackRate:1,readyState:4};
+  const state={metronomeEnabled:true,metronomeVolume:.5,chart:{duration:3,bars:[{start:0}],beat_times:[0,.5,1,1.5]}};
+  const elements=new Proxy({audioPlayer:media},{get:(o,k)=>o[k] ||= {}});
+  const m=loadScript("src/renderer/metronome.js",["startMetronome","setMetronomeVolume"],{
+    state,elements,window:{AudioContext:function(){return ctx;},setInterval:()=>1,clearInterval(){}}
+  });
+  m.startMetronome();assert.equal(voices.length,1);assert.equal(voices[0].when,10.1);
+  ctx.currentTime=10.02;media.currentTime=.42;m.setMetronomeVolume(0);
+  assert.equal(voices[0].cancelled,true,"mute should stop the future audible oscillator");
+  assert.equal(voices.length,1);
+  ctx.currentTime=10.04;media.currentTime=.44;m.setMetronomeVolume(.3);
+  assert.equal(voices.length,2,"restore volume before the scheduled beat");
+  assert.ok(Math.abs(voices[1].when-10.1)<1e-8);
+});
+
+test("malformed blank and boolean bar anchors never become source-time zero in any mode",()=>{
+  const chart={tempo:120,duration:3,beat_times:[0,.5,1,1.5,2,2.5],bars:[
+    {start:false},{start:" "},{start:null},{start:"1",time_signature:"2/4"},{start:2,time_signature:"2/4"}]};
+  const m=load(chart);const ticks=()=>plain(m.collectMetronomeTicks(0,4));
+  assert.deepEqual(ticks().filter(t=>t.accented).map(t=>t.time),[1,2]);
+  m.context.state.metronomeRate="bar";
+  assert.deepEqual(ticks().map(t=>t.time),[1,2]);
+  m.context.state.metronomeRate="beat";chart.beat_times=[];
+  assert.deepEqual(ticks().map(t=>t.time),[1,1.5,2,2.5]);
+});
