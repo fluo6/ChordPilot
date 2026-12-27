@@ -7,13 +7,13 @@ function stopStemSeekCheck() {
   stemSeekTimer = null;
 }
 
-function settleStemSeek() {
+function settleStemSeek({ afterStart = false } = {}) {
   stopStemSeekCheck();
   const master = elements.audioPlayer;
-  if (master.paused || !state.stemPlayers.length || isSourcePlaybackMode()) {
-    syncStemTimes({ isSeek: true });
-    return;
-  }
+  if (!state.stemPlayers.length || isSourcePlaybackMode()) return;
+  // A native scrub has no timeline click to clear any drift correction.
+  if (!afterStart) syncStemTimes({ isSeek: true });
+  if (master.paused) return;
   // On Windows a decoder can report "seeked" and then hold its clock
   // for several hundred ms. Check actual progress until playback settles.
   const until = Date.now() + 1600;
@@ -54,7 +54,10 @@ function clearStems({ preserveMasterMute = false } = {}) {
   state.soloStem = null;
   state.useStemMixPlayback = false;
   state.stemMixMemory = null;
-  if (!preserveMasterMute) elements.audioPlayer.muted = false;
+  if (!preserveMasterMute) {
+    elements.audioPlayer.muted = false;
+    state.previewStemWarning = null;
+  }
   renderTableStemMixer();
 }
 
@@ -178,7 +181,9 @@ function restrictedStemSetting(mode, setting) {
 // selected solo, mixed component, base mute or custom gain cannot use a full mix.
 function missingRestrictedMixLanes() {
   const mix=stemMixSnapshot();
-  if (!mix.active) return [];
+  // The consolidated analysis panel honors saved restrictions even on
+  // older sessions whose explicit mixer activation flag is false.
+  if (isSourcePlaybackMode()) return [];
   return [...mix.players].filter(([name,pref]) =>
     !state.stemPlayers.some(player=>player.stem.name===name) &&
     restrictedStemSetting(mix.laneModes.get(name),pref)).map(([name])=>name);
@@ -260,11 +265,16 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
   const removedSolo = previousMix.active && validSoloId(previousMix.soloStem) && !lanes.has(previousMix.soloStem);
   if (!hasCompletePreviewStems(stems.filter(StemManifest.usable), previewStems)) {
     if (removedSolo || (activePreviewSolo && lanes.has(previousMix.soloStem))) state.soloStem = previousMix.soloStem;
-    appendLog?.(state.soloStem
-      ? "stems: selected preview take unavailable; full mix kept muted"
-      : "stems: using transposed preview mix because matching preview stems are unavailable");
+    const warning = state.previewStemWarning;
+    if (warning?.preview !== state.audioPreview || warning?.bundle !== stemsResult || warning?.solo !== state.soloStem) {
+      appendLog?.(state.soloStem
+        ? "stems: selected preview take unavailable; full mix kept muted"
+        : "stems: using transposed preview mix because matching preview stems are unavailable");
+      state.previewStemWarning = {preview: state.audioPreview, bundle: stemsResult, solo: state.soloStem};
+    }
     return false;
   }
+  state.previewStemWarning = null;
 
   const seen = new Set();
   stems.forEach((sourceStem) => {
@@ -314,6 +324,10 @@ function createStemPlayers(stemsResult, previousMix = stemMixSnapshot()) {
     state.soloStem = previousMix.soloStem;
   } else if (state.audioPreview && previousMix.soloStem) {
     state.stemMixMemory.previewOmittedSolo = true;
+  }
+  for (const player of state.stemPlayers) {
+    player.audio.volume = Math.max(0, Math.min(1, player.volume * (state.masterVolume ?? 1)));
+    setPlayerPlaybackRate(player, Number(state.playbackRate) || 1);
   }
   renderTableStemMixer();
   return state.stemPlayers.length > 0;
@@ -365,7 +379,7 @@ function ensureStemPlayersForTimeline(stemsResult) {
   const created = createStemPlayers(stemsResult);
   // A zero-player rebuild still has to arm the saved mix restrictions.
   // renderTimeline only reapplies the mix when a playable lane exists.
-  if (!created) applyStemMix();
+  if (!created) applyStemMix({ redraw: true });
   return created;
 }
 
@@ -376,7 +390,7 @@ function renderStems(stemsResult) {
     // Fast reanalysis or a failed replacement can omit the whole bundle.
     // Keep the explicit audition silent until the user clears it.
     createStemPlayers({ ok: true, stems: [] }, previousMix);
-    renderTimeline();
+    renderTimeline({ stemsReady: true });
     applyStemMix();
     return;
   }
@@ -397,10 +411,10 @@ function renderStems(stemsResult) {
   appendLog(`stems: ${stems.length} ready in arrangement lanes`);
   createStemPlayers(stemsResult);
 
-  syncStemTimes();
-  renderTimeline();
   applyMasterVolume();
   applyPlaybackRate();
+  syncStemTimes({ isSeek: true });
+  renderTimeline({ stemsReady: true });
   applyStemMix();
 }
 
@@ -449,7 +463,7 @@ function updateStemControlState(player, solo) {
   player.muteBtn?.setAttribute?.("aria-pressed", String(Boolean(player.muted)));
 }
 
-function applyStemMix() {
+function applyStemMix({ redraw = false } = {}) {
 
   const request = ++stemPlaybackRequest;
   const solo = state.soloStem;
@@ -492,6 +506,7 @@ function applyStemMix() {
 
   if (!audiblePlayers.length) {
     elements.audioPlayer.muted = hasStems || restrictedMix || Boolean(solo);
+    if (redraw) return Promise.resolve(false);
     if (solo && !state.stemPlayers.some(player => player.stem.name === solo) && typeof appendLog === "function") {
       appendLog(`stems: ${stemLaneLabel(solo)} unavailable; prepare stems again or select another lane. Full mix kept muted.`);
     } else if (!hasStems && restrictedMix && typeof appendLog === "function") {
@@ -502,8 +517,13 @@ function applyStemMix() {
 
   // Keep the source muted while stem mix is starting to prevent double playback / phasing.
   elements.audioPlayer.muted = true;
-  const starting = audiblePlayers.some(player => player.audio.paused);
-  return Promise.all(audiblePlayers.map(async (player) => {
+  // Calling play() at EOF restarts a shorter recording from zero. Keep
+  // that lane silent until the user seeks back inside its duration.
+  const inRange = audiblePlayers.filter(({audio}) =>
+    !Number.isFinite(audio.duration) || elements.audioPlayer.currentTime < audio.duration);
+  if (!inRange.length) return Promise.resolve(false);
+  const starting = inRange.some(player => player.audio.paused);
+  return Promise.all(inRange.map(async (player) => {
     // A mixer change must not hard-seek lanes that are already playing.
     // Newly started lanes still align immediately to the master clock.
     syncStemTime(player, { isSeek: player.audio.paused !== false });
@@ -521,7 +541,7 @@ function applyStemMix() {
     elements.audioPlayer.muted = stemStarted || restrictedMix || Boolean(solo);
     // Starting from pause or soloing a new lane can stall its decoder without
     // producing another seeked event on the master.
-    if (starting && stemStarted) settleStemSeek();
+    if (starting && stemStarted) settleStemSeek({ afterStart: true });
     if (!stemStarted && solo && state.soloStem === solo &&
         audiblePlayers.some(player => player.stem.name === solo && player.audio.error)) {
       if (typeof appendLog === "function") {
@@ -596,9 +616,20 @@ function syncStemTimes({ isSeek = false } = {}) {
     return;
   }
   state.stemPlayers.forEach((player) => {
-    if (isStemAudible(player)) {
-      syncStemTime(player, { isSeek });
+    if (!isStemAudible(player)) return;
+    const { audio } = player;
+    // Seeking clears HTMLMediaElement.ended, but does not resume playback.
+    // Leave a shorter file parked at its end until it is in range again.
+    if (audio.ended) {
+      if (!isSeek || elements.audioPlayer.currentTime >= audio.duration) return;
+      audio.currentTime = elements.audioPlayer.currentTime;
+      syncStemTime(player, { isSeek: true });
+      if (!elements.audioPlayer.paused && !isSourcePlaybackMode() && !audio.muted && !audio.error) {
+        audio.play().catch(() => {});
+      }
+      return;
     }
+    syncStemTime(player, { isSeek });
   });
 }
 

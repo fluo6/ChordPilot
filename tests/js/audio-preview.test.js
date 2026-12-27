@@ -411,6 +411,19 @@ for (const solo of ["bass", "piano", "horn"]) {
   });
 }
 
+test("preview reset stops old clocks and loads the replacement before setting source time", () => {
+  const f = previewSession(), order = [];
+  f.state.audioPreview = {tempoRate: 1.5};
+  Object.assign(f.master, {currentTime: 3, paused: false,
+    load() { order.push("load"); this.currentTime = 0; },
+    play() { order.push(this.currentTime); return Promise.resolve(); }});
+  Object.assign(f.api.context, {pauseStems: () => order.push("pause lanes"),
+    stopMetronome: () => order.push("stop clicks"),
+    renderStems: () => assert.equal(f.master.paused, true)});
+  f.api.resetAudioPreview();
+  assert.deepEqual(order, ["pause lanes", "stop clicks", "load", 4.5]);
+});
+
 test("resetAudioPreview rebuilds stems and arms mute before resuming playback", () => {
   const f = previewSession();
   f.open("song.wav");

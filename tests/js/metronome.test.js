@@ -28,6 +28,19 @@ test("meter and tempo values are parsed and clamped", () => {
   assert.equal(load(null, { time: "3/4", tempo: "60" }).metronomeBeatsPerBar(), 3);
 });
 
+test("fallback ticks stay on the recording clock through a tempo preview and pickup", () => {
+  const m = load({tempo: 180, detected_tempo: 120, duration: 1.5,
+    bars: [{start: 0, pickup_beats: 1}, {start: .5}]});
+  m.context.state.audioPreview = {tempoRate: 1.5};
+  const ticks = () => plain(m.collectMetronomeTicks(0, 3)).map(t => [t.time, t.accented]);
+  assert.deepEqual(ticks(), [[0, false], [.5, true], [1, false]]);
+  m.context.state.chart.bars = [];
+  assert.deepEqual(ticks(), [[0, true], [.5, false], [1, false]]);
+  delete m.context.state.chart.duration;
+  m.context.elements.audioPlayer.duration = 1;
+  assert.deepEqual(ticks(), [[0, true], [.5, false], [1, false]]);
+});
+
 test("grid ticks include boundaries and accent each bar", () => {
   const m = load(null);
   assert.deepEqual(plain(m.collectGridMetronomeTicks(0.4, 2.1, 0.5, 4)), [

@@ -172,7 +172,8 @@ test('legacy Song route normalizes at the shared route boundary',()=>{
 
 test('native session payload saves and restores edited notes and the original musical fields',()=>{
   const e=environment();e.context.updateSongDetailsNotes('Reviewed the bridge');
-  Object.assign(e.elements,{analysisModeInput:{value:'fast'},audioPlayer:{currentTime:12,removeAttribute(){}},
+  Object.assign(e.elements,{analysisModeInput:{value:'fast'},audioPlayer:{currentTime:12,paused:false,
+    pause(){this.paused=true;},load(){this.currentTime=0;},removeAttribute(){}},
     arrangementKeyInput:{},analyzeBtn:{},navItems:[]});
   Object.assign(e.elements.titleInput,{value:'Edited title'});e.elements.keyInput.value='C';e.elements.tempoInput.value='90';e.elements.timeInput.value='3/4';
   Object.assign(e.context,{studyCopy:v=>v,collectAnalysisOptions:()=>({}),chartBarsPerLine:()=>4,
@@ -185,6 +186,7 @@ test('native session payload saves and restores edited notes and the original mu
   extract('shell.js','renderMeta','\nfunction createInput');
   extract('shell.js','setEditorPanel','\nfunction openEditorPanel');
   e.context.openEditorPanel=name=>{e.context.setEditorPanel(name);e.state.currentView='song';};
+  extract('actions.js','stopMasterTransport','\nfunction startProjectWithAudio');
   extract('actions.js','buildSessionPayload','\nasync function saveSession');
   extract('actions.js','restoreSessionPayload','\nasync function openSession()');
   const saved=JSON.parse(JSON.stringify(e.context.buildSessionPayload()));
@@ -198,6 +200,8 @@ test('native session payload saves and restores edited notes and the original mu
   e.context.restoreSessionPayload({ ...saved, audio: null, ui: { currentTime: 7 } });
   assert.equal(e.context.buildSessionPayload().ui.currentTime, 7);
   e.context.restoreSessionPayload({ ...saved, audio: { ...saved.audio, url: "song.wav" } });
+  assert.equal(e.elements.audioPlayer.paused, true);
+  assert.equal(e.elements.audioPlayer.currentTime, 12);
   e.elements.audioPlayer.currentTime = 3;
   assert.equal(e.context.buildSessionPayload().ui.currentTime, 3);
 });

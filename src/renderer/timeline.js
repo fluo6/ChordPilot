@@ -4,7 +4,7 @@ function focusTimelineTransport(event) {
   if (event.detail > 0) elements.timelineViewport.focus({ preventScroll: true });
 }
 
-function renderTimeline() {
+function renderTimeline({ stemsReady = false } = {}) {
   state.missingSoloControl = null;
   elements.chordLane.innerHTML = "";
   elements.lyricLane.innerHTML = "";
@@ -22,9 +22,8 @@ function renderTimeline() {
   }
 
   const stems = state.chart.stems?.ok && Array.isArray(state.chart.stems.stems) ? state.chart.stems.stems : [];
-  if (typeof ensureStemPlayersForTimeline === "function") {
-    ensureStemPlayersForTimeline(state.chart.stems);
-  }
+  const created = !stemsReady && typeof ensureStemPlayersForTimeline === "function"
+    && ensureStemPlayersForTimeline(state.chart.stems);
   const extraStems = Array.isArray(state.chart.stems?.extra_stems) ? state.chart.stems.extra_stems : [];
   const extraCount = new Set(extraStems.filter(StemManifest.usable).map(stem => stem.name)).size;
   const extraLabel = extraCount ? ` (+${extraCount} extra)` : "";
@@ -71,8 +70,9 @@ function renderTimeline() {
 
   updateTimelineSelection();
   updatePlayhead();
-  if (state.stemPlayers.length) {
-    applyStemMix();
+  if (created) applyStemMix();
+  else if (!stemsReady) {
+    for (const player of state.stemPlayers) updateStemControlState(player, state.soloStem);
   }
 }
 

@@ -47,6 +47,88 @@ for (const [label, muted, volume, active, blocked] of [
     assert.equal(elements.audioPlayer.muted, false);
   });
 }
+test("a backward seek resumes only the audible ended lane and clears temporary rate drift", async () => {
+  const {api, state, elements} = renderer({setInterval: () => 1, clearInterval() {}});
+  api.createStemPlayers(fixture());
+  state.soloStem = "bass";
+  Object.assign(elements.audioPlayer, {paused: false, currentTime: 2, playbackRate: .8});
+  const bass = get(state, "bass").audio;
+  Object.assign(bass, {currentTime: 4, duration: 4, ended: true, playbackRate: .84});
+  api.settleStemSeek();
+  assert.equal(bass.paused, false);
+  assert.equal(bass.currentTime, 2);
+  assert.equal(bass.playbackRate, .8);
+  assert.equal(get(state, "other").audio.paused, true);
+  bass.playbackRate = .77;
+  api.settleStemSeek();
+  assert.equal(bass.playbackRate, .8);
+});
+
+test("reapplying a solo beyond its duration cannot replay it from zero or expose the master", async () => {
+  const {api, state, elements} = renderer();
+  api.createStemPlayers(fixture());
+  state.soloStem = "bass";
+  elements.audioPlayer.paused = false;
+  const bass = get(state, "bass").audio;
+  Object.assign(bass, {currentTime: 4, duration: 4, ended: true});
+  await api.applyStemMix();
+  assert.equal(bass.paused, true);
+  assert.equal(elements.audioPlayer.muted, true);
+  elements.audioPlayer.currentTime = 1;
+  api.settleStemSeek();
+  assert.equal(bass.paused, false);
+  api.clearStems();
+});
+
+test("rendering a live mixer starts each lane once at its saved gain", () => {
+  const {api, state, elements} = renderer({setInterval: () => 1, clearInterval() {}});
+  const starts = [];
+  api.context.Audio.prototype.play = function () {
+    starts.push(this.volume);
+    this.paused = false;
+    return Promise.resolve();
+  };
+  api.context.renderTimeline = options => {
+    if (!options?.stemsReady) api.applyStemMix();
+  };
+  state.masterVolume = .5;
+  elements.audioPlayer.paused = false;
+  api.renderStems(fixture());
+  assert.deepEqual(starts, [.4, .4, .4, .4]);
+  api.clearStems();
+});
+
+test("timeline-only construction initializes both base and extra players before play", () => {
+  const {api, state} = renderer();
+  Object.assign(state, {masterVolume: .5, playbackRate: .75});
+  api.ensureStemPlayersForTimeline(fixture([stem("piano")]));
+  for (const p of state.stemPlayers) {
+    assert.equal(p.audio.volume, .4);
+    assert.equal(p.audio.playbackRate, .75);
+  }
+});
+
+test("unavailable saved gain has a reset even in the consolidated analysis panel", async () => {
+  const {api, state, elements} = renderer();
+  Object.assign(state, {currentView: "song", editorPanel: "analysis"});
+  const bundle = {ok: true, stems: [stem("bass", false)]};
+  api.restoreStemMixer({version: 1, active: false, lanes: [{id: "bass", muted: false, volume: .4}]}, bundle);
+  api.ensureStemPlayersForTimeline(bundle);
+  assert.equal(elements.audioPlayer.muted, true);
+  assert.deepEqual(plain(api.context.missingRestrictedMixLanes()), ["bass"]);
+  assert.equal(api.context.clearMissingMixRestriction("bass"), true);
+  assert.equal(elements.audioPlayer.muted, false);
+});
+
+test("redrawing an incomplete preview reports the same omission only once", () => {
+  const {api, state} = renderer(), logs = [], bundle = fixture();
+  api.context.appendLog = message => logs.push(message);
+  state.audioPreview = {tempoRate: 1.25};
+  api.ensureStemPlayersForTimeline(bundle);
+  api.ensureStemPlayersForTimeline(bundle);
+  assert.equal(logs.length, 1);
+});
+
 test("after master seek, recover a late decoder without disturbing paused or muted lanes", async () => {
   let tick;
   const {api, state, elements} = renderer({

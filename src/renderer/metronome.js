@@ -12,7 +12,11 @@ function metronomeBeatsPerBar() {
 }
 
 function metronomeSecondsPerBeat() {
-  const tempo = Math.max(30, Math.min(260, Number(state.chart?.tempo || elements.tempoInput?.value) || 120));
+  // The scheduler converts recording seconds to preview seconds once.
+  const previewRate = Number(state.audioPreview?.tempoRate) || 1;
+  const target = Number(state.chart?.tempo || elements.tempoInput?.value) || 120;
+  const source = state.audioPreview && Number(state.chart?.detected_tempo || state.chart?.native_tempo);
+  const tempo = Math.max(30, Math.min(260, source || target / previewRate));
   return 60 / tempo;
 }
 
@@ -210,7 +214,8 @@ function collectMetronomeTicks(startTime, endTime) {
   const beatsPerBar = metronomeBeatsPerBar();
   const bars = Array.isArray(state.chart?.bars) ? state.chart.bars : [];
   const barOnly = state.metronomeRate === "bar";
-  const duration = Number(state.chart?.duration) || Infinity;
+  const mediaEnd = Number(elements.audioPlayer?.duration) * (Number(state.audioPreview?.tempoRate) || 1);
+  const duration = Number(state.chart?.duration) || mediaEnd || Infinity;
   if (barOnly && bars.length) {
     return bars.filter(bar => !bar.pickup_beats && bar.start != null).map(bar => Number(bar.start))
       .filter(time => Number.isFinite(time) && time >= 0 && time >= startTime && time <= endTime && time < duration)
@@ -227,7 +232,7 @@ function collectMetronomeTicks(startTime, endTime) {
   }
   if (!bars.length) {
     const ticks = collectGridMetronomeTicks(startTime, endTime, secondsPerBeat, beatsPerBar);
-    return barOnly ? ticks.filter(tick => tick.accented && tick.time < duration) : ticks;
+    return ticks.filter(tick => tick.time < duration && (!barOnly || tick.accented));
   }
 
   const ticks = [];
@@ -243,10 +248,10 @@ function collectMetronomeTicks(startTime, endTime) {
     }
     for (let beat = 0; beat < beatsPerBar; beat += 1) {
       const time = barStart + beat * secondsPerBeat;
-      if (time >= startTime && time <= endTime && time < barEnd - 0.015) {
+      if (time >= startTime && time <= endTime && time < barEnd - 0.015 && time < duration) {
         ticks.push({
           time,
-          accented: beat === 0,
+          accented: beat === 0 && !bar.pickup_beats,
           key: `bar:${barIndex}:${beat}:${time.toFixed(3)}`
         });
       }
