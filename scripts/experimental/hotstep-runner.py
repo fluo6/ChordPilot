@@ -110,6 +110,10 @@ def run(engine, source):
     source=Path(source).resolve()
     if not source.is_file():
         raise RunnerError("Use a readable local audio recording.")
+    # Reject bad host settings before decoding a potentially long recording.
+    batch=os.environ.get("CHORDPILOT_HOTSTEP_DETTATO_BATCH") if engine=="dettato" else None
+    if batch is not None and (len(batch)!=1 or batch not in "12345678"):
+        raise RunnerError("CHORDPILOT_HOTSTEP_DETTATO_BATCH must be an integer from 1 to 8.")
     with tempfile.TemporaryDirectory(prefix="chordpilot-hotstep-") as tmp:
         work=Path(tmp)
         audio=_prepare_audio(source,work)
@@ -137,10 +141,13 @@ def run(engine, source):
             models=configured("CHORDPILOT_HOTSTEP_DETTATO_MODELS",directory=True)
             # The four model subdirectories are read locally by the tool.
             # No MIDI file is published; only final JSONL facts are returned.
+            argv=[exe,"--dettato-model",models,"--transcribe",audio,
+                  "--out",work/"temporary.mid","--jsonl","--device","auto"]
+            if batch:
+                argv.extend(["--dettato-batch",batch])
             events=work/"events.jsonl"
             with events.open("wb") as output:
-                execute([exe,"--dettato-model",models,"--transcribe",audio,
-                         "--out",work/"temporary.mid","--jsonl","--device","auto"],work,output)
+                execute(argv,work,output)
             return read_output(events)
         if engine=="moss-music-8b":
             exe=configured("CHORDPILOT_HOTSTEP_ACE_CAPTION",executable=True)

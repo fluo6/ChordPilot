@@ -30,4 +30,11 @@ class ChordFormerLabTests(unittest.TestCase):
         for raw,want in expected.items():
             self.assertEqual(r.from_harte(raw),want,raw)
 
+    def test_actual_full_dictionary_thirteenth_with_ninth_and_no_eleventh(self):
+        r=load()
+        rows=r.lab_segments("0 1 C:9(13)/b7\n1 2 F#:maj9(13)/3\n2 3 Bb:maj9(13)/5\n",3)
+        self.assertEqual([x["chord"] for x in rows],["C13/Bb","F#maj13/Bb","Bbmaj13/F"])
+        for symbol in ("C:9(13,b9)","C:maj9(b13)","C:min9(13)","C:9(11,13)","C:maj9(11,13)","C:9(13,#11)"):
+            with self.assertRaises(ValueError):r.from_harte(symbol)
+
 if __name__=="__main__": unittest.main()

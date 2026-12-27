@@ -1284,6 +1284,32 @@ function deleteBar() {
   renderBars();
 }
 
+// The model splits each sustain at barlines. A later attack of the same
+// pitch can separate its fragments in time order. Reassemble by source
+// identity before the exporters resolve those overlapping notes.
+function joinReviewedBassFragments(bars) {
+  let previous = new Map();
+  for (const bar of bars) {
+    const current = new Map();
+    bar.bass_events = bar.bass_events.filter(note => {
+      if (!Number.isInteger(note.midi) || !Number.isFinite(note.attack_start) ||
+          !Number.isFinite(note.start) || !Number.isFinite(note.end) || note.end <= note.start) return true;
+      const key = note.midi + ':' + note.attack_start;
+      const prior = previous.get(key);
+      if (prior && prior.end === bar.start && note.start === bar.start &&
+          !prior.reviewed_end && !note.reviewed_start) {
+        prior.end = note.end;
+        prior.reviewed_end = note.reviewed_end;
+        current.set(key, prior);
+        return false;
+      }
+      if (note.start === note.attack_start) current.set(key, note);
+      return true;
+    });
+    previous = current;
+  }
+}
+
 function midiExportData(chart, track = 'all') {
   // Large saved charts can contain model arrays and local paths. Send only
   // the chart clock and note tracks needed for this export.
@@ -1331,7 +1357,7 @@ function midiExportData(chart, track = 'all') {
   const suffix = [allEdits ? 'with edits' : bassEdits ? 'bass edits' : drumEdits ? 'drum edits' : melodyEdits ? 'melody edits' : '',
     withAccompaniment ? 'generated accompaniment' : ''].filter(Boolean).join(' + ');
   const concertOffset = Number.isInteger(chart.key_offset) ? chart.key_offset : 0;
-  return {
+  const projection = {
     title: suffix ? `${chart.title || 'Chord chart'} - ${suffix}` : chart.title, tempo: chart.tempo, time_signature: chart.time_signature,
     midi_track: selection, beat_times: chart.beat_times || [],
     ...(withAccompaniment ? {accompaniment_events: chart.bars.flatMap((bar,index) =>
@@ -1357,6 +1383,8 @@ function midiExportData(chart, track = 'all') {
     drums: {ok: wants('drums') && chart.drums?.ok === true, events: wants('drums') ? events(drumEvents,['time','instrument']) : []},
     melody: {ok: wants('melody') && chart.melody?.ok === true, events: wants('melody') ? events(melodyEvents,['start','end','midi']) : []}
   };
+  if (bassEdits && chart.bass_transcription?.engine === 'dettato') joinReviewedBassFragments(projection.bars);
+  return projection;
 }
 
 // Explicit reviewed score exports use the same source-clock projection and

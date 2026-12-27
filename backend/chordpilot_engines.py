@@ -239,7 +239,8 @@ def normalize_chord(value):
     suffix = suffix.lstrip(":")
     # SheetSage parenthesized tension spelling, retaining actual alterations.
     suffix = {"maj7(9)":"maj9","m7(9)":"m9","7(9)":"9","7(13)":"13",
-              "maj7(13)":"maj13","m(maj7)":"mmaj7","m(maj9)":"mmaj9",
+              "maj7(13)":"maj13","9(13)":"13","maj9(13)":"maj13",
+              "m(maj7)":"mmaj7","m(maj9)":"mmaj9",
               "7(9,13)":"13","7(11)":"11","m7(11)":"m11",
               "maj7(#11)":"maj7#11","7(b9,#11)":"7b9#11","7(#9,#11)":"7#9#11",
               "7(13,b9)":"13b9","7(b9,13)":"13b9","min":"m","min7":"m7",
