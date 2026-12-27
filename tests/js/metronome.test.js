@@ -21,6 +21,17 @@ function load(chart, inputs = {}) {
   });
 }
 
+test("rate changes before audio setup tolerate an unavailable metronome starter", () => {
+  const state = { playbackRate: 1.25, stemPlayers: [] };
+  const elements = new Proxy({ audioPlayer: {} }, { get: (o, k) => o[k] ||= {} });
+  const { cancelPendingMetronomeTicks } = loadScript("src/renderer/metronome.js",
+    ["cancelPendingMetronomeTicks"], { state, elements });
+  const { applyPlaybackRate } = loadScript("src/renderer/shell.js", ["applyPlaybackRate"],
+    { state, elements, cancelPendingMetronomeTicks });
+  applyPlaybackRate();
+  assert.equal(elements.audioPlayer.playbackRate, 1.25);
+});
+
 test("meter and tempo values are parsed and clamped", () => {
   assert.equal(load({ time_signature: "7/8", tempo: 240 }).metronomeBeatsPerBar(), 7);
   assert.equal(load({ time_signature: "20/4", tempo: 400 }).metronomeBeatsPerBar(), 16);

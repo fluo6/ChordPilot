@@ -139,6 +139,7 @@ function setMetronomeRate(value) {
 }
 
 function cancelPendingMetronomeTicks() {
+  if (!metronomeContext) return;
   // Preserve already sounded ticks, but cancel queued ones when rate changes or media stalls.
   for (const [key, tick] of metronomeScheduledTicks) {
     if (tick.startTime > metronomeContext.currentTime) {

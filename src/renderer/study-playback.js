@@ -29,15 +29,16 @@ async function playStudySelection({ loop = false } = {}) {
   }
   // Match the range analyser's distinct-source requirement: otherwise two
   // lane names relinked to one recording audibly double it during preview.
-  const urls = new Set(), paths = new Set();
+  const urls = new Set(), paths = new Set(), ids = new Set();
   for (const name of draft.sources) {
-    const { url, path } = sources[name];
-    if (urls.has(url) || (path && paths.has(path))) {
+    const { url, path, id } = sources[name];
+    if (urls.has(url) || (path && paths.has(path)) || (id && ids.has(id))) {
       setStudyMessage("Selected lanes reference the same audio. Choose distinct sources.");
       return false;
     }
     urls.add(url);
     if (path) paths.add(path);
+    if (id) ids.add(id);
   }
   elements.audioPlayer.pause(); pauseStems(); stopMetronome();
   const range = [draft.start, draft.end];

@@ -959,7 +959,7 @@ function applyPlaybackRate() {
   state.stemPlayers.forEach((player) => setMediaPlaybackRate(player.audio, rate));
   if (typeof cancelPendingMetronomeTicks === "function") {
     cancelPendingMetronomeTicks();
-    startMetronome();
+    if (typeof startMetronome === "function") startMetronome();
   }
 }
 

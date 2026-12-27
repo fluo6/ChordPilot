@@ -1895,6 +1895,17 @@ test("aborting an in-flight backend call terminates the child and rejects with A
   assert.equal(killed,true);
 });
 
+test("a late cancellation never signals a completed backend's old PID", t => {
+  const cp = require("node:child_process");
+  const { signalManagedChild } = require("../../src/runtime/managed-child");
+  const child = Object.create(cp.ChildProcess.prototype);
+  const taskkill = t.mock.method(cp, "spawnSync", () => ({ status: 0 }));
+  Object.assign(child, { pid: 123, exitCode: 0, signalCode: null, kill: t.mock.fn() });
+  signalManagedChild(child);
+  assert.equal(taskkill.mock.callCount(), 0);
+  assert.equal(child.kill.mock.callCount(), 0);
+});
+
 test("cancelling analysis releases the runner started by the backend, not just its parent", {timeout:12_000}, async t=>{
   const {root,services}=makeServices(t,{pythonCandidates:[{
     command:process.execPath,

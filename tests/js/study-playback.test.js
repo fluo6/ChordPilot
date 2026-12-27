@@ -385,6 +385,7 @@ test("cancellation or take replacement during final-release recovery cannot rest
 test("Passage Lab does not double the same relinked source under two lane names", async () => {
   for (const pair of [
     [{url:"file:///kit.wav"}, {url:"file:///kit.wav"}],
+    [{url:"blob:a",id:"shared-take"}, {url:"blob:b",id:"shared-take"}],
     [{url:"blob:a",path:"/kits/shared.wav"}, {url:"blob:b",path:"/kits/shared.wav"}]
   ]) {
     const env=setup();
