@@ -90,15 +90,19 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
     : ['bass','melody'].includes(kind) ? {start:Number(event.start),end:Number(event.end),midi:typeof event.midi==='number'||typeof event.midi==='string'&&event.midi.trim()?Number(event.midi):NaN,attack_start:Number(event.start),manual:true}
       : {start:Number(event.start),end:Number(event.end),chord:String(event.chord || '').trim(),manual:true,evidence_stale:true});
   clean.sort((a,b)=>(a.time ?? a.start)-(b.time ?? b.start));
-  if(['bass','melody'].includes(kind))clean.forEach(note=>{
-    const source=effectiveTranscriptionEvents(chart,bar,end,kind).find(item=>item.start===note.start && (kind==='melody'||item.midi===note.midi));
+  // Different voices can share a clipped start at a barline. Match by pitch
+  // too, or saving one voice can split a different sustained note in MIDI.
+  const polyphonic=kind==='bass' || (kind==='melody' && chart.melody?.model==='dettato');
+  const original=['bass','melody'].includes(kind) ? effectiveTranscriptionEvents(chart,bar,end,kind) : null;
+  if(original)clean.forEach(note=>{
+    const source=original.find(item=>item.start===note.start && (!polyphonic||item.midi===note.midi));
     if(source && Number.isFinite(source.attack_start))note.attack_start=source.attack_start;
     else if(source)delete note.attack_start;
     if(kind==='melody'&&source){note.continuesFromPrevious=Boolean(source.continuesFromPrevious);
       note.continuesToNext=Boolean(source.continuesToNext&&source.end===note.end);}
   });
   let previous=bar.start;
-  const bassReleases = new Map();
+  const releases = new Map();
   clean.forEach(event=>{
     const start=event.time ?? event.start;
     if(!Number.isFinite(start) || start<bar.start || start>=end) throw new Error('Onsets must be inside this bar.');
@@ -106,16 +110,16 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
       if(!['kick','snare','tom','hihat','cymbal'].includes(event.instrument)) throw new Error('Choose a supported drum class.');
     } else {
       if(!Number.isFinite(event.end) || event.end<=start || event.end>end ||
-          (kind!=='bass' && start<previous-1e-6)) throw new Error('Use positive durations inside this bar; melody and chord events must not overlap.');
+          (!polyphonic && start<previous-1e-6)) throw new Error('Use positive durations inside this bar. Classic melody and chord events must not overlap.');
       // Preserve valid imported MIDI pitches in the reviewer, even when the
       // detector or selected tuning has a narrower range. The notation layer
       // flags unplayable positions; only invalid MIDI values are rejected.
-      if(kind==='bass') {
-        if(!Number.isInteger(event.midi) || event.midi<0 || event.midi>127) throw new Error('Bass pitches must be MIDI 0–127.');
-        if(start < (bassReleases.get(event.midi) ?? bar.start)-1e-6) throw new Error('Bass notes of the same pitch must not overlap.');
-        bassReleases.set(event.midi, event.end);
+      if(original && (!Number.isInteger(event.midi) || event.midi<0 || event.midi>127))
+        throw new Error((kind==='bass'?'Bass':'Vocal')+' pitches must be MIDI 0–127.');
+      if(polyphonic) {
+        if(start < (releases.get(event.midi) ?? bar.start)-1e-6) throw new Error('Notes of the same pitch must not overlap.');
+        releases.set(event.midi, event.end);
       }
-      if(kind==='melody' && (!Number.isInteger(event.midi)||event.midi<0||event.midi>127))throw Error('Vocal pitches must be MIDI 0–127.');
       if(kind==='chords' && (!event.chord || Math.abs(start-previous)>1e-6)) throw new Error('Chords must cover the bar without gaps.');
       previous=event.end;
     }
@@ -366,6 +370,13 @@ function applyTranscriptionListenSettings() {
 
 async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   if (state.chart !== chart) return;
+  const measureEnd=()=>{
+    if(!Array.isArray(chart.bars))return end; // Embedded interval-only audition.
+    const index=chart.bars.indexOf(bar);
+    return index<0 ? null : (chart.bars[index+1]?.start ?? chart.duration ?? end);
+  };
+  // A stale button must not stop a newer audition or the main transport.
+  if(measureEnd()!==end){setStatus('The reviewed bar changed. Listen again.');return;}
   stopTranscriptionListen();
   const row = transcriptionAudioRow(chart, source);
   const ref = value => value?.url ? StemManifest.takeIdentity(value) : null;
@@ -379,18 +390,12 @@ async function listenTranscriptionBar(chart,bar,end,source='full_mix') {
   // The audition belongs to the source interval selected when the user clicked.
   // Retiming/removing the measure while media is preparing must not move that audition.
   const start=bar.start;
-  const measureEnd=()=>{
-    if(!Array.isArray(chart.bars))return end; // Embedded interval-only audition.
-    const index=chart.bars.indexOf(bar);
-    return index<0 ? null : (chart.bars[index+1]?.start ?? chart.duration ?? end);
-  };
-  const originalMeasureEnd=measureEnd();
   const player=new Audio(row.url);player.preload='auto';player.muted=true;reviewPlayer=player;
   applyTranscriptionListenSettings();
   const current = () => {
     if (reviewPlayer !== player) return false;
     if (state.chart === chart && ref(transcriptionAudioRow(chart, source)) === take) {
-      if (bar.start===start && measureEnd()===originalMeasureEnd && originalMeasureEnd!==null) return true;
+      if (bar.start===start && measureEnd()===end) return true;
       stopTranscriptionListen();setStatus('The reviewed bar changed. Listen again.');return false;
     }
     stopTranscriptionListen();setStatus('The reviewed source take changed. Listen again.');return false;

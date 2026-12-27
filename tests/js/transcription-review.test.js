@@ -437,6 +437,34 @@ test('same-pitch bass overlap is still rejected; distinct-pitch touching and rea
  assert.throws(()=>a.setTranscriptionCorrection(chart,bar,2,'melody',[{start:0,end:1,midi:60},{start:.5,end:2,midi:64}]));
 });
 
+test('dettato edits retain separate cross-bar attacks in reviewed MIDI and MusicXML',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',
+    ['setTranscriptionCorrection','transcriptionBasis','reviewedMelodyTrack']);
+  const {midiExportData,reviewedMusicxmlChart}=loadScript('src/renderer/actions.js',
+    ['midiExportData','reviewedMusicxmlChart'],review);
+  const chart={duration:6,bars:[{start:0},{start:2},{start:4}],melody:{ok:true,model:'dettato',
+    source:'full mix',events:[{start:.5,end:5,midi:60},{start:1,end:5,midi:67}]}};
+  const before=JSON.stringify(chart.melody);
+  const apply=events=>review.setTranscriptionCorrection(chart,chart.bars[1],4,'melody',events);
+  apply([{start:2,end:4,midi:67},{start:2,end:3,midi:60}]);
+  const expected=[{start:.5,end:3,midi:60},{start:1,end:5,midi:67},{start:4,end:5,midi:60}];
+  assert.deepEqual(plain(midiExportData(chart,'melody-reviewed').melody.events),expected);
+  assert.deepEqual(plain(reviewedMusicxmlChart(chart,'lead-sheet').melody.events),expected);
+  assert.throws(()=>apply([{start:2,end:4,midi:67},{start:2.5,end:3,midi:67}]),/same pitch/);
+  assert.equal(JSON.stringify(chart.melody),before);
+  assert.deepEqual(plain(midiExportData(chart,'melody').melody.events),chart.melody.events);
+});
+
+test('a stale listen button cannot interrupt playback with a removed or retimed interval',async()=>{
+  const f=listenFixture(),bar=f.chart.bars[0];
+  f.chart.bars.push({start:2});
+  await f.listenTranscriptionBar(f.chart,bar,2);
+  await f.listenTranscriptionBar(f.chart,{start:1},2);
+  await f.listenTranscriptionBar(f.chart,bar,3);
+  assert.equal(f.players.length,1);
+  assert.equal(f.players[0].paused,false);
+});
+
 test('a delayed bar audition cannot release audio after its displayed measure boundaries change',async()=>{
   let release;
   const f=listenFixture(async p=>{if(!release)await new Promise(r=>release=r);});
