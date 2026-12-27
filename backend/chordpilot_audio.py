@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from chordpilot_common import *
-from chordpilot_wav import IncompleteWav, read_complete_wav
+from chordpilot_wav import IncompleteWav, has_iso_media_header, read_complete_wav
 from chordpilot_cache import decoded_wav_cache_path, cache_key, verify_source_cache_key, file_fingerprint, verify_file_fingerprint
 
 def audio_duration(path: Path) -> float:
     # A missing legacy input can still be an editable draft. A present
     # recording that fails decoding has no trustworthy source clock.
     source_present = path.exists()
-    if path.suffix.lower() == ".wav":
+    if path.suffix.lower() == ".wav" and not has_iso_media_header(path):
         try:
             with wave.open(str(path), "rb") as handle:
                 frames = handle.getnframes()
@@ -102,7 +102,7 @@ def load_audio(path: Path, target_sr: int = 22050) -> tuple[Any, int]:
     signal = __import__("scipy.signal", fromlist=["resample_poly"])
     np = __import__("numpy")
 
-    if path.suffix.lower() == ".wav":
+    if path.suffix.lower() == ".wav" and not has_iso_media_header(path):
         log(f"audio: loading WAV {path.name}")
         # SciPy can successfully return fewer samples than the WAV header
         # promised. That is not a valid source clock for a chart or a stem.

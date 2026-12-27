@@ -957,8 +957,9 @@ function applyPlaybackRate() {
   const studyRate=typeof studyElement==="function" && studyElement("studySpeedInput");
   if(studyRate)studyRate.value=String(rate);
   state.stemPlayers.forEach((player) => setMediaPlaybackRate(player.audio, rate));
-  if (typeof resetMetronomeSchedule === "function") {
-    resetMetronomeSchedule();
+  if (typeof cancelPendingMetronomeTicks === "function") {
+    cancelPendingMetronomeTicks();
+    if (typeof startMetronome === "function") startMetronome();
   }
 }
 

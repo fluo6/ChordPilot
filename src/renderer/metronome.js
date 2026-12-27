@@ -6,8 +6,8 @@ const metronomeScheduledTicks = new Map();
 const METRONOME_INTERVAL_MS = 25;
 const METRONOME_LOOKAHEAD_SECONDS = 0.18;
 
-function metronomeBeatsPerBar() {
-  const beats = Number(String(state.chart?.time_signature || elements.timeInput?.value || "4/4").split("/")[0]);
+function metronomeBeatsPerBar(bar) {
+  const beats = Number(String(bar?.time_signature || state.chart?.time_signature || elements.timeInput?.value || "4/4").split("/")[0]);
   return Math.max(1, Math.min(16, Number.isFinite(beats) ? beats : 4));
 }
 
@@ -15,7 +15,9 @@ function metronomeSecondsPerBeat() {
   // The scheduler converts recording seconds to preview seconds once.
   const previewRate = Number(state.audioPreview?.tempoRate) || 1;
   const target = Number(state.chart?.tempo || elements.tempoInput?.value) || 120;
-  const source = state.audioPreview && Number(state.chart?.detected_tempo || state.chart?.native_tempo);
+  // The written tempo can remain changed after restoring original audio.
+  // A known recording tempo is authoritative with or without a preview.
+  const source = Number(state.chart?.detected_tempo) || Number(state.chart?.native_tempo);
   const tempo = Math.max(30, Math.min(260, source || target / previewRate));
   return 60 / tempo;
 }
@@ -126,19 +128,25 @@ function setMetronomeEnabled(value) {
 
 function setMetronomeVolume(value) {
   state.metronomeVolume = Number(value);
+  cancelPendingMetronomeTicks();
   applyMetronomeSettings();
 }
 
 function setMetronomeRate(value) {
   state.metronomeRate = value === "bar" ? "bar" : "beat";
-  // Keep already sounded clicks marked when switching inside the look-behind window.
+  cancelPendingMetronomeTicks();
+  applyMetronomeSettings();
+}
+
+function cancelPendingMetronomeTicks() {
+  if (!metronomeContext) return;
+  // Preserve already sounded ticks, but cancel queued ones when rate changes or media stalls.
   for (const [key, tick] of metronomeScheduledTicks) {
     if (tick.startTime > metronomeContext.currentTime) {
       tick.oscillator?.stop();
       metronomeScheduledTicks.delete(key);
     }
   }
-  applyMetronomeSettings();
 }
 
 function resetMetronomeSchedule() {
@@ -176,6 +184,20 @@ function scheduleMetronomeTicks() {
     return;
   }
 
+  // A seeking media element may expose the requested time before the new
+  // source position is ready. Never let old (or new) look-ahead clicks sound
+  // until the seek settles.
+  if (elements.audioPlayer.seeking) {
+    resetMetronomeSchedule();
+    return;
+  }
+
+  // play may fire before data is ready, and waiting does not set paused.
+  if (elements.audioPlayer.readyState < 3) {
+    cancelPendingMetronomeTicks();
+    return;
+  }
+
   const context = ensureMetronomeContext();
   if (!context) {
     stopMetronome();
@@ -209,15 +231,25 @@ function scheduleMetronomeTicks() {
   });
 }
 
+function metronomeBarStart(bar) {
+  const value = bar?.start;
+  // Accept legacy nonempty numeric strings, but never coerce blank text,
+  // booleans or null to an apparent downbeat at source time zero.
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return NaN;
+  const time = Number(value);
+  return Number.isFinite(time) && time >= 0 ? time : NaN;
+}
+
 function collectMetronomeTicks(startTime, endTime) {
   const secondsPerBeat = metronomeSecondsPerBeat();
   const beatsPerBar = metronomeBeatsPerBar();
   const bars = Array.isArray(state.chart?.bars) ? state.chart.bars : [];
   const barOnly = state.metronomeRate === "bar";
   const mediaEnd = Number(elements.audioPlayer?.duration) * (Number(state.audioPreview?.tempoRate) || 1);
-  const duration = Number(state.chart?.duration) || mediaEnd || Infinity;
+  const chartEnd = Number(state.chart?.duration);
+  const duration = Math.min(...[chartEnd, mediaEnd].filter(time => Number.isFinite(time) && time > 0), Infinity);
   if (barOnly && bars.length) {
-    return bars.filter(bar => !bar.pickup_beats && bar.start != null).map(bar => Number(bar.start))
+    return bars.filter(bar => !bar.pickup_beats).map(metronomeBarStart)
       .filter(time => Number.isFinite(time) && time >= 0 && time >= startTime && time <= endTime && time < duration)
       .map(time => ({ time, accented: true, key: `bar-start:${time}` }));
   }
@@ -226,7 +258,7 @@ function collectMetronomeTicks(startTime, endTime) {
     return measured.filter((time, index) => (!barOnly || index % beatsPerBar === 0)
       && time>=0 && time>=startTime && time<=endTime && time<duration).map(time=>({
       time,
-      accented: barOnly || bars.some(bar=>!bar.pickup_beats && Math.abs(Number(bar.start)-time)<.001),
+      accented: barOnly || bars.some(bar=>!bar.pickup_beats && Math.abs(metronomeBarStart(bar)-time)<.001),
       key: `beat:${time.toFixed(3)}`
     }));
   }
@@ -237,17 +269,25 @@ function collectMetronomeTicks(startTime, endTime) {
 
   const ticks = [];
   bars.forEach((bar, barIndex) => {
-    const barStart = Number(bar.start);
+    const barStart = metronomeBarStart(bar);
     if (!Number.isFinite(barStart)) {
       return;
     }
-    const nextBarStart = Number(bars[barIndex + 1]?.start);
-    const barEnd = Number.isFinite(nextBarStart) ? nextBarStart : barStart + secondsPerBeat * beatsPerBar;
+    const meterBeats = metronomeBeatsPerBar(bar);
+    const pickup = Number(bar.pickup_beats);
+    const count = Number.isInteger(pickup) && pickup > 0 ? Math.min(pickup, meterBeats) : meterBeats;
+    const nextBarStart = metronomeBarStart(bars[barIndex + 1]);
+    // Empty measured grids use the same saved-bar subdivisions as the
+    // timeline. Fit bounded measures without inventing extra beats; the
+    // last measure uses the source tempo and is clipped to the source end.
+    const bounded = Number.isFinite(nextBarStart) && nextBarStart > barStart;
+    const barEnd = bounded ? nextBarStart : barStart + secondsPerBeat * count;
+    const period = bounded ? (barEnd - barStart) / count : secondsPerBeat;
     if (barEnd < startTime || barStart > endTime) {
       return;
     }
-    for (let beat = 0; beat < beatsPerBar; beat += 1) {
-      const time = barStart + beat * secondsPerBeat;
+    for (let beat = 0; beat < count; beat += 1) {
+      const time = barStart + beat * period;
       if (time >= startTime && time <= endTime && time < barEnd - 0.015 && time < duration) {
         ticks.push({
           time,

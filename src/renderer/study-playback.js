@@ -27,6 +27,19 @@ async function playStudySelection({ loop = false } = {}) {
   if (!draft.sources.length || draft.sources.some((name) => !sources[name]?.url || sources[name]?.exists === false)) {
     setStudyMessage("Selected audio sources are unavailable. Prepare stems or choose Full Mix."); return false;
   }
+  // Match the range analyser's distinct-source requirement: otherwise two
+  // lane names relinked to one recording audibly double it during preview.
+  const urls = new Set(), paths = new Set(), ids = new Set();
+  for (const name of draft.sources) {
+    const { url, path, id } = sources[name];
+    if (urls.has(url) || (path && paths.has(path)) || (id && ids.has(id))) {
+      setStudyMessage("Selected lanes reference the same audio. Choose distinct sources.");
+      return false;
+    }
+    urls.add(url);
+    if (path) paths.add(path);
+    if (id) ids.add(id);
+  }
   elements.audioPlayer.pause(); pauseStems(); stopMetronome();
   const range = [draft.start, draft.end];
   const sourceNames = [...draft.sources];
@@ -40,7 +53,7 @@ async function playStudySelection({ loop = false } = {}) {
     return false;
   };
   const players = draft.sources.map((name) => {
-    const player = new Audio(sources[name].url); player.preload = "auto";
+    const player = new Audio(sources[name].url); player.preload = "auto"; player.muted = true;
     player.currentTime = range[0];
     const coversRange = () => {
       if (generation !== studyPlayback.generation) return false;
@@ -69,6 +82,17 @@ async function playStudySelection({ loop = false } = {}) {
     setStudyMessage(`Source ${sourceNames[early]} ended before the selected interval.`);
     return true;
   }
+  function canSeekTo(lane, time) {
+    if (!lane.seekable) return true;
+    for (let i = 0; i < lane.seekable.length; i++) if (lane.seekable.start(i) <= time && time <= lane.seekable.end(i)) return true;
+    return false;
+  }
+  function requireSelectionStart() {
+    // A server can advertise duration but no seekable range. Chromium can
+    // accept currentTime silently, then begin decoding at zero instead.
+    if (players.some(lane => !canSeekTo(lane, range[0]) && Math.abs(lane.currentTime - range[0]) > .08))
+      throw new Error("Source cannot seek to the selected interval.");
+  }
   async function releaseTogether() {
     // A decoder can buffer again on the second play(), after initial priming.
     // Keep every lane muted and disable boundary/drift handling until all play
@@ -78,6 +102,7 @@ async function playStudySelection({ loop = false } = {}) {
       players.forEach(player => player.pause()); return false;
     }
     if (stopEarlyEnd()) return false;
+    requireSelectionStart();
     players.forEach(player => { player.currentTime = range[0]; });
     // At a short file tail, a fast decoder may reach EOF while another
     // buffers. Seeking an ended media element does not resume playback.
@@ -106,11 +131,55 @@ async function playStudySelection({ loop = false } = {}) {
     players.forEach(player => { player.currentTime = range[0]; });
     return releaseTogether();
   }
+  // A mid-passage stall is distinct from initial/loop priming. Following an
+  // unready decoder with repeated seeks can replay or skip the entire phrase.
+  let heldAt = null;
+  function holdComparison(player) {
+    if (generation !== studyPlayback.generation || players.length < 2 || priming ||
+        player.paused || player.seeking || player.readyState >= 3 || !currentTake()) return;
+    heldAt = Math.max(range[0], Math.min(...players.map(lane => lane.currentTime)));
+    priming = true;
+    players.forEach(lane => { lane.muted = true; lane.pause(); });
+  }
+  async function resumeComparison() {
+    if (heldAt === null || generation !== studyPlayback.generation || !currentTake() ||
+        players.some(lane => lane.readyState < 3 || lane.seeking)) return;
+    const start = heldAt;
+    try {
+      // Align while *paused*: assigning currentTime can start an asynchronous
+      // seek. Let seeked/canplay finish it before any lane is released.
+      for (const lane of players) {
+        const delta = Math.abs(lane.currentTime - start);
+        if (delta <= .02) continue;
+        if (canSeekTo(lane, start)) lane.currentTime = start;
+        else if (delta > .08) throw new Error("Unseekable source.");
+      }
+      if (players.some(lane => lane.seeking || lane.readyState < 3)) return;
+      heldAt = null;
+      await Promise.all(players.map(lane => lane.play()));
+      if (generation !== studyPlayback.generation || !currentTake()) { players.forEach(lane => lane.pause()); return; }
+      if (stopEarlyEnd()) return;
+      const positions = players.map(lane => lane.currentTime);
+      if (players.some(lane => lane.paused || lane.seeking || lane.readyState < 3) || Math.max(...positions) - Math.min(...positions) > .08)
+        throw new Error("Sources no longer share a playable position.");
+      priming = false; players.forEach(lane => { lane.muted = false; });
+    } catch (_) {
+      if (generation === studyPlayback.generation) { stopStudyPlayback(); setStudyMessage("The selected sources could not resume together. Play the selection again."); }
+    }
+  }
+  players.forEach(player => {
+    player.addEventListener("waiting", () => holdComparison(player));
+    player.addEventListener("canplay", resumeComparison);
+    player.addEventListener("seeked", resumeComparison);
+  });
   const checkBoundary = () => {
     if (generation !== studyPlayback.generation) return;
     if (!currentTake() || stopEarlyEnd() || priming) return;
     if (!players.some(player => player.currentTime >= range[1] || player.ended)) return;
     if (!loop) { stopStudyPlayback(); return; }
+    try { requireSelectionStart(); } catch (error) {
+      stopStudyPlayback(); setStudyMessage(error.message); return;
+    }
     if (players.length > 1) {
       restartTogether().catch(() => { if (generation === studyPlayback.generation) { stopStudyPlayback(); setStudyMessage("Selection playback failed."); } });
       return;
@@ -138,6 +207,8 @@ async function playStudySelection({ loop = false } = {}) {
       await Promise.all(players.map((player) => player.play()));
       if (generation !== studyPlayback.generation || !currentTake()) { players.forEach((player) => player.pause()); return false; }
     }
+    requireSelectionStart();
+    players.forEach(player => { player.muted = false; });
     const tick = () => {
       if (generation !== studyPlayback.generation) return;
       const master = players[0];
@@ -146,9 +217,11 @@ async function playStudySelection({ loop = false } = {}) {
       if (priming) { studyPlayback.frame = requestAnimationFrame(tick); return; }
       if(typeof syncPrototypeStudyCursor==='function')syncPrototypeStudyCursor(master.currentTime);
       if (!master.ended) {
-        players.slice(1).forEach((player) => {
-          if (Math.abs(player.currentTime - master.currentTime) > .08) player.currentTime = master.currentTime;
-        });
+        for (const lane of players.slice(1)) {
+          if (lane.seeking || Math.abs(lane.currentTime - master.currentTime) <= .08) continue;
+          if (canSeekTo(lane, master.currentTime)) lane.currentTime = master.currentTime;
+          else { stopStudyPlayback(); setStudyMessage("The selected sources could not stay together. Play the selection again."); return; }
+        }
       }
       studyPlayback.frame = requestAnimationFrame(tick);
     };
