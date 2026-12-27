@@ -123,6 +123,21 @@ MOSS produces an untimed text reference (max 420 seconds; never silently aligns
 text to bars). If dettato does not return a drum track, a drums request fails
 rather than reports silence. The note/drum slots share one dettato call.
 
+For an optional local dettato installation whose default native batch fails
+under host memory pressure, set the host-only environment variable
+`CHORDPILOT_HOTSTEP_DETTATO_BATCH=1` (accepted batch sizes: 1–8). Leave it
+unset normally: the native default invocation is unchanged. This only
+selects the supported native runner batch size; no model, chart or cache
+setting is changed. Lower batching can be much slower. A Linux CPU test on
+a 44.5s controlled drum rail failed with the native default and completed
+with batch 1 in 281s at about 1.23 GiB peak child RSS. On a shorter 10s
+control, both paths produced exactly the same parsed events, but actual
+performance and equivalence may vary with tool version and source. This
+does not improve recognition accuracy or replace native CUDA validation.
+Use HOT-Step-CPP v1.7.1 or a compatible version supporting
+`--dettato-batch`.
+
+
 The ABC parser supports standard major/minor key, fixed tempo, measured meter and
 opening pickup, ties, section comments, note/rest durations, chord quotes,
 multi-bar rests and aligned voices. Select Beat This! if supported for a measured

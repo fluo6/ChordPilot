@@ -16,7 +16,7 @@ spec.loader.exec_module(module)
 
 
 class HotstepRunnerTests(unittest.TestCase):
-    def run_contract(self,engine):
+    def run_contract(self,engine,dettato_batch=None):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             source=root/"source & opaque.wav";source.write_bytes(b"opaque")
@@ -25,6 +25,8 @@ class HotstepRunnerTests(unittest.TestCase):
             env={"CHORDPILOT_HOTSTEP_ACE_TRAIN":str(exe),"CHORDPILOT_HOTSTEP_ACE_MIDI":str(exe),
                  "CHORDPILOT_HOTSTEP_ACE_CAPTION":str(exe),"CHORDPILOT_HOTSTEP_SHEETSAGE_MODELS":str(models),
                  "CHORDPILOT_HOTSTEP_DETTATO_MODELS":str(models),"CHORDPILOT_HOTSTEP_MOSS_MODELS":str(models)}
+            if dettato_batch is not None:
+                env["CHORDPILOT_HOTSTEP_DETTATO_BATCH"]=dettato_batch
             (models/"moss-lm-q8_0.gguf").write_bytes(b"opaque")
             before=source.read_bytes()
             calls=[]
@@ -33,6 +35,7 @@ class HotstepRunnerTests(unittest.TestCase):
                 self.assertFalse(kwargs["shell"])
                 self.assertEqual(args[0],str(exe))
                 if engine=="sheetsage2-refined":
+                    self.assertNotIn("--dettato-batch",args)
                     self.assertEqual(args[1],"yue2-sheet")
                     self.assertIn("--refined",args)
                     self.assertNotIn("--melody-only",args)
@@ -45,9 +48,14 @@ class HotstepRunnerTests(unittest.TestCase):
                 elif engine=="dettato":
                     self.assertEqual(args[args.index("--transcribe")+1],str(source))
                     self.assertIn("--jsonl",args)
+                    if dettato_batch:
+                        self.assertEqual(args[args.index("--dettato-batch")+1],dettato_batch)
+                    else:
+                        self.assertNotIn("--dettato-batch",args)
                     kwargs["stdout"].write(b'{"type":"done","notes":0}\n')
                     Path(args[args.index("--out")+1]).write_bytes(b"opaque artifact")
                 else:
+                    self.assertNotIn("--dettato-batch",args)
                     self.assertEqual(args[args.index("--src-audio")+1],str(source))
                     self.assertEqual(args[args.index("--mode")+1],"lyrics")
                     self.assertEqual(args[args.index("--family")+1],"moss")
@@ -60,7 +68,21 @@ class HotstepRunnerTests(unittest.TestCase):
             self.assertEqual(data.strip(),{"sheetsage2-refined":b"opaque abc","dettato":b'{"type":"done","notes":0}',"moss-music-8b":b"opaque transcript"}[engine])
     def test_sheet_contract(self):self.run_contract("sheetsage2-refined")
     def test_dettato_contract(self):self.run_contract("dettato")
+
+    def test_dettato_optin_low_memory_batch(self):
+        for batch in ("1","8"):
+            with self.subTest(batch=batch):self.run_contract("dettato",batch)
+
+    def test_dettato_rejects_invalid_batch_before_native_spawn(self):
+        for batch in (""," ","0","9","01","-1","1;echo"," 1","true","False","1.0","1/2","１"):
+            with self.subTest(batch=batch),self.assertRaisesRegex(module.RunnerError,"DETTATO_BATCH"):
+                self.run_contract("dettato",batch)
+
     def test_moss_contract(self):self.run_contract("moss-music-8b")
+
+    def test_dettato_batch_does_not_propagate_to_other_engines(self):
+        for engine in ("sheetsage2-refined","moss-music-8b"):
+            with self.subTest(engine=engine):self.run_contract(engine,"invalid")
 
     def test_non_wav_mp3_transcodes_to_temp_wav_without_modifying_original(self):
         with tempfile.TemporaryDirectory() as folder:

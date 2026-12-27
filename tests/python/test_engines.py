@@ -18,6 +18,15 @@ class EngineTests(unittest.TestCase):
         for raw in ("hello","Cxyz","C/../../","D7(999)"):
             with self.assertRaises(ValueError):normalize_chord(raw)
 
+    def test_exact_ninth_with_added_thirteenth_alias(self):
+        from chordpilot_common import CHORD_QUALITIES
+        for source,target in (("9","13"),("maj9","maj13")):
+            self.assertEqual(CHORD_QUALITIES[target]["intervals"],CHORD_QUALITIES[source]["intervals"]+[21])
+            for root in ("C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"):
+                with self.subTest(root=root,suffix=source):
+                    self.assertEqual(normalize_chord(root+source+"(13)/G"),root+target+"/G")
+        with self.assertRaises(ValueError):normalize_chord("C9(13,b9)")
+
     def test_abc_pickup_rest_syncopation_and_clock(self):
         abc='''X:1
 M:4/4
