@@ -130,3 +130,20 @@ test('malformed imported local meter cannot override a valid project meter or tu
    }
  }
 });
+
+test('grouped spreadsheet pickup cells start on a sounded written beat and use the shared meter',()=>{
+ const {chordBeatLayout}=loadScript('src/renderer/chart-layout.js',['chordBeatLayout']);
+ function labels(meter,override,pickup,width){
+  const bar={start:0,number:0,pickup_beats:pickup,time_signature:override,chord:'C'};
+  const state={chart:{duration:1,time_signature:meter,bars:[bar]},spreadsheetChart:{barsPerLine:1,beatsPerCell:width}};
+  const {spreadsheetChartModel}=loadScript('src/renderer/spreadsheet-chart.js',['spreadsheetChartModel'],{
+   state,chordBeatLayout,barEndTime:()=>1,chordEventsForBar:()=>[{start:0,end:1,chord:'C'}],formatChordDisplay:s=>s,
+   chartRows:()=>[[{index:0,section:'Pickup',bar}]]});
+  return plain(spreadsheetChartModel().rows[0].cells.slice(1).map(c=>c.index===undefined?null:c.beat));
+ }
+ assert.deepEqual(labels('4/4','',1,2),[null,4]);
+ assert.deepEqual(labels('4/4','',3,2),[2,3]);
+ assert.deepEqual(labels('6/8','bad',2,4),[null,5]);
+ assert.deepEqual(labels('3/4','garbled',1,6),[3]);
+ assert.deepEqual(labels('4/4','',undefined,2),[1,3]);
+});

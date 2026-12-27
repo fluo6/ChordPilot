@@ -86,6 +86,30 @@ Z2 |
                 with self.assertRaisesRegex(ValueError,r"^Optional engine: dettato runner failed"):
                     run_local_engine("dettato",source)
 
+    def test_runner_timeout_never_leaves_an_owned_nested_worker_running(self):
+        import subprocess,time
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);source=root/"source.wav";source.write_bytes(b"opaque")
+            runner=root/"runner.py";marker=root/"nested";unrelated=root/"independent"
+            runner.write_text("""import pathlib,subprocess,sys,time
+p=pathlib.Path(sys.argv[1]).with_name('nested')
+subprocess.Popen([sys.executable,'-c','import pathlib,sys,time,signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); p=pathlib.Path(sys.argv[1]); p.with_suffix(".started").write_text("ready"); time.sleep(2); p.write_text("late")',str(p)])
+time.sleep(4)
+""")
+            # A separate owned-by-test process is a negative control, not part
+            # of the runner tree. Timeout must never kill its siblings.
+            with subprocess.Popen([sys.executable,"-c","import pathlib,sys,time; time.sleep(1.3);pathlib.Path(sys.argv[1]).write_text('ok')",str(unrelated)]) as control:
+                with patch.dict(os.environ,{"CHORDPILOT_DETTATO_RUNNER":str(runner)}):
+                    with self.assertRaisesRegex(ValueError,r"^Optional engine: dettato runner timed out"):
+                        run_local_engine("dettato",source,timeout=.9)
+                self.assertTrue(marker.with_suffix(".started").exists(),"actual nested worker started before timeout")
+                if os.name=="nt" or (sys.platform.startswith("linux") and hasattr(os,"pidfd_open")):
+                    time.sleep(1.4)
+                    self.assertFalse(marker.exists(),"a timed-out optional runner must not keep a nested worker alive")
+                self.assertEqual(control.wait(timeout=3),0)
+                self.assertEqual(unrelated.read_text(),"ok")
+
+
     def test_dettato_reject_incomplete_and_bad_velocity(self):
         for rows in ([{"type":"note_start","instrument":"voice","pitch":61,"time":0,"velocity":85}],
                      [{"type":"note_start","instrument":"voice","pitch":61,"time":0,"velocity":128},{"type":"done"}]):

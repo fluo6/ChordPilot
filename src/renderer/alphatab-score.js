@@ -2,6 +2,7 @@
 // public score model. This module never reads audio or changes chart data.
 (function(root){
   const bassTuning=typeof module!=='undefined'?require('./bass-tuning.js'):root.BassTuning;
+  const displayedBarNumber=typeof module!=='undefined'?require('./notation-clock.js').displayedBarNumber:root.displayedBarNumber;
   const drumMap={kick:36,snare:38,hihat:42,tom:47,cymbal:49};
   // Split an already quantized bar, never the detector stream. Both lanes keep
   // exactly the same written onset for a simultaneous attack or triplet.
@@ -86,6 +87,9 @@
       score.addMasterBar(master);staff.addBar(bar);
       bar.clef=staff.isPercussion?m.Clef.Neutral:fixture.kind==='melody'?m.Clef.G2:m.Clef.F4;
       bar.keySignature=staff.isPercussion?0:keyFifths[fixture.key] ?? 0;
+      if(!staff.isPercussion && Object.hasOwn(keyFifths,fixture.key) && fixture.key.endsWith('m')){
+        bar.keySignatureType=m.KeySignatureType.Minor;
+      }
       const lanes=pitched?[model.events]:drumLanes(model,splitDrums);
       const voices=lanes.map(()=>{const voice=new m.Voice();bar.addVoice(voice);return voice;});
       // Keep overlay anchors time-ordered even for bars with independent rhythms.
@@ -108,7 +112,7 @@
             note.string=-1;note.fret=-1;note.tone=((event.midi%12)+12)%12;note.octave=Math.floor(event.midi/12);
             const transcription=fixture.measures[index].notes?.[event.sourceIndex];
             if(fixture.kind==='bass')
-            diagnostics.push({kind:'unplayable-tab-note',bar:source.number||index+1,midi:event.midi,
+            diagnostics.push({kind:'unplayable-tab-note',bar:displayedBarNumber(source, index),midi:event.midi,
               pitch:bassTuning.pitchName(event.midi),sourceIndex:event.sourceIndex,
               start:transcription?.start,end:transcription?.end,frequencyHz:transcription?.frequency_hz,
               attackStart:transcription?.attack_start,confidence:transcription?.confidence,
@@ -156,9 +160,19 @@
     const ends=bars.map((_,index)=>barEndTime(index));
     const bassChart=kind==='bass'?{...chart,duration:ends.at(-1)}:null;
     const detectedNotesByBar=kind==='bass'?bassChartNotes(bassChart,4):null;
-    const strings=kind==='bass'?bassTuning.recommendedStringCount(detectedNotesByBar.flat()):bassTuning.normalizeStringCount(state.bassStrings);
+    let strings=kind==='bass'?bassTuning.recommendedStringCount(detectedNotesByBar.flat()):bassTuning.normalizeStringCount(state.bassStrings);
     // The full score uses inferred tuning; keep the manual detail-inspector preference.
-    const bass=kind==='bass'?(strings===4?detectedNotesByBar:bassChartNotes(bassChart,strings)):null;
+    let bass=kind==='bass'?(strings===4?detectedNotesByBar:bassChartNotes(bassChart,strings)):null;
+    // Range alone is insufficient: two overlapping low notes can both need
+    // the same string. Promote only if an actual whole-phrase assignment
+    // succeeds, not merely because a larger instrument exists.
+    if(bass && strings<6 && bass.some(row=>row.some(n=>!n.position)) &&
+        bass.every(row=>row.every(n=>n.position || bassTuning.positions(n.midi,6).length))){
+      for(let candidate=strings+1;candidate<=6;candidate++){
+        const planned=bassChartNotes(bassChart,candidate);
+        if(planned.every(row=>row.every(n=>n.position))){strings=candidate;bass=planned;break;}
+      }
+    }
     const melodySettings=kind==='melody'?melodyNotationSettings(state.melodyNotation):null;
     const melodyTrack=kind==='melody'&&typeof reviewedMelodyTrack==='function'?reviewedMelodyTrack(chart):undefined;
     const voiceReview=chart.melody?.voice_review?.melody_fingerprint===chart.melody?.fingerprint?chart.melody?.voice_review:null;
@@ -166,8 +180,8 @@
       const end=ends[index];
       const notes=kind==='melody'?melodyBarNotes(chart,bar,end,melodyTrack):kind==='bass'?bass[index]:undefined;
       const model=kind==='melody'?melodyRhythm(notes,bar,end,chart,melodySettings,melodyTrack):kind==='bass'?bassRhythm(notes,bar,end,chart):drumRhythm(drumBarEvents(chart,bar,end),bar,end,chart);
-      if(!model)throw Error(`Could not prepare bar ${bar.number || index+1} for notation.`);
-      return {number:bar.number || index+1,start:Number(bar.start),end,section:String(bar.section || '').trim(),sectionId:bar.section_id || bar.section,bar,
+      if(!model)throw Error(`Could not prepare bar ${displayedBarNumber(bar, index)} for notation.`);
+      return {number:displayedBarNumber(bar, index),start:Number(bar.start),end,section:String(bar.section || '').trim(),sectionId:bar.section_id || bar.section,bar,
         notes,model,reviewIssues:kind==='melody'?melodyQualityDiagnostics(model,notes,voiceReview):[],
         chords:kind==='melody'?melodyChordEvents(chordEventsForBar(index),melodySettings.cleanChords):chordEventsForBar(index).map(event=>({chord:event.chord,start:event.start,end:event.end}))};
     });

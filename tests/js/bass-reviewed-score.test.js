@@ -103,3 +103,45 @@ test('reviewed bass preserves pre-grid and post-grid portions of one unsplit imp
  assert.ok(edited.some(n=>n.start===4&&n.end===4.5));
  assert.equal(edited.find(n=>n.start===2).end,3);
 });
+
+test('auto score uses the smallest tuning that can actually finger a whole overlapping phrase',()=>{
+ const scores=require('../../src/renderer/alphatab-score.js');
+ // Exercise the actual full-score fixture builder, without changing the manual detail setting.
+ const capture=notes=>{
+   const chart={duration:4,bars:[{start:0,bass_events:notes},{start:2,bass_events:[]}]};
+   const before=JSON.stringify(chart), old=new Map();
+   const deps={state:{chart,bassStrings:4,bassNotationMode:'both'},barEndTime:i=>i?4:2,
+     bassChartNotes:grid.bassChartNotes,bassRhythm:grid.bassRhythm,chordEventsForBar:()=>[],chartKeyText:()=>''};
+   for(const [key,value] of Object.entries(deps)){old.set(key,Object.getOwnPropertyDescriptor(global,key));global[key]=value;}
+   try{
+     const f=scores.buildFixture('bass'),s=scores.createScore(alpha,f);
+     assert.equal(JSON.stringify(chart),before);assert.equal(global.state.bassStrings,4);
+     return {strings:f.strings,mode:s.effectiveMode,positions:f.measures[0].notes.map(n=>n.position?.string)};
+   }finally{for(const [key,d] of old)if(d)Object.defineProperty(global,key,d);else delete global[key];}
+ };
+ const attack=(midi,start=0,end=1)=>({midi,start,end,attack_start:start});
+ const chord=capture([attack(28),attack(29)]);
+ assert.equal(chord.strings,5);assert.equal(chord.mode,'both');assert.equal(new Set(chord.positions).size,2);
+ assert.equal(capture([attack(28),attack(29,1,2)]).strings,4,'no overlapping string demand');
+ assert.equal(capture([attack(28),attack(33)]).strings,4,'both notes fit on four');
+ assert.equal(capture([attack(28),attack(29),attack(30)]).strings,4,'no wider tuning resolves the whole chord');
+ assert.equal(capture([attack(20),attack(28)]).strings,4,'out-of-range note cannot promote an instrument');
+ assert.equal(capture([attack(68),attack(29,1,2)]).strings,6,'preserve prior upper-register inference');
+ assert.equal(capture([attack(65),attack(66)]).strings,6,'fifth low B cannot free the high G string; high C can');
+});
+
+test('finished alphaTab score retains the written minor mode through native serialization',()=>{
+ const chart=fixture(),notes=grid.bassChartNotes(chart,4),measures=chart.bars.map((bar,i)=>{
+   const end=chart.bars[i+1]?.start??chart.duration;return {bar,number:i+1,notes:notes[i],chords:[],model:grid.bassRhythm(notes[i],bar,end,chart)};
+ });
+ const render=(key,kind)=>createScore(alpha,{kind,key,chart,strings:4,mode:'both',
+   measures:kind==='bass'?measures:measures.map(m=>({...m,model:{...m.model,events:m.model.events.map(e=>({...e,position:null}))}}))}).score;
+ const exp=new alpha.exporter.AlphaTexExporter();
+ for(const kind of ['bass','melody']){
+  for(const [key,expected] of [['Dm','dminor'],['Am','aminor'],['Ebm','ebminor'],['F#m','f#minor'],['F','f'],['C','c']]){
+   const s=render(key,kind);
+   assert.equal(s.tracks[0].staves[0].bars[0].keySignatureType,key.endsWith('m')?alpha.model.KeySignatureType.Minor:alpha.model.KeySignatureType.Major);
+   assert.equal(exp.exportToString(s).match(/\\ks\s+([^\s]+)/)?.[1],expected);
+  }
+ }
+});

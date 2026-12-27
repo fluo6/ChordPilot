@@ -69,7 +69,12 @@ elements.audioPlayer.addEventListener("timeupdate", () => {
   syncStemTimes({ isSeek: false });
   updatePlayhead();
 });
-elements.audioPlayer.addEventListener("seeking", () => resetMetronomeSchedule());
+elements.audioPlayer.addEventListener("seeking", () => {
+  resetMetronomeSchedule();
+  // Even a fully buffered native media element can asynchronously seek.
+  // Do not let stems emit old-position audio until the source seek settles.
+  pauseStems();
+});
 elements.audioPlayer.addEventListener("waiting", () => {
   cancelPendingMetronomeTicks();
   pauseStems();
@@ -80,6 +85,7 @@ elements.audioPlayer.addEventListener("playing", () => {
 });
 elements.audioPlayer.addEventListener("seeked", () => {
   settleStemSeek();
+  if (!elements.audioPlayer.paused && !elements.audioPlayer.seeking && elements.audioPlayer.readyState >= 3 && !isSourcePlaybackMode()) playStems();
   updateActiveBarFromPlayback();
   updatePlayhead();
   resetMetronomeSchedule();
@@ -284,8 +290,8 @@ elements.chartAutoFollowInput.addEventListener('change', () => {
 });
 elements.chartResumeFollowBtn.addEventListener('click', resumeChartFollow);
 
-elements.detailSectionInput.addEventListener("input", () => updateSelectedBarFromDetail("section", elements.detailSectionInput.value));
-elements.detailChordInput.addEventListener("change", () => updateSelectedBarFromDetail("chord", elements.detailChordInput.value));
+bindDetailField(elements.detailSectionInput, "section", "input");
+bindDetailField(elements.detailChordInput, "chord", "change");
 elements.detailChordEditBtn.addEventListener("click", () => setDetailChordEditing(true));
 elements.detailKeySignatureInput.addEventListener("change", () => {
   state.notationUseKeySignature = elements.detailKeySignatureInput.checked;
@@ -293,14 +299,12 @@ elements.detailKeySignatureInput.addEventListener("change", () => {
   if (["bass", "melody"].includes(state.chartRenderer)) renderChartPreview();
 });
 elements.detailChordInput.addEventListener("blur", () => setDetailChordEditing(false));
-elements.detailChordInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") { event.preventDefault(); elements.detailChordInput.blur(); }
-});
-elements.detailStartInput.addEventListener("change", () => updateSelectedBarFromDetail("start", elements.detailStartInput.value));
-elements.detailRepeatStartInput.addEventListener("change", () => updateSelectedBarFromDetail("repeat_start", elements.detailRepeatStartInput.checked));
-elements.detailRepeatEndInput.addEventListener("input", () => updateSelectedBarFromDetail("repeat_end", elements.detailRepeatEndInput.value));
-elements.detailLyricsInput.addEventListener("input", () => updateSelectedBarFromDetail("lyrics", elements.detailLyricsInput.value));
-elements.detailNotesInput.addEventListener("input", () => updateSelectedBarFromDetail("notes", elements.detailNotesInput.value));
+elements.detailChordInput.addEventListener("keydown", handleDetailChordKey);
+bindDetailField(elements.detailStartInput, "start", "change");
+bindDetailField(elements.detailRepeatStartInput, "repeat_start", "change");
+bindDetailField(elements.detailRepeatEndInput, "repeat_end", "input");
+bindDetailField(elements.detailLyricsInput, "lyrics", "input");
+bindDetailField(elements.detailNotesInput, "notes", "input");
 elements.timelineZoomInput.addEventListener("input", () => setTimelineZoom(elements.timelineZoomInput.value));
 elements.waveformGainInput.addEventListener('change', () => setWaveformView('gain', elements.waveformGainInput.value));
 elements.trackHeightZoomInput.addEventListener('change', () => setWaveformView('heightZoom', elements.trackHeightZoomInput.value));

@@ -24,4 +24,9 @@ function notationMeter(bar, chart, denominators=[2,4,8,16]) {
   const p=bar?.pickup_beats;
   return {...meter,beats:Number.isInteger(p)&&p>0&&p<meter.fullBeats?p:meter.fullBeats};
 }
-if (typeof module !== "undefined") module.exports = {compoundPulseAnchors,notationMeter};
+// Imported scores can explicitly number an anacrusis 0. Missing labels keep
+// the old positional fallback; this does not renumber or edit the saved bar.
+function displayedBarNumber(bar, index) {
+  return bar?.number === 0 ? 0 : (bar?.number || index + 1);
+}
+if (typeof module !== "undefined") module.exports = {compoundPulseAnchors,notationMeter,displayedBarNumber};

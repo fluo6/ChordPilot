@@ -77,3 +77,10 @@ class HarmonyEvidenceAuditTests(unittest.TestCase):
         self.assertEqual(audit.expected('CMadd9'), audit.expected('Cadd9'))
         self.assertEqual(audit.expected('CMIN7'), audit.expected('Cm7'))
         self.assertIsNone(audit.signature('CM11'))  # major eleventh is not in the vocabulary
+
+    def test_scarce_transition_matches_remain_available_for_later_references(self):
+        events=[{'start':a,'end':b,'chord':c} for a,b,c in
+                [(0,.85,'C'),(.85,.97,'F'),(.97,1.04,'C'),(1.04,2,'F')]]
+        ref={'windows':[],'transitions':[{'before':'C','after':'F','time':t,'source':'manual_audio','tolerance_seconds':tol} for t,tol in [(1,.2),(1.2,.17)]]}
+        result=audit.evaluate(events,ref)
+        self.assertEqual([r['found_time'] for r in result['transitions']],[.85,1.04])

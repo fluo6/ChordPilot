@@ -13,7 +13,7 @@ function settleStemSeek({ afterStart = false } = {}) {
   if (!state.stemPlayers.length || isSourcePlaybackMode()) return;
   // A native scrub has no timeline click to clear any drift correction.
   if (!afterStart) syncStemTimes({ isSeek: true });
-  if (master.paused || master.readyState < 3) return;
+  if (master.paused || master.seeking || master.readyState < 3) return;
   // On Windows a decoder can report "seeked" and then hold its clock
   // for several hundred ms. Check actual progress until playback settles.
   const until = Date.now() + 1600;
@@ -497,7 +497,7 @@ function applyStemMix({ redraw = false } = {}) {
     if (!audible) player.audio.pause();
   });
 
-  if (elements.audioPlayer.paused || elements.audioPlayer.readyState < 3) {
+  if (elements.audioPlayer.paused || elements.audioPlayer.seeking || elements.audioPlayer.readyState < 3) {
     if (!elements.audioPlayer.paused) pauseStems();
     // The master clocks stem playback. Arm its mute before native play can
     // output frames while the renderer's play event is still queued.
@@ -535,7 +535,7 @@ function applyStemMix({ redraw = false } = {}) {
       return false;
     }
   })).then((results) => {
-    if (request !== stemPlaybackRequest || isSourcePlaybackMode() || elements.audioPlayer.paused || elements.audioPlayer.readyState < 3) {
+    if (request !== stemPlaybackRequest || isSourcePlaybackMode() || elements.audioPlayer.paused || elements.audioPlayer.seeking || elements.audioPlayer.readyState < 3) {
       return false;
     }
     const stemStarted = results.some(Boolean);
@@ -555,7 +555,7 @@ function applyStemMix({ redraw = false } = {}) {
     }
     return stemStarted;
   }).catch(() => {
-    if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused && !(elements.audioPlayer.readyState < 3)) {
+    if (request === stemPlaybackRequest && !isSourcePlaybackMode() && !elements.audioPlayer.paused && !elements.audioPlayer.seeking && !(elements.audioPlayer.readyState < 3)) {
       elements.audioPlayer.muted = restrictedMix || Boolean(solo);
     }
     return false;
@@ -625,7 +625,7 @@ function syncStemTimes({ isSeek = false } = {}) {
       if (!isSeek || elements.audioPlayer.currentTime >= audio.duration) return;
       audio.currentTime = elements.audioPlayer.currentTime;
       syncStemTime(player, { isSeek: true });
-      if (!elements.audioPlayer.paused && !(elements.audioPlayer.readyState < 3) && !isSourcePlaybackMode() && !audio.muted && !audio.error) {
+      if (!elements.audioPlayer.paused && !elements.audioPlayer.seeking && !(elements.audioPlayer.readyState < 3) && !isSourcePlaybackMode() && !audio.muted && !audio.error) {
         audio.play().catch(() => {});
       }
       return;

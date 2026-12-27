@@ -88,11 +88,18 @@ def audit(reference, prediction, tolerances, *, trace_points=False):
             result[kind] = dict(scoring_status="unsupported", reference_count=len(expected))
             continue
         # Do not match across boundaries even when a prediction is within tolerance.
-        parts = [
-            ([t for t in expected if inside(t, w)], [t for t in found if inside(t, w)])
-            for w in windows
-        ]
-        n_pred = sum(len(p) for _, p in parts)
+        # A certified no-pulse interval is a hard scoring boundary, including
+        # when it lies inside one exhaustive window. Predictions in that
+        # interval remain false positives, never matches on an adjacent beat.
+        parts = []
+        for start,end in windows:
+            cuts = sorted({start,end,*(t for interval in no_pulse for t in interval if start < t < end)})
+            parts.append([
+                ([t for t in expected if left <= t < right],
+                 [t for t in found if left <= t < right])
+                for left,right in zip(cuts,cuts[1:])
+            ])
+        n_pred = sum(len(p) for window in parts for _, p in window)
         n_ref = len(expected)
         row = dict(
             predictions_outside_scored_windows=len(found) - n_pred,
@@ -107,7 +114,7 @@ def audit(reference, prediction, tolerances, *, trace_points=False):
                 traces = [dict(bounds=w, matched=[], missed_reference=[], extra_prediction=[])
                           for w in windows] if trace_points else None
                 total = sum(match(r, p, tolerance, trace=traces[i] if traces is not None else None)
-                            for i, (r, p) in enumerate(parts))
+                            for i, window in enumerate(parts) for r, p in window)
                 row["point_scores"][f"{tolerance * 1000:g}ms"] = dict(
                     **({"windows": traces} if traces is not None else {}),
                     reference=n_ref, predicted=n_pred, matched=total,

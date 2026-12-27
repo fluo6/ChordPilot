@@ -39,10 +39,8 @@ function spreadsheetChartModel(options = state.spreadsheetChart) {
   const settings = spreadsheetChartSettings(options), chart = state.chart;
   const clean = value => String(value ?? '').replace(/[\t\r\n\0]+/g, ' ');
   const measures = chart.bars.map((bar, index) => {
-    const signature = bar.time_signature || chart.time_signature || '4/4';
-    const fullBeats = Math.max(1, Math.min(32, parseInt(signature, 10) || 4));
     const model = chordBeatLayout(bar, barEndTime(index), chart, chordEventsForBar(index));
-    const leading = fullBeats - model.beats;
+    const fullBeats = model.labels.at(-1), leading = fullBeats - model.beats;
     const cells = Array.from({ length: Math.ceil(fullBeats / settings.beatsPerCell) }, (_, cell) => {
       const offset = cell * settings.beatsPerCell, end = Math.min(fullBeats, offset + settings.beatsPerCell);
       // A pickup uses the last written beats, so earlier cells are alignment
@@ -52,7 +50,7 @@ function spreadsheetChartModel(options = state.spreadsheetChart) {
       const active = model.events.find(event => event.offset + leading <= offset + 1e-6 && event.offset + leading + event.duration > offset + 1e-6);
       const text = changes.map(({ event }) => clean(formatChordDisplay(event.chord, chart.key || chart.detected_key || chart.native_key,
         { style: settings.symbols, roots: settings.roots }))).join(' → ');
-      return { text, index, eventIndex: changes[0]?.eventIndex ?? active?.eventIndex ?? 0, beat: offset + 1, barStart: cell === 0 };
+      return { text, index, eventIndex: changes[0]?.eventIndex ?? active?.eventIndex ?? 0, beat: Math.max(offset, leading) + 1, barStart: cell === 0 };
     });
     return cells;
   });
@@ -105,7 +103,7 @@ function spreadsheetChartTable(model, interactive = false) {
       }
       if (Number.isInteger(cell.index)) {
         const bar = state.chart.bars[cell.index];
-        td.title = `Bar ${bar.number || cell.index + 1} · beat ${cell.beat} · ${cell.text || 'held chord / no new change'}`;
+        td.title = `Bar ${displayedBarNumber(bar, cell.index)} · beat ${cell.beat} · ${cell.text || 'held chord / no new change'}`;
         if (interactive) {
           td.className = 'spreadsheet-measure';td.dataset.index = String(cell.index);td.tabIndex = 0;
           td.setAttribute('role', 'button');td.setAttribute('aria-label', td.title);

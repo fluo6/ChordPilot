@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_chord_labels import expected, signature
+from benchmark_boundaries import pair_transitions
 from chordpilot_common import CHORD_QUALITIES
 
 METRICS = ('root', 'bass', 'inversion', 'function', 'family', 'quality', 'exact')
@@ -68,23 +69,23 @@ def evaluate(events, reference):
                         **{k: round(totals[k] / totals['seconds'], 6) for k in ('coverage', *METRICS)}})
     changes = [(b[0], a[3], b[3]) for a, b in zip(parsed, parsed[1:])
                if abs(a[1]-b[0]) <= .001001 and a[3] and b[3] and a[3] != b[3]]
-    used, matches, coverage = set(), [], {}
-    for boundary in sorted(reference.get('transitions', []), key=lambda row: row['time']):
+    boundaries = sorted(reference.get('transitions', []), key=lambda row: row['time'])
+    targets = []
+    for boundary in boundaries:
         when, tolerance = float(boundary['time']), float(boundary['tolerance_seconds'])
         if not (math.isfinite(when) and math.isfinite(tolerance) and when >= 0 and tolerance > 0):
             raise ValueError('Transition requires finite nonnegative time and positive tolerance.')
-        before, after = expected(boundary['before']), expected(boundary['after'])
+        targets.append((when, (expected(boundary['before']), expected(boundary['after'])), tolerance))
+    matched = pair_transitions(targets, [(t, (a, b)) for t, a, b in changes])
+    matches, coverage = [], {}
+    for boundary, (when, _, _), index in zip(boundaries, targets, matched):
         source = boundary['source']
-        candidates = [(abs(t-when), i, t) for i, (t, a, b) in enumerate(changes)
-                      if i not in used and a == before and b == after and abs(t-when) <= tolerance + 1e-9]
-        result = min(candidates, default=None)
-        if result:
-            used.add(result[1])
+        found = changes[index][0] if index is not None else None
         summary = coverage.setdefault(source, {'matched': 0, 'total': 0})
         summary['total'] += 1
-        summary['matched'] += result is not None
-        matches.append({**boundary, 'found_time': result[2] if result else None,
-                        'signed_error_ms': round(1000 * (result[2]-when), 3) if result else None})
+        summary['matched'] += found is not None
+        matches.append({**boundary, 'found_time': found,
+                        'signed_error_ms': round(1000 * (found-when), 3) if found is not None else None})
     return {'scores': {group: {'evaluation_seconds': round(c['seconds'], 6), 'windows': c['windows'],
                                **{k: round(c[k]/c['seconds'], 6) for k in ('coverage', *METRICS)}}
                        for group, c in groups.items()},

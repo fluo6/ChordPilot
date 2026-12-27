@@ -946,3 +946,51 @@ test("web cold reopen preserves full-mix notes independently of old structure or
     assert.equal((await cold.openSession(mismatch.id)).session.chart.drums.stale,true);
   }
 });
+
+test('portable web session redacts a native review basis source without discarding matching manual events',async t=>{
+ const {storage}=await makeStorage(t);
+ const {loadScript,plain}=require('./helpers/load-script');
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','verifyTranscription','transcriptionReviewStatus','effectiveTranscriptionEvents']);
+ const source='C:\\Users\\private-owner\\rehearsal.wav';
+ const chart={source_path:source,duration:2,beat_times:[0,.5,1,1.5],analysis_engine:{options:{chord_grid:'bar'}},bars:[{
+  start:0,chord:'C',bass_events:[{start:.1,end:1,midi:40,attack_start:.1}]
+ }]};
+ review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:.1,end:.9,midi:40}]);
+ assert.equal(review.verifyTranscription(chart,chart.bars[0],2,'bass',true),true);
+ const original=JSON.stringify(chart);
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,chart});
+ for(const result of [saved.session,(await storage.openSession(saved.id)).session,storage.portableSession(saved.id)]){
+  assert.equal(JSON.stringify(result).includes('private-owner'),false);
+  assert.equal(review.transcriptionReviewStatus(result.chart,result.chart.bars[0],2,'bass'),'Verified');
+  assert.deepEqual(plain(review.effectiveTranscriptionEvents(result.chart,result.chart.bars[0],2,'bass').map(n=>[n.start,n.end,n.midi])),[[.1,.9,40]]);
+ }
+ assert.equal(JSON.stringify(chart),original);
+});
+test('portable redaction never turns a mismatched native source or redacted review options into a valid basis',async t=>{
+ const {storage}=await makeStorage(t);
+ const {loadScript}=require('./helpers/load-script');
+ const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionReviewStatus']);
+ for(const mode of ['changed','missing','nested']){
+  const chart={source_path:'/private-owner/a.wav',duration:2,analysis_engine:{options:{chord_grid:'bar',...(mode==='nested'?{model_path:'/private-owner/model.bin'}:{})}},
+    bars:[{start:0,bass_events:[{start:.1,end:1,midi:40}]}]};
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:.1,end:.9,midi:40}]);
+  if(mode==='changed')chart.source_path='/private-owner/b.wav';
+  if(mode==='missing')delete chart.source_path;
+  const saved=await storage.saveSession({app:'ChordPilot',version:1,chart});
+  const result=storage.portableSession(saved.id);
+  assert.equal(JSON.stringify(result).includes('private-owner'),false);
+  assert.equal(review.transcriptionReviewStatus(result.chart,result.chart.bars[0],2,'bass'),'Needs review');
+  assert.equal(result.chart.bars[0].transcription_review.bass.events[0].end,.9);
+ }
+});
+test('verification JSON containing nested private location metadata is quarantined rather than falsely validated',async t=>{
+ const {storage}=await makeStorage(t);
+ const chart={duration:2,bars:[{start:0,transcription_review:{bass:{
+  basis:'historic',events:[],verified:{at:'2026-12-27',events:JSON.stringify([{start:0,end:1,midi:40,source_path:'/private-owner/bass.wav'}])}
+ }}}]};
+ const saved=await storage.saveSession({app:'ChordPilot',version:1,chart});
+ const result=storage.portableSession(saved.id);
+ assert.equal(JSON.stringify(result).includes('private-owner'),false);
+ assert.equal(result.chart.bars[0].transcription_review.bass.basis,'historic');
+ assert.notEqual(result.chart.bars[0].transcription_review.bass.verified.events,chart.bars[0].transcription_review.bass.verified.events);
+});

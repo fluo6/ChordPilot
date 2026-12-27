@@ -69,7 +69,7 @@ function renderChartWorkspaceInspector(display) {
   const node=(tag,text,className='')=>{
     const element=document.createElement(tag);element.textContent=text;element.className=className;return element;
   };
-  const context=node('div',`BAR ${bar.number||state.selectedIndex+1} · ${bar.section||'No section'} · ${bar.time_signature||chart.time_signature||'4/4'}`,'chart-review-context');
+  const context=node('div',`BAR ${displayedBarNumber(bar, state.selectedIndex)} · ${bar.section||'No section'} · ${bar.time_signature||chart.time_signature||'4/4'}`,'chart-review-context');
   const statusNode=node('span',`${labels[kind]} · ${status}`,'chart-review-status');
   statusNode.classList.toggle('is-verified',status==='Verified');
   context.append(statusNode);host.prepend(context);
@@ -103,12 +103,13 @@ function renderChartWorkspaceInspector(display) {
   label.append(input);
   const submit=node('button','Apply chord');submit.type='submit';
   form.append(label,submit);
-  const owner=`${state.selectedIndex}:${state.selectedChordEventIndex}`;
+  form._detailEditOwner=detailEditOwner("chord");
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    if(owner!==`${state.selectedIndex}:${state.selectedChordEventIndex}`)return;
+    if(!detailEditOwnerCurrent(form))return;
     const value=input.value.trim();
     if(!value){input.reportValidity();return;}
+    if(form.contains(document.activeElement))document.activeElement.blur();
     applySelectedChordCorrection('chord',value);renderBars();
   });
   host.insertBefore(form,why);

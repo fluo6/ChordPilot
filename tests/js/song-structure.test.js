@@ -147,13 +147,13 @@ test('future and malformed optional metadata cannot crash the section inspector'
 });
 
 test('compact navigation and ChordPro retain adjacent same-name occurrence headings',()=>{
-  const chart={duration:8,bars:[{start:0,number:1,section:'Verse',section_id:'v1'},{start:4,number:2,section:'Verse',section_id:'v2'}]};
+  const chart={duration:8,bars:[{start:0,number:0,section:'Verse',section_id:'v1'},{start:4,number:2,section:'Verse',section_id:'v2'}]};
   const nav={dataset:{},children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}};
-  const context={state:{chart},elements:{editorView:{dataset:{},style:{setProperty(){}}},navItems:[]},
+  const context={displayedBarNumber:require('../../src/renderer/notation-clock').displayedBarNumber,state:{chart},elements:{editorView:{dataset:{},style:{setProperty(){}}},navItems:[]},
     document:{getElementById:id=>id==='chartSectionNav'?nav:null,querySelector:()=>null,querySelectorAll:()=>[],
       createElement:()=>({dataset:{},addEventListener(){}})}};
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../../src/renderer/compact-workspace.js'),'utf8').split('(function initializeCompactWorkspace')[0],context);
-  context.syncCompactWorkspace();assert.equal(nav.children.length,2);
+  context.syncCompactWorkspace();assert.equal(nav.children.length,2);assert.equal(JSON.parse(nav.dataset.sections)[0].number,0);
   const texts=[];const node=()=>({dataset:{},append(){},appendChild(){},addEventListener(){}});
   const {renderChordProPreview}=loadScript('src/renderer/bars.js',['renderChordProPreview'],{state:{chart},chartKeyText:()=> 'C',
     hasChart:()=>true,getChartDuration:()=>8,secondsPerBar:()=>4,barChordEvents:loadScript('src/renderer/chord-events.js',['barChordEvents']).barChordEvents,
@@ -282,4 +282,14 @@ test("late structure result cannot mutate a chart whose original became unverifi
  state.audio.exists=false;
  finish({version:1,analysis:{segments:[{id:'s',start:0,end:8,group:'B'}]},manual_segments:null});
  await pending;assert.equal(JSON.stringify(c.structure),before);
+});
+
+test('ChordPro keeps lyric cues attached to their exact displayed measures across silent measures and a pickup',()=>{
+  const chart={duration:8,bars:[{start:0,number:0,section:'Verse',chord:'C',lyrics:''},{start:2,number:1,section:'Verse',chord:'C',lyrics:'First lyric'},{start:4,number:2,section:'Verse',chord:'C',lyrics:''},{start:6,number:'3a',section:'Verse',chord:'C',lyrics:'Later lyric / phrase'}]};
+  const texts=[],node=()=>({dataset:{},append(){},appendChild(){},addEventListener(){}});
+  const {renderChordProPreview}=loadScript('src/renderer/bars.js',['renderChordProPreview'],{state:{chart,barsPerLine:4},chartKeyText:()=> 'C',
+    hasChart:()=>true,getChartDuration:()=>8,secondsPerBar:()=>2,barChordEvents:loadScript('src/renderer/chord-events.js',['barChordEvents']).barChordEvents,chordEventsForBar:()=>[],chordBeatLayout:()=>({events:[]}),
+    document:{createElement:node,createTextNode:text=>{texts.push(text);return {};}}});
+  renderChordProPreview(node());
+  assert.ok(texts.some(text=>text.includes('1: First lyric')&&text.includes('3a: Later lyric / phrase')),texts.join(''));
 });

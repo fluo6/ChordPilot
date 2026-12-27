@@ -8,25 +8,27 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).absolute().parents[2] / 'backend'))
 from chordpilot_common import CHORD_QUALITIES, normalize_analysis_options
-from chordpilot_chords import parse_candidate_symbol
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from benchmark_boundaries import pair_transitions
+from benchmark_chord_labels import expected as reference_signature, signature
 from chordpilot_study import analyze_range
 
 
 def chord_function(candidate):
-    quality = CHORD_QUALITIES[candidate['quality']]
+    quality = CHORD_QUALITIES[candidate[1]]
     seventh = 10 if 10 in quality['intervals'] else 11 if 11 in quality['intervals'] else None
     return quality['third'], seventh, quality['suspension']
 
 
 def agreement(expected, actual):
-    target, detected = parse_candidate_symbol(expected), parse_candidate_symbol(actual)
-    root = bool(target and detected and target['root'] == detected['root'])
+    target, detected = reference_signature(expected), signature(actual)
+    root = bool(target and detected and target[0] == detected[0])
     return root, bool(root and chord_function(target) == chord_function(detected))
 
 
 def exact_agreement(expected, actual):
-    target, detected = parse_candidate_symbol(expected), parse_candidate_symbol(actual)
-    return bool(target and detected and all(target[k] == detected[k] for k in ('root', 'quality', 'bass')))
+    target, detected = reference_signature(expected), signature(actual)
+    return target == detected
 
 
 def confidence_audit(rows):
@@ -48,7 +50,7 @@ def reference_changes(bars):
     previous = None
     for bar in bars:
         for index, chord in enumerate(bar['chords']):
-            root = parse_candidate_symbol(chord)['root']
+            root = reference_signature(chord)[0]
             start = bar['start'] + (bar['end'] - bar['start']) * index / len(bar['chords'])
             if previous is not None and root != previous:
                 result.append({'time': start, 'from_root': previous, 'to_root': root})
@@ -74,8 +76,8 @@ def analyze_timeline(args, options, reference):
     changes = []
     previous = None
     for event in events:
-        parsed = parse_candidate_symbol(event['chord'])
-        root = parsed['root'] if parsed else None
+        parsed = signature(event['chord'])
+        root = parsed[0] if parsed else None
         if root is not None and previous is not None and root != previous:
             changes.append({'time': event['start'], 'from_root': previous, 'to_root': root})
         previous = root
@@ -86,16 +88,15 @@ def analyze_timeline(args, options, reference):
 
 
 def match_boundaries(targets, changes, tolerance):
-    boundaries, used = [], set()
-    for target in targets:
-        matches = [(index, change) for index, change in enumerate(changes) if index not in used
-            and change['from_root'] == target['from_root'] and change['to_root'] == target['to_root']
-            and abs(change['time'] - target['time']) <= tolerance]
-        nearest_pair = min(matches, key=lambda pair: abs(pair[1]['time'] - target['time']), default=None)
-        nearest = nearest_pair[1] if nearest_pair else None
-        if nearest_pair: used.add(nearest_pair[0])
-        boundaries.append({**target, 'detected_time': nearest['time'] if nearest else None,
-            'error_seconds': abs(nearest['time'] - target['time']) if nearest else None})
+    def key(change):
+        return change['from_root'], change['to_root']
+    matched = pair_transitions([(t['time'], key(t), tolerance) for t in targets],
+                               [(c['time'], key(c)) for c in changes])
+    boundaries = []
+    for target, i in zip(targets, matched):
+        when = changes[i]['time'] if i is not None else None
+        boundaries.append({**target, 'detected_time': when,
+            'error_seconds': abs(when - target['time']) if when is not None else None})
     return boundaries
 
 
@@ -140,8 +141,7 @@ def main():
     options = normalize_analysis_options(reference['settings'])
     rows = []
     for window in reference['windows']:
-        if not parse_candidate_symbol(window['chord']):
-            raise ValueError(f"Unsupported reference chord: {window['chord']}")
+        reference_signature(window['chord'])
         run = analyze_range(args.audio, {'other': args.other, 'bass': args.bass}, window['start'], window['end'], options)
         root, function = agreement(window['chord'], run['chord'])
         rows.append({**window, 'detected': run['chord'], 'chord_confidence': run['chord_confidence'],

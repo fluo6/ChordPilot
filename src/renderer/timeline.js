@@ -250,7 +250,7 @@ function buildLane(lane, options) {
         region.classList.toggle("unlabeled", !region.textContent);
         region.classList.toggle("selected", index === state.selectedIndex && eventIndex === state.selectedChordEventIndex);
         region.classList.toggle("active", index === state.activeIndex && eventIndex === state.activeChordEventIndex);
-        region.title = `Bar ${bar.number || index + 1}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - match score ${formatChordScore(chordEvent.chord_confidence ?? chordEvent.confidence)}`;
+        region.title = `Bar ${displayedBarNumber(bar, index)}: ${chordEvent.chord} - ${formatSeconds(chordEvent.start)}–${formatSeconds(chordEvent.end)}s - match score ${formatChordScore(chordEvent.chord_confidence ?? chordEvent.confidence)}`;
         if (eventIndex < events.length - 1) {
           const boundary = document.createElement("span");
           boundary.className = "chord-event-boundary";
@@ -319,7 +319,7 @@ function buildLane(lane, options) {
         region.style.left = `${percentAt(start)}%`;
         region.style.width = `${Math.max(2, percentAt(end) - percentAt(start))}%`;
         region.textContent = "Add lyrics";
-        region.title = `Add lyrics for bar ${bar.number || index + 1}`;
+        region.title = `Add lyrics for bar ${displayedBarNumber(bar, index)}`;
         region.addEventListener("click", () => {
           selectBar(index, true);
           elements.detailLyricsInput.focus();
@@ -533,7 +533,7 @@ function buildBeatLane() {
     const barTick = document.createElement("div");
     barTick.className = "beat-bar-number";
     barTick.style.left = `${left}%`;
-    barTick.textContent = String(bar.number || index + 1);
+    barTick.textContent = String(displayedBarNumber(bar, index));
     body.appendChild(barTick);
   });
 

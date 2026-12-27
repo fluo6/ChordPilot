@@ -1020,7 +1020,7 @@ function getBarLabel(index) {
   }
 
   const bar = state.chart.bars[index];
-  return `Bar ${bar.number || index + 1} - ${bar.section || "Section"} - ${bar.chord || ""}`;
+  return `Bar ${displayedBarNumber(bar, index)} - ${bar.section || "Section"} - ${bar.chord || ""}`;
 }
 
 function updateRowState(options = {}) {
@@ -1138,7 +1138,7 @@ function updateTimelineTransportInfo() {
 
   const index = findPlaybackBarIndex(time);
   const bar = hasChart() && index >= 0 ? state.chart.bars[index] : null;
-  elements.timelineBarText.textContent = bar ? String(bar.number || index + 1) : "-";
+  elements.timelineBarText.textContent = bar ? String(displayedBarNumber(bar, index)) : "-";
   elements.timelineBeatText.textContent = bar ? timelineBeatLabel(bar, index, time) : "-";
   const events = bar ? chordEventsForBar(index, { readOnly: true }) : [];
   const terminalEnd = bar && index === state.chart.bars.length - 1 ? playbackBarEndTime(index) : undefined;

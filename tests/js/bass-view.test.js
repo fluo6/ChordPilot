@@ -300,3 +300,31 @@ test('sparse bass inspector prioritises measured tails without transposing its s
  chart.bars[0].bass_events[0].end=2.75;
  assert.deepEqual(current(),[[2,2.75,33],[2.75,3,40],[3,4,43]]);
 });
+
+test('shared bass attacks keep their cross-bar ties when another sounding pitch separates the saved fragments',()=>{
+ const {bassChartNotes}=bass();
+ for(const pitches of [[35,48],[48,35],[31,38,45]])for(const count of [4,5,6])for(const key_offset of [-2,0,2]){
+   const bars=[0,1,2].map((start,i)=>({start,bass_events:(i===1?[...pitches].reverse():pitches)
+     .map(midi=>({start,end:start+1,midi,attack_start:midi===pitches[1]&&start===2?2:0}))}));
+   const chart={bars,duration:3,key_offset},before=JSON.stringify(chart);
+   const observed=bassChartNotes(chart,count);
+   for(const [i,bar] of observed.entries()){
+     assert.equal(bar.length,pitches.length);
+     for(const n of bar){
+       const repeated=n.midi===pitches[1]+key_offset;
+       assert.equal(n.continuesFromPrevious,i>0&&!(repeated&&i===2));
+       assert.equal(n.continuesToNext,i<2&&!(repeated&&i===1));
+       if(n.continuesFromPrevious)assert.deepEqual(plain(n.position),plain(observed[i-1].find(p=>p.midi===n.midi).position));
+     }
+   }
+   assert.equal(JSON.stringify(chart),before);
+ }
+});
+
+test('an explicitly reviewed gap between interleaved same-attack bass pieces is not filled',()=>{
+ const {bassChartNotes}=bass(); const chart={duration:3,bars:[{start:0,bass_events:[
+   {start:0,end:.998,midi:40,attack_start:0,reviewed_end:true},{start:.3,end:1.5,midi:47,attack_start:.3},
+   {start:1,end:2,midi:40,attack_start:0,reviewed_start:true}]}]};
+ const observed=bassChartNotes(chart,4)[0].filter(n=>n.midi===40);
+ assert.deepEqual(plain(observed.map(n=>[n.start,n.end])),[[0,.998],[1,2]]);
+});

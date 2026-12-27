@@ -166,6 +166,65 @@ function stabilizedChordFrame(display) {
   } };
 }
 
+// Playback can advance while the musician edits an inspector field. Keep
+// its selected measure/event stable until focus leaves that editor.
+function detailEditOwner(field) {
+  return { chart: state.chart, bar: state.chart?.bars?.[state.selectedIndex],
+    event: field === "chord" || field === "notes" ? state.selectedChordEventIndex : null };
+}
+
+function detailEditOwnerCurrent(input) {
+  const owner = input._detailEditOwner;
+  if (!owner) return true;
+  return owner.chart === state.chart && owner.bar === state.chart?.bars?.[state.selectedIndex]
+    && (owner.event === null || owner.event === state.selectedChordEventIndex);
+}
+
+function bindDetailField(input, field, eventType) {
+  input.addEventListener("focus", () => {
+    input._detailEditOwner = detailEditOwner(field);
+    input._detailEditBefore = input.value;
+    input._detailEditCancelled = false;
+  });
+  input.addEventListener(eventType, () => {
+    if (!input._detailEditCancelled && detailEditOwnerCurrent(input)) {
+      updateSelectedBarFromDetail(field, field === "repeat_start" ? input.checked : input.value);
+    }
+  });
+  input.addEventListener("blur", () => {
+    input._detailEditOwner = null;
+    input._detailEditCancelled = false;
+  });
+}
+
+function handleDetailChordKey(event) {
+  if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+  const input = elements.detailChordInput;
+  event.preventDefault();
+  if (event.key === "Escape") {
+    input._detailEditCancelled = true;
+    input.value = input._detailEditBefore ?? input.value;
+  }
+  input.blur();
+}
+
+function detailEditHasFocus() {
+  if (typeof document === "undefined") return false;
+  const focused = document.activeElement;
+  if (!focused) return false;
+  if (["detailSectionInput", "detailChordInput", "detailStartInput",
+    "detailRepeatStartInput", "detailRepeatEndInput", "detailLyricsInput", "detailNotesInput"]
+    .some(key => elements[key] === focused)) return true;
+  const chartForm = focused.closest?.(".chart-chord-edit");
+  if (chartForm?._detailEditOwner && detailEditOwnerCurrent(chartForm)) return true;
+  const sectionForm = focused.closest?.("#songStructureForm") ||
+    (focused.id === "songSectionRole" ? document.getElementById?.("songStructureForm") : null);
+  if (sectionForm && sectionForm._chart === state.chart && sectionForm._id === state.chart?.bars?.[state.selectedIndex]?.section_id) return true;
+  return Boolean(focused.closest?.("#transcriptionReview") &&
+    (["INPUT", "TEXTAREA", "SELECT"].includes(focused.tagName) || focused.isContentEditable ||
+      focused.closest?.("#transcriptionReview form")));
+}
+
 function updateActiveBarFromPlayback() {
   const originalTime = state.unlinkedSourceTime ?? Number(elements.audioPlayer.currentTime || 0) * (Number(state.audioPreview?.tempoRate) || 1);
   const nextIndex = findPlaybackBarIndex(originalTime);
@@ -174,20 +233,22 @@ function updateActiveBarFromPlayback() {
   const nextEventIndex = activeChordEvent(events, originalTime, terminalEnd);
   const nextBeatNumber = beatNumberAtTime(nextIndex, originalTime);
   const nextSpectrumStart = detailSpectrumFrame(events[nextEventIndex], originalTime)?.start ?? null;
+  const editing = detailEditHasFocus();
+  const selectedMatches = nextIndex === state.selectedIndex &&
+    Math.max(0, nextEventIndex) === state.selectedChordEventIndex;
   if (nextIndex === state.activeIndex
     && nextEventIndex === state.activeChordEventIndex
     && nextBeatNumber === state.activeBeatNumber
     && nextSpectrumStart === state.activeDetailSpectrumStart
-    && (nextIndex < 0 || (nextIndex === state.selectedIndex
-      && Math.max(0, nextEventIndex) === state.selectedChordEventIndex))) {
+    && (nextIndex < 0 || selectedMatches || editing)) {
     // Bass source-cell timing remains independent of manual chord boundaries.
-    if (nextIndex >= 0 && typeof renderDetailBass === "function") {
+    if (nextIndex >= 0 && selectedMatches && typeof renderDetailBass === "function") {
       renderDetailBass(state.chart.bars[nextIndex], barEndTime(nextIndex), originalTime);
     }
-    if (nextIndex >= 0 && typeof renderDetailGuitar === "function") {
+    if (nextIndex >= 0 && selectedMatches && typeof renderDetailGuitar === "function") {
       renderDetailGuitar(state.chart.bars[nextIndex], barEndTime(nextIndex), originalTime);
     }
-    if (nextIndex >= 0 && typeof renderDetailDrums === 'function') {
+    if (nextIndex >= 0 && selectedMatches && typeof renderDetailDrums === 'function') {
       renderDetailDrums(state.chart.bars[nextIndex],barEndTime(nextIndex),originalTime);
     }
     if (typeof updateChartPlayback === 'function') updateChartPlayback(originalTime,nextIndex);
@@ -198,7 +259,7 @@ function updateActiveBarFromPlayback() {
   state.activeChordEventIndex = nextEventIndex;
   state.activeBeatNumber = nextBeatNumber;
   state.activeDetailSpectrumStart = nextSpectrumStart;
-  if (nextIndex >= 0) {
+  if (nextIndex >= 0 && !editing) {
     state.selectedIndex = nextIndex;
     state.selectedChordEventIndex = Math.max(0, nextEventIndex);
   }
@@ -860,13 +921,13 @@ function renderMeasureGridPreview(container) {
       cell.dataset.index = String(index);
       cell.classList.toggle("selected", index === state.selectedIndex);
       cell.classList.toggle("active", index === state.activeIndex);
-      cell.title = `Bar ${bar.number || index + 1} - ${formatSeconds(bar.start)}s`;
+      cell.title = `Bar ${displayedBarNumber(bar, index)} - ${formatSeconds(bar.start)}s`;
       cell.addEventListener("click", () => selectBar(index, true));
       enableMeasureChordKeyboard(cell, index);
 
       const number = document.createElement("span");
       number.className = "measure-number";
-      number.textContent = bar.number || index + 1;
+      number.textContent = displayedBarNumber(bar, index);
       const chord = document.createElement("strong");
       appendChordBeatTrack(chord, index);
       const meta = document.createElement("em");
@@ -903,7 +964,7 @@ function renderIrealPreview(container) {
       measure.dataset.index = String(index);
       measure.classList.toggle("selected", index === state.selectedIndex);
       measure.classList.toggle("active", index === state.activeIndex);
-      measure.title = `Bar ${bar.number || index + 1} - ${formatSeconds(bar.start)}s`;
+      measure.title = `Bar ${displayedBarNumber(bar, index)} - ${formatSeconds(bar.start)}s`;
       measure.addEventListener("click", () => selectBar(index, true));
       enableMeasureChordKeyboard(measure, index);
 
@@ -918,7 +979,7 @@ function renderIrealPreview(container) {
       rightBar.classList.toggle("repeat", repeatEndCount(bar.repeat_end) > 0);
       rightBar.textContent = repeatEndCount(bar.repeat_end) > 0 ? ":|" : "|";
       const number = document.createElement("em");
-      number.textContent = bar.number || index + 1;
+      number.textContent = displayedBarNumber(bar, index);
       const repeat = document.createElement("small");
       repeat.textContent = repeatEndCount(bar.repeat_end) > 1 ? `${repeatEndCount(bar.repeat_end)}x` : "";
       measure.append(leftBar, chord, repeat, rightBar, number);
@@ -964,7 +1025,8 @@ function renderChordProPreview(container) {
       system.append(measure);
     });
     system.append(document.createTextNode('|\n'));
-    const lyrics=row.map(({bar})=>barLyricText(bar)).filter(Boolean).join(' / ');
+    // Omitting silent measures must not make a cue appear attached to another bar.
+    const lyrics=row.flatMap(({bar,index})=>{const cue=barLyricText(bar);return cue?[displayedBarNumber(bar,index)+': '+cue]:[];}).join(' / ');
     if(lyrics) system.append(document.createTextNode(lyrics+'\n'));
     system.append(document.createTextNode('\n'));text.append(system);
   });
@@ -1030,6 +1092,11 @@ function setDetailChordEditing(editing) {
 }
 
 function updateDetailPane() {
+  // A background analysis or project switch can replace the selected bar
+  // without changing its numeric index. Never keep an old focused draft in
+  // the replacement inspector. Its blur handler rejects stale change events.
+  const focused = document.activeElement;
+  if (focused?._detailEditOwner && !detailEditOwnerCurrent(focused)) focused.blur();
   if(typeof syncAnalysisWorkspace==='function')syncAnalysisWorkspace();
   if(typeof renderTranscriptionReview==='function') renderTranscriptionReview();
   const bar = getSelectedBar();
@@ -1105,7 +1172,7 @@ function updateDetailPane() {
   const beatNumber = followsPlayback
     ? state.activeBeatNumber
     : beatNumberAtTime(state.selectedIndex, Number(event?.start ?? bar.start));
-  elements.detailBarLabel.textContent = `Bar ${bar.number || state.selectedIndex + 1} · Beat ${beatNumber || 1}`;
+  elements.detailBarLabel.textContent = `Bar ${displayedBarNumber(bar, state.selectedIndex)} · Beat ${beatNumber || 1}`;
   if (document.activeElement !== elements.detailSectionInput) {
     elements.detailSectionInput.value = bar.section || "";
   }
@@ -1168,6 +1235,11 @@ function renderChartReasonPane(bar = getSelectedBar()) {
   if (!elements.chartReasonPane || !elements.chartReasonLabel) {
     return;
   }
+  const activeForm = typeof document === "undefined" ? null : document.activeElement?.closest?.(".chart-chord-edit");
+  // A playback tick or a layout refresh must not replace a focused chord
+  // correction form. Only preserve the form for its exact current owner.
+  if (bar && activeForm?._detailEditOwner && detailEditOwnerCurrent(activeForm)
+      && elements.chartReasonPane.contains(activeForm)) return;
   elements.chartReasonPane.innerHTML = "";
   if (!bar) {
     elements.chartReasonLabel.textContent = "No bar";
@@ -1176,7 +1248,7 @@ function renderChartReasonPane(bar = getSelectedBar()) {
   }
 
   const display = bar === getSelectedBar() ? selectedChordTarget() || bar : bar;
-  const barNumber = getSelectedBar()?.number || state.selectedIndex + 1;
+  const barNumber = displayedBarNumber(getSelectedBar(), state.selectedIndex);
   elements.chartReasonLabel.textContent = `Bar ${barNumber}${display !== bar ? ` · ${display.chord}` : ""}`;
   const chord = document.createElement("strong");
   chord.className = "chart-reason-chord";
@@ -1577,7 +1649,7 @@ function showChordSuggestion(index, anchor) {
 
   const header = document.createElement("div");
   header.className = "suggestion-head";
-  header.textContent = `Bar ${bar.number || index + 1}`;
+  header.textContent = `Bar ${displayedBarNumber(bar, index)}`;
   elements.chordSuggestion.appendChild(header);
 
   const evidence = document.createElement("div");
@@ -1642,6 +1714,11 @@ function updateBarStart(index,value) {
   if(!bar || (typeof value==="string" && !value.trim()) || !Number.isFinite(start) || start<0 || start>=chart.duration || chart.bars.some(item=>item!==bar && item.start===start))return false;
   if (bar.start===start) return true;
   const newIndex=chart.bars.filter(item=>item!==bar && item.start<start).length;
+  if(newIndex!==index && chart.bars.slice(Math.min(index,newIndex),Math.max(index,newIndex)+1)
+    .some(item=>item.repeat_start || repeatEndCount(item.repeat_end)>0)) {
+    if(typeof setStatus==="function")setStatus("Move or clear repeat markers before reordering these measures.");
+    return false;
+  }
   const low=Math.max(0,Math.min(index,newIndex)-1), high=Math.max(index,newIndex);
   // Include both old/new predecessors and every interval crossed by the move.
   // All helpers live in actions.js in the app; the fallback supports minimal
@@ -1658,8 +1735,14 @@ function updateBarStart(index,value) {
     restoreChordMeasureEvidence(owner,end,evidence);
     restoreMeasureEvidence(owner,end,evidence);
   }
-  renumberBars();
-  if(selected)state.selectedIndex=state.chart.bars.indexOf(selected);
+  // A timing correction that leaves bar order unchanged must not rewrite score labels.
+  if(newIndex!==index)renumberBars();
+  if(selected){
+    state.selectedIndex=state.chart.bars.indexOf(selected);
+    const end=chart.bars[state.selectedIndex+1]?.start ?? chart.duration;
+    const count=typeof barChordEvents==="function"?barChordEvents(selected,end).length:(selected.chord_events?.length||1);
+    state.selectedChordEventIndex=Math.max(0,Math.min(Number(state.selectedChordEventIndex)||0,Math.max(0,count-1)));
+  }
   if(active)state.activeIndex=state.chart.bars.indexOf(active);
   if(typeof SongStructure!=='undefined')SongStructure.project(state.chart,true);
   return true;
@@ -1698,6 +1781,7 @@ function applySelectedChordCorrection(field, value) {
   if (!bar) return;
   if (field === "chord" && !String(value || "").trim()) return;
   const target = selectedChordTarget();
+  if (field === "chord" && String(value).trim() === target.chord) return;
   if(field==='chord' && typeof captureDetectedChords==='function') captureDetectedChords(bar,barEndTime(state.selectedIndex),Number(state.chart.key_offset) || 0);
   if (field === "chord") {
     target.chord = String(value).trim();target.manual=true;target.evidence_stale=true;

@@ -100,19 +100,25 @@ function repairOverlappingBassPositions(notes,strings) {
 function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   if (!bar || !Number.isFinite(bar.start) || !(barEnd > bar.start)) return [];
   const notes = [];
-  const merge=source=>source.sort((a,b)=>a.start-b.start).reduce((merged,note)=>{
-    const previous=merged.at(-1);
-    // Preserve an explicitly edited rest, even when the display grid cannot draw it.
-    const joinTolerance=previous?.reviewed_end || note.reviewed_start ? 0 : .005;
-    if(previous?.midi===note.midi && note.start<=previous.end+joinTolerance
-      && (!Array.isArray(bassEvents) || note.attack_start===previous.attack_start)) {
-      if(note.end>previous.end){previous.end=note.end;previous.reviewed_end=note.reviewed_end;}
-      else if(note.end===previous.end && note.reviewed_end)previous.reviewed_end=true;
-      if(note.manual || previous.manual) {previous.manual=true;delete previous.confidence;}
+  const merge=source=>{
+    const merged=[],lastByPitch=new Map();
+    for(const note of source.sort((a,b)=>a.start-b.start)){
+      // A different pitch can sound between two clipped fragments of one
+      // explicit attack. Keep legacy unmarked cells' adjacent-only behavior.
+      const previous=Array.isArray(bassEvents)&&Number.isFinite(note.attack_start)
+        ? lastByPitch.get(note.midi) : merged.at(-1);
+      const joinTolerance=previous?.reviewed_end || note.reviewed_start ? 0 : .005;
+      if(previous?.midi===note.midi && note.start<=previous.end+joinTolerance
+        && (!Array.isArray(bassEvents) || note.attack_start===previous.attack_start)) {
+        if(note.end>previous.end){previous.end=note.end;previous.reviewed_end=note.reviewed_end;}
+        else if(note.end===previous.end && note.reviewed_end)previous.reviewed_end=true;
+        if(note.manual || previous.manual) {previous.manual=true;delete previous.confidence;}
+      } else {
+        const copy={...note};merged.push(copy);lastByPitch.set(note.midi,copy);
+      }
     }
-    else merged.push({...note});
     return merged;
-  },[]);
+  };
   if (Array.isArray(bassEvents)) {
     // The detector has a narrower pitch range than imported saved MIDI.
     // Do not hide a valid pitch from notation just because the current
@@ -692,7 +698,7 @@ function renderDetailBass(bar, barEnd, time) {
     } else container.append(text('p', bar ? 'No confident bass fundamental for this bar. Reanalyse Chords with an existing bass stem to refresh.' : 'Select a bar to see its bass notes.', 'study-muted'));
   }
   container.querySelector('.bass-view-current').textContent = bar
-    ? `Bar ${bar.number || state.selectedIndex + 1} · ${current ? bassPitchLabel(current.midi) : 'No bass note at cursor'}` : 'No bar selected';
+    ? `Bar ${displayedBarNumber(bar, state.selectedIndex)} · ${current ? bassPitchLabel(current.midi) : 'No bass note at cursor'}` : 'No bar selected';
   container.querySelectorAll('[data-fretboard-midi]').forEach(node => node.classList.toggle('bass-current',
     Number(node.getAttribute('data-fretboard-midi')) === current?.midi && Number(node.getAttribute('data-fretboard-string')) === current?.position?.string
       && Number(node.getAttribute('data-fretboard-fret')) === current?.position?.fret));

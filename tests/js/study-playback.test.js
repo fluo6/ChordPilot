@@ -452,3 +452,40 @@ for (const lanes of [1, 2]) test("a non-seekable "+lanes+"-lane source cannot re
   assert.equal(await pending,false); assert.ok(e.players.every(p=>p.paused));
   assert.match(e.messages.at(-1),/seek|selected interval/i);
 });
+
+test("initial comparison release waits for its final decoder seek before unmuting",async()=>{
+ const e=setup({perLane:true});e.state.study.draft.sources=["other","full_mix"];
+ let finished=false;const opening=e.playStudySelection({loop:true}).then(x=>{finished=true;return x;});
+ const [fast,slow]=e.players;let t=slow.currentTime;let write=0;
+ Object.defineProperty(slow,'currentTime',{get:()=>t,set:v=>{t=v;if(++write>=2){slow.seeking=true;slow.readyState=1;}}});
+ fast.ready();slow.ready();
+ await new Promise(r=>setImmediate(r));
+ assert.equal(finished,false,"final seek is not a playable comparison yet");
+ assert.ok(e.players.every(p=>p.muted));
+ slow.seeking=false;slow.readyState=4;slow.events.seeked?.();
+ assert.equal(await opening,true);
+ assert.ok(e.players.every(p=>!p.muted&&!p.paused));
+ e.stopStudyPlayback();
+});
+test("a stop during final seek alignment cannot reopen or unmute old audition players",async()=>{
+ const e=setup({perLane:true});e.state.study.draft.sources=["other","full_mix"];
+ const opening=e.playStudySelection({loop:true});
+ const [fast,slow]=e.players;let t=slow.currentTime;let write=0;
+ Object.defineProperty(slow,'currentTime',{get:()=>t,set:v=>{t=v;if(++write>=2){slow.seeking=true;slow.readyState=1;}}});
+ fast.ready();slow.ready();await new Promise(r=>setImmediate(r));e.stopStudyPlayback();
+ slow.seeking=false;slow.readyState=4;
+ assert.equal(await opening,false);
+ assert.ok(e.players.every(p=>p.paused&&p.muted));
+});
+
+test("loop restart does not release a fast comparison while the final rewind is unresolved",async()=>{
+ const e=setup();e.state.study.draft.sources=["other","full_mix"];assert.equal(await e.playStudySelection({loop:true}),true);
+ const [fast,slow]=e.players;let t=slow.currentTime;let writes=0;
+ Object.defineProperty(slow,'currentTime',{get:()=>t,set:v=>{t=v;if(++writes>=3){slow.seeking=true;slow.readyState=1;}}});
+ fast.currentTime=3;fast.events.timeupdate();await new Promise(r=>setImmediate(r));
+ assert.ok(e.players.every(p=>p.muted&&p.paused));
+ slow.seeking=false;slow.readyState=4;slow.events.seeked();
+ await new Promise(r=>setTimeout(r,35));
+ assert.ok(e.players.every(p=>!p.muted&&!p.paused));
+ e.stopStudyPlayback();
+});

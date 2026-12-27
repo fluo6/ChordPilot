@@ -51,3 +51,20 @@ test('clearing the numeric input before entering a new bar time never moves the 
  const before=JSON.stringify(f.chart.bars);
  assert.equal(f.updateBarStart(1,""),false);assert.equal(JSON.stringify(f.chart.bars),before);
 });
+
+test('reordering a bar across repeat markers cannot create an orphan repeat; same-order timing correction remains allowed',()=>{
+ const f=fixture();f.chart.bars[1].repeat_start=true;f.chart.bars[2].repeat_end=2;
+ const before=JSON.stringify(f.chart);
+ assert.equal(f.updateBarStart(1,5),false);
+ assert.equal(JSON.stringify(f.chart),before);
+ assert.equal(f.updateBarStart(1,1.5),true);
+ assert.equal(f.chart.bars[1].repeat_start,true);
+ assert.equal(f.chart.bars[2].repeat_end,2);
+});
+test('a moved bar owns a valid chord selection after the original subevents have moved away',()=>{
+ const f=fixture();f.state.selectedChordEventIndex=1;
+ assert.equal(f.updateBarStart(1,5),true);
+ assert.equal(f.state.selectedIndex,2);
+ assert.equal(f.chart.bars[2].chord_events.length,1);
+ assert.equal(f.state.selectedChordEventIndex,0);
+});

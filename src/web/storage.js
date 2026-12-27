@@ -102,18 +102,62 @@ function isOpaqueMediaUrl(key, value, record) {
     && value === `/api/media/${record.id}`;
 }
 
-function redactLocationMetadata(value, { preserveOpaqueMediaUrls = false } = {}) {
+// Review bases and verification receipts are JSON strings, not ordinary
+// object properties. A native chart embeds its local source path in the
+// first basis slot. Do not publish that path or silently revive stale edits.
+const REVIEW_REVALIDATE = "Review requires revalidation after portable redaction.";
+function redactReviewBasis(serialized, chartSource, options) {
+  let basis;
+  try { basis = JSON.parse(serialized); } catch (_) {
+    return isFilesystemLocation(serialized) ? REVIEW_REVALIDATE : serialized;
+  }
+  if (!Array.isArray(basis) || ![6,7].includes(basis.length) ||
+      !Number.isFinite(basis[1]) || !Number.isFinite(basis[2])) {
+    return isFilesystemLocation(serialized) ? REVIEW_REVALIDATE : serialized;
+  }
+  if (basis[0] !== chartSource) return REVIEW_REVALIDATE;
+  // This is the one deliberate portable identity projection. Everything
+  // else must retain its exact basis; redacted nested options need review.
+  basis[0] = null;
+  const json = JSON.stringify(basis);
+  const redacted = JSON.stringify(redactLocationMetadata(basis, options, chartSource));
+  return json === redacted ? json : REVIEW_REVALIDATE;
+}
+function redactVerificationReceipt(value, options, chartSource) {
+  const copy = redactLocationMetadata(value, options, chartSource);
+  if (typeof value?.events !== "string") return copy;
+  try {
+    const events = JSON.parse(value.events);
+    if (JSON.stringify(events) !== JSON.stringify(redactLocationMetadata(events, options, chartSource))) {
+      copy.events = REVIEW_REVALIDATE;
+    }
+  } catch (_) {
+    if (isFilesystemLocation(value.events)) copy.events = REVIEW_REVALIDATE;
+  }
+  return copy;
+}
+function redactLocationMetadata(value, { preserveOpaqueMediaUrls = false } = {}, inheritedChartSource = null) {
+  const options = { preserveOpaqueMediaUrls };
   if (Array.isArray(value)) {
-    return value.map((child) => redactLocationMetadata(child, { preserveOpaqueMediaUrls }));
+    return value.map((child) => redactLocationMetadata(child, options, inheritedChartSource));
   }
   if (!value || typeof value !== "object") {
     return value;
   }
+  const chartSource = Array.isArray(value.bars)
+    ? (typeof value.source_path === "string" ? value.source_path : null) : inheritedChartSource;
+  const isReview = typeof value.basis === "string";
   return Object.fromEntries(Object.entries(value)
     .filter(([key, child]) => !shouldRedactLocationMetadata(key, child)
       || (key === "coverUrl" && approvedOnlineCover(value))
       || (preserveOpaqueMediaUrls && isOpaqueMediaUrl(key, child, value)))
-    .map(([key, child]) => [key, redactLocationMetadata(child, { preserveOpaqueMediaUrls })]));
+    .map(([key, child]) => {
+      if (isReview && key === "basis") return [key, redactReviewBasis(child, chartSource, options)];
+      if (isReview && key === "verified" && child && typeof child === "object") {
+        return [key, redactVerificationReceipt(child, options, chartSource)];
+      }
+      return [key, redactLocationMetadata(child, options, chartSource)];
+    }));
 }
 
 const redactPaths = redactLocationMetadata;

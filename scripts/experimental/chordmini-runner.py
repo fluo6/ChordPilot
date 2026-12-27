@@ -37,6 +37,17 @@ def segments_from_frames(labels, duration):
     return rows
 
 
+def _cpu_session(ort, model_path):
+    # This adapter is a local-only analysis path. The installed runtime can
+    # enable platform telemetry independently of the model and input files.
+    ort.disable_telemetry_events()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 3
+    options.inter_op_num_threads = 1
+    return ort.InferenceSession(str(model_path), sess_options=options,
+                                providers=["CPUExecutionProvider"])
+
+
 def infer(source):
     import librosa
     import numpy as np
@@ -61,11 +72,7 @@ def infer(source):
     features = np.log(np.abs(cqt).T + 1e-6).astype("float32")
     count = len(features)
     windows = np.pad(features, ((0, (-count) % 1728), (0, 0))).reshape(-1, 16, 108, 144)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 3
-    options.inter_op_num_threads = 1
-    model = ort.InferenceSession(str(root / "chordnet.onnx"), sess_options=options,
-                                 providers=["CPUExecutionProvider"])
+    model = _cpu_session(ort, root / "chordnet.onnx")
     if model.get_inputs()[0].shape != [16, 108, 144]:
         raise ValueError("Unexpected ChordMini model input.")
     logits = np.concatenate([model.run(["logits"], {"features": window})[0].reshape(-1, 170)

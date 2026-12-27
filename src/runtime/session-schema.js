@@ -22,4 +22,19 @@ function sessionSchemaError(session, { legacy = false } = {}) {
   return null;
 }
 
-module.exports = {sessionSchemaError};
+const NATIVE_SESSION_LIMIT_BYTES = 96 * 1024 * 1024;
+
+// Keep ordinary desktop saves readable. A pretty-printed large evidence
+// bundle can exceed our own reader limit even when its compact JSON fits.
+function encodeNativeSession(session, limit = NATIVE_SESSION_LIMIT_BYTES) {
+  const validationError = sessionSchemaError(session, {legacy:true});
+  if (validationError) throw new Error(validationError);
+  let json = JSON.stringify(session, null, 2);
+  if (Buffer.byteLength(json, "utf8") > limit) json = JSON.stringify(session);
+  if (Buffer.byteLength(json, "utf8") > limit) {
+    throw new Error("Session file exceeds the 96 MiB limit even without formatting.");
+  }
+  return json;
+}
+
+module.exports = {sessionSchemaError, NATIVE_SESSION_LIMIT_BYTES, encodeNativeSession};

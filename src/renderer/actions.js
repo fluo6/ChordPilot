@@ -498,7 +498,7 @@ function resetAudioPreview() {
   applyPlaybackRate();
   if (resumePlayback) {
     elements.audioPlayer.play().catch((error) => {
-      if (request === audioPreviewRequest && sameProject()) setStatus(error.message);
+      if (error?.name !== "AbortError" && request === audioPreviewRequest && sameProject()) setStatus(error.message);
     });
   }
   updateAudioPreviewState();
@@ -581,6 +581,12 @@ async function lookupSourceMetadata() {
   }
 }
 
+// A full or chord-only refresh can replace the chart while the user visits
+// other workspaces. The title is safe to carry into any new measure grid.
+function chartRefreshContent(chart) {
+  return JSON.stringify({ ...chart, title: undefined });
+}
+
 async function analyzeAudio(settings = {}) {
   if (!state.audio?.path || state.audio.exists === false || state.isAnalyzing || state.drumBusy || state.melodyBusy || state.study?.busy) {
     return;
@@ -614,11 +620,15 @@ async function analyzeAudio(settings = {}) {
     }
     options.require_stems = requireStems;
     appendLog(`options: key ${options.known_key || "auto"}, bpm ${options.min_bpm}-${options.max_bpm}, beat offset ${options.beat_offset}s, chroma ${options.chroma_low_hz}-${options.chroma_high_hz}Hz, alternatives ${options.chord_alternatives}, chord source ${options.chord_source}, simplify ${options.simplify_chords ? "on" : "off"}, lyrics ${options.lyrics_enabled ? `${options.lyrics_model}/${options.lyrics_language || "auto"}` : "off"}`);
+    const submittedContent = chartRefreshContent(previousChart);
     const result = await window.chordPilot.analyze(sourceAudio.path, mode, options, savedAudioFingerprint(sourceAudio, state.chart),...owner.args);
     if (!rendererAnalysisCurrent(owner)){finishJob(job,"Analysis cancelled after changing project");return;}
     if (state.audio !== sourceAudio || state.chart !== previousChart || sourceAudio.exists === false) {
       finishJob(job, `Analysis finished for the previous session: ${sourceAudio.name}`);
       return;
+    }
+    if (chartRefreshContent(previousChart) !== submittedContent) {
+      throw Error("The chart changed during analysis. Your edits were retained; run again to refresh.");
     }
     if (previousChart?.title) result.title = previousChart.title;
     preserveDrumAnalysis(result, previousChart, state.audio?.content_sha256);
@@ -897,10 +907,9 @@ async function reanalyzeSection(section) {
     const previousChart = state.chart;
     // The title can safely be carried into any result. Other in-flight edits
     // may have a different measure grid, so never overwrite or guess ownership.
-    const chartContent = () => JSON.stringify({ ...previousChart, title: undefined });
-    const submittedContent = chartContent();
+    const submittedContent = chartRefreshContent(previousChart);
     const result = await runAnalysisWithOptions(options, "Reanalysing chords...", "Reanalysing chords", candidate => {
-      if (chartContent() !== submittedContent) {
+      if (chartRefreshContent(previousChart) !== submittedContent) {
         throw Error("The chart changed during chord analysis. Your edits were retained; run again to refresh.");
       }
       copyExistingLyricsToBars(candidate, previousChart);
@@ -1350,6 +1359,22 @@ function midiExportData(chart, track = 'all') {
   };
 }
 
+// Explicit reviewed score exports use the same source-clock projection and
+// stale-edit guards as reviewed MIDI, without changing the decoded chart or
+// the existing detected/chord-only MusicXML modes.
+function reviewedMusicxmlChart(chart, mode) {
+  const full = mode === "full-score";
+  const tracks = midiExportData(chart, full ? "all-reviewed" : "melody-reviewed");
+  return {
+    ...chart,
+    melody: { ...chart.melody, ...tracks.melody },
+    ...(full ? {
+      bars: chart.bars.map((bar,index) => ({ ...bar, bass_events: tracks.bars[index].bass_events })),
+      drums: { ...chart.drums, ...tracks.drums }
+    } : {})
+  };
+}
+
 function captureProjectExportPaths() {
   if (typeof state === 'undefined') return [];
   const rows = [state.chart?.stems?.stems, state.chart?.stems?.extra_stems,
@@ -1406,13 +1431,16 @@ async function exportChart(format) {
         editedProjection.drums.fingerprint = state.chart.drums.fingerprint;
       }
     }
-    const scoreMode = format === "musicxml" ? document.getElementById("musicxmlExportMode")?.value : undefined;
+    const selection = format === "musicxml" ? document.getElementById("musicxmlExportMode")?.value : undefined;
+    const reviewedScore = ["lead-sheet-reviewed", "full-score-reviewed"].includes(selection);
+    const scoreMode = reviewedScore ? selection.replace("-reviewed", "") : selection;
+    const score = reviewedScore ? reviewedMusicxmlChart(state.chart, scoreMode) : state.chart;
     const scoreArgs = scoreMode && scoreMode !== "chords" ? [scoreMode] : [];
     const result = combinedMode
       ? await window.chordPilot.exportReviewedMelodyMidi('all', editedProjection || null, combinedMode, protectedPaths)
       : reviewedBendTrack
       ? await window.chordPilot.exportReviewedMelodyMidi(reviewedBendTrack, editedProjection, undefined, protectedPaths)
-      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : state.chart, format,
+      : await window.chordPilot.exportChart(format === 'midi' ? midiExportData(state.chart, track) : score, format,
           ...(window.chordPilot.isWebRuntime ? [current] : [printRequest, protectedPaths]), ...scoreArgs);
     if (!current()) return;
     setStatus(result ? (combinedMode

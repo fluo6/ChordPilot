@@ -11,7 +11,7 @@ const { registerBackendChild, signalManagedChild } = require("./managed-child");
 const { usableLeadFile, completePcmWav } = require("./vocal-source");
 const { markContradictoryStructureSource, savedSourceHash, audioContentHash, savedStemHash, captureComponentRevisions, assertRequestedStemHashes, verifyStemContent, markChangedStemReviews } = require("./source-identity");
 const { approvedOnlineCover } = require("./cover-art");
-const { sessionSchemaError } = require("./session-schema");
+const { sessionSchemaError, NATIVE_SESSION_LIMIT_BYTES, encodeNativeSession } = require("./session-schema");
 
 function pathToFileUrl(filePath) {
   return pathToFileURL(path.resolve(String(filePath || ""))).href;
@@ -1388,14 +1388,14 @@ function createChordPilotServices({
     const payload = session?.chart?.stems ? {
       ...session, chart: { ...session.chart, stems: withStemManifest(session.chart.stems) },
     } : session;
-    writeFileAtomicallySync(sessionPath, JSON.stringify(payload, null, 2), checkDestination);
+    writeFileAtomicallySync(sessionPath, encodeNativeSession(payload), checkDestination);
     return { path: sessionPath };
   }
 
   async function readSessionFile(sessionPath, { shouldCommit = () => true } = {}) {
     const stat = fs.statSync(sessionPath);
     if (!stat.isFile()) throw new Error("Session file is unavailable.");
-    if (stat.size > 96 * 1024 * 1024) throw new Error("Session file exceeds the 96 MiB limit.");
+    if (stat.size > NATIVE_SESSION_LIMIT_BYTES) throw new Error("Session file exceeds the 96 MiB limit.");
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
     const validationError = sessionSchemaError(session, {legacy:true});
     if (validationError) throw new Error(validationError);

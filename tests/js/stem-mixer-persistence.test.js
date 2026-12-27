@@ -711,3 +711,15 @@ test("late failed stem start cannot relax master mute while the recording is buf
   assert.ok(state.stemPlayers.every(p=>p.audio.paused));
   assert.equal(elements.audioPlayer.muted,true,"old async failure must not unmute the source");
 });
+
+test("mixer interactions cannot restart stems during a ready decoder's pending native seek", async()=>{
+  const {api,state,elements}=renderer({setInterval:()=>1,clearInterval(){}});
+  api.createStemPlayers(fixture());
+  Object.assign(elements.audioPlayer,{paused:false,readyState:4,currentTime:1.25,seeking:true});
+  state.soloStem="drums";await api.applyStemMix();
+  assert.ok(state.stemPlayers.every(p=>p.audio.paused),"seeking must park even a decoder with readyState=4");
+  assert.equal(elements.audioPlayer.muted,true);
+  elements.audioPlayer.seeking=false;await api.playStems();
+  assert.equal(get(state,"drums").audio.paused,false);
+  assert.ok(state.stemPlayers.filter(p=>p.stem.name!=="drums").every(p=>p.audio.paused));
+});
