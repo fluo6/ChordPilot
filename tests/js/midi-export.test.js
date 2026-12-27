@@ -52,6 +52,45 @@ test('MIDI can include current drum edits while the original-export option is un
   assert.deepEqual(plain(midiExportData(chart,'drums')).drums,before.drums);
 });
 
+test('reviewed dettato exports reassemble overlapping bass sustains before resolving same-pitch attacks',()=>{
+  const {midiExportData,reviewedMusicxmlChart}=loadScript('src/renderer/actions.js',['midiExportData','reviewedMusicxmlChart'],{barChordEvents:()=>[]});
+  const chart={duration:6,bass_transcription:{engine:'dettato'},bars:[
+    {start:0,bass_events:[{start:.5,end:2,midi:40,attack_start:.5},{start:1.5,end:2,midi:40,attack_start:1.5}]},
+    {start:2,bass_events:[{start:2,end:2.25,midi:40,attack_start:1.5},{start:2,end:4,midi:40,attack_start:.5}]},
+    {start:4,bass_events:[{start:4,end:5,midi:40,attack_start:.5},{start:4,end:5,midi:41,attack_start:4}]}
+  ]};
+  const before=JSON.stringify(chart);
+  const spans=exported=>plain(exported.bars.flatMap(bar=>bar.bass_events.map(n=>[n.start,n.end,n.midi])));
+  const expected=[[.5,5,40],[1.5,2.25,40],[4,5,41]];
+  for(const mode of ['bass-reviewed','all-reviewed','all-reviewed-with-accompaniment']){
+    assert.deepEqual(spans(midiExportData(chart,mode)),expected);
+  }
+  assert.deepEqual(spans(reviewedMusicxmlChart(chart,'full-score')),expected);
+  for(const mode of ['bass','all','all-with-accompaniment'])assert.deepEqual(spans(midiExportData(chart,mode)),spans(chart));
+  assert.equal(JSON.stringify(chart),before);
+  delete chart.bass_transcription;
+  assert.deepEqual(spans(midiExportData(chart,'bass-reviewed')),spans(chart));
+});
+
+test('reviewed dettato projection respects a cut, a real reattack and a missing attack identity',()=>{
+  const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents']);
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  const chart={duration:4,bass_transcription:{engine:'dettato'},bars:[
+    {start:0,bass_events:[{start:1,end:2,midi:40,attack_start:1}]},
+    {start:2,bass_events:[{start:2,end:3,midi:40,attack_start:1}]}
+  ]};
+  const tail=chart.bars[1].bass_events[0];
+  for(const attack of [2,undefined]){
+    tail.attack_start=attack;
+    assert.equal(midiExportData(chart,'bass-reviewed').bars[1].bass_events.length,1);
+  }
+  tail.attack_start=1;
+  review.setTranscriptionCorrection(chart,chart.bars[0],2,'bass',[{start:1,end:1.9,midi:40}]);
+  const bars=midiExportData(chart,'bass-reviewed').bars;
+  assert.equal(bars[0].bass_events[0].end,1.9);
+  assert.equal(bars[1].bass_events[0].start,2);
+});
+
 test('edited bass MIDI keeps the source attack across a shortened continuation', () => {
   const review=loadScript('src/renderer/transcription-review.js',['setTranscriptionCorrection','transcriptionBasis','effectiveTranscriptionEvents']);
   const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
