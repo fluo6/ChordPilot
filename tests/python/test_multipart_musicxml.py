@@ -36,6 +36,30 @@ def measure_ticks(measure):
 
 
 class MultipartMusicXmlTests(unittest.TestCase):
+    def test_no_chord_stays_in_the_chord_row_in_written_scores(self):
+        chart = control()
+        chart['bars'][1]['chord_events'] = [
+            {'start': .5, 'end': 1.5, 'chord': 'Dbmaj9'},
+            {'start': 1.5, 'end': 2.5, 'chord': 'N.C.'},
+        ]
+        before = copy.deepcopy(chart)
+        def marker(mode):
+            score = ET.fromstring(render_musicxml(chart, mode))
+            return score.findall('./part/measure')[1].findall('harmony')[1]
+
+        legacy = marker('chords')
+        self.assertIsNotNone(legacy.find('function'))
+        self.assertIsNone(legacy.find('root'))
+        for mode in ('lead-sheet', 'full-score'):
+            nc = marker(mode)
+            self.assertEqual(nc.get('placement'), 'above')
+            self.assertEqual(nc.findtext('kind'), 'none')
+            self.assertEqual(nc.find('kind').get('text'), 'N.C.')
+            self.assertEqual(nc.findtext('offset'), '192')
+            self.assertIsNone(nc.find('function'))
+            self.assertEqual(nc.find('root/root-step').get('text'), '')
+        self.assertEqual(chart, before)
+
     def test_default_mode_equivalent(self):
         self.assertEqual(render_musicxml(control()),render_musicxml(control(),musicxml_mode='chords'))
         with self.assertRaisesRegex(ValueError,'musicxml'):

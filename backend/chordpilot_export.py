@@ -897,10 +897,16 @@ def render_musicxml(chart: dict[str, Any], musicxml_mode: str = "chords") -> str
     # Preserve reusable written metadata before replacing the placeholder rests.
     templates = [copy.deepcopy(measure) for measure in measures]
     for i, measure in enumerate(measures):
-        # MusicXML <harmony><function/></harmony> (N.C.) defaults to below-staff
-        # placement in MuseScore; keep it aligned above the Lead Sheet staff.
+        # MuseScore treats <function> as Roman numeral analysis below the
+        # staff even with placement="above". For kind=none, an invisible
+        # root-step keeps N.C. in the chord row without sounding a root.
         for harmony in measure.findall("harmony"):
-            if harmony.find("function") is not None and "placement" not in harmony.attrib:
+            function = harmony.find("function")
+            if function is not None and harmony.findtext("kind") == "none":
+                harmony.remove(function)
+                root = ET.Element("root")
+                ET.SubElement(root, "root-step", text="").text = "C"
+                harmony.insert(0, root)
                 harmony.set("placement", "above")
         original = measure.find("note")
         measure.remove(original)
