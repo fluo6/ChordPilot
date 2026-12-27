@@ -2,6 +2,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadScript, plain } = require("./helpers/load-script");
 
+test("only the media fallback for the last bar converts preview to source seconds", () => {
+  const chart = {bars: [{start: 0}, {start: 2}]};
+  const b = load(chart, {audioPlayer: {duration: 5}});
+  b.context.state.audioPreview = {tempoRate: 1.5};
+  assert.equal(b.barEndTime(0), 2);
+  assert.equal(b.barEndTime(1), 7.5);
+  chart.duration = 7;
+  assert.equal(b.barEndTime(1), 7);
+});
+
 function load(chart = null, elements = {}) {
   const state = { chart, selectedIndex: -1, activeIndex: -1 };
   return loadScript("src/renderer/bars.js", [

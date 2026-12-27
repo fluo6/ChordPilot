@@ -108,6 +108,7 @@ window.addEventListener("click", (event) => {
   }
 });
 elements.audioPlayer.addEventListener("pause", () => {
+  if (!elements.audioPlayer.paused) return;
   pauseStems();
   applyStemMix();
   stopMetronome();

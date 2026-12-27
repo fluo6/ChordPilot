@@ -20,6 +20,20 @@ function abandonRendererAnalysis() {
   state.drumBusy=false;state.melodyBusy=false;
   setAnalysisActive(false);
 }
+function stopMasterTransport() {
+  elements.audioPlayer.pause?.();
+  if (typeof pauseStems === "function") pauseStems();
+  if (typeof stopMetronome === "function") stopMetronome();
+}
+
+function loadMasterAudio(url, time = 0) {
+  const master = elements.audioPlayer;
+  master.src = url;
+  // Finish resetting the old decoder before assigning the new default seek.
+  master.load?.();
+  master.currentTime = Math.max(0, Number(time) || 0);
+}
+
 function startProjectWithAudio(audio, statusText = "Audio loaded") {
   abandonRendererAnalysis();
   invalidateAudioPreviewRequest();
@@ -45,9 +59,10 @@ function startProjectWithAudio(audio, statusText = "Audio loaded") {
   state.tuningReferenceHz = 440;
   state.selectedIndex = -1;
   state.activeIndex = -1;
+  stopMasterTransport();
   clearStems();
   updateProjectIdentity();
-  elements.audioPlayer.src = audio.url;
+  loadMasterAudio(audio.url);
   applyPlaybackRate();
   elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
   renderMeta();
@@ -259,8 +274,8 @@ async function relinkAudioSourceForPreview(stillCurrent = () => true) {
   }
   state.unlinkedSourceTime = null;
   state.audioPreview = null;
-  elements.audioPlayer.src = audio.url;
-  elements.audioPlayer.currentTime = sourceTime;
+  stopMasterTransport();
+  loadMasterAudio(audio.url, sourceTime);
   elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
   updateProjectIdentity("Source audio linked.");
   renderSourceInfo();
@@ -340,14 +355,9 @@ async function applyAudioPreview(options = {}) {
     const previousPreviewTempo = Number(state.audioPreview?.tempoRate) || 1;
     const sourceTime = (elements.audioPlayer.currentTime || 0) * previousPreviewTempo;
     const resumePlayback = !elements.audioPlayer.paused;
+    stopMasterTransport();
     state.audioPreview = result;
-    elements.audioPlayer.src = result.url;
-    elements.audioPlayer.load?.();
-    try {
-      elements.audioPlayer.currentTime = Math.max(0, sourceTime / Math.max(0.001, tempoRate));
-    } catch (_error) {
-      // The audio element may not have metadata for the newly rendered file yet.
-    }
+    loadMasterAudio(result.url, sourceTime / Math.max(0.001, tempoRate));
     renderStems(state.chart?.stems);
     if (typeof applyPlaybackRate === "function") applyPlaybackRate();
     else setMediaPlaybackRate(elements.audioPlayer, 1);
@@ -481,13 +491,9 @@ function resetAudioPreview() {
   const currentTime = elements.audioPlayer.currentTime || 0;
   const previewTempo = Number(state.audioPreview?.tempoRate) || 1;
   const resumePlayback = !elements.audioPlayer.paused;
+  stopMasterTransport();
   state.audioPreview = null;
-  elements.audioPlayer.src = state.audio.url;
-  try {
-    elements.audioPlayer.currentTime = Math.max(0, currentTime * previewTempo);
-  } catch (_error) {
-    // The original audio may not have metadata loaded yet.
-  }
+  loadMasterAudio(state.audio.url, currentTime * previewTempo);
   renderStems(state.chart?.stems);
   applyPlaybackRate();
   if (resumePlayback) {
@@ -1592,6 +1598,7 @@ async function saveSession(options = {}) {
 }
 
 function restoreSessionPayload(session) {
+  stopMasterTransport();
   if(typeof abandonRendererAnalysis==="function")abandonRendererAnalysis();
   invalidateAudioPreviewRequest();
   if(typeof stopTranscriptionListen==='function') stopTranscriptionListen();
@@ -1653,7 +1660,7 @@ function restoreSessionPayload(session) {
   // No media clock is available until the user links the missing source.
   state.unlinkedSourceTime = sourceReady ? null : currentTime;
   if (sourceReady) {
-    elements.audioPlayer.src = state.audio.url;
+    loadMasterAudio(state.audio.url, currentTime);
     elements.analyzeBtn.disabled = Boolean(state.isAnalyzing);
     updateProjectIdentity();
   } else {
@@ -1673,9 +1680,6 @@ function restoreSessionPayload(session) {
   applyDetailPaneWidth();
   applyTimelineZoom({ render: true });
 
-  if (sourceReady && currentTime > 0) {
-    elements.audioPlayer.currentTime = currentTime;
-  }
   updateRowState({ scroll: true });
   updatePlayhead();
   // Opening a song starts at Timeline, regardless of its last saved workspace.

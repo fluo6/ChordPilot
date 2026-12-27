@@ -1258,7 +1258,9 @@ function barEndTime(index) {
   if (!hasChart() || index < 0) {
     return 0;
   }
-  return Number(state.chart.bars[index + 1]?.start ?? state.chart.duration ?? elements.audioPlayer.duration ?? 0);
+  const end = state.chart.bars[index + 1]?.start ?? state.chart.duration;
+  if (end != null) return Number(end);
+  return (Number(elements.audioPlayer?.duration) || 0) * (Number(state.audioPreview?.tempoRate) || 1);
 }
 
 function beatsPerBar(bar) {
