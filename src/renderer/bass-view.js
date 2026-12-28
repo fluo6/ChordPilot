@@ -101,12 +101,14 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   if (!bar || !Number.isFinite(bar.start) || !(barEnd > bar.start)) return [];
   const notes = [];
   const merge=source=>{
-    const merged=[],lastByPitch=new Map();
+    const merged=[],lastByAttack=new Map();
     for(const note of source.sort((a,b)=>a.start-b.start)){
-      // A different pitch can sound between two clipped fragments of one
-      // explicit attack. Keep legacy unmarked cells' adjacent-only behavior.
-      const previous=Array.isArray(bassEvents)&&Number.isFinite(note.attack_start)
-        ? lastByPitch.get(note.midi) : merged.at(-1);
+      // Another attack, even of the same pitch, may sound between two
+      // clipped fragments of one explicit source attack. Track its identity
+      // rather than only its pitch. Keep legacy unmarked cells adjacent-only.
+      const identity=Array.isArray(bassEvents)&&Number.isFinite(note.attack_start)
+        ? `${note.midi}:${note.attack_start}` : null;
+      const previous=identity===null ? merged.at(-1) : lastByAttack.get(identity);
       const joinTolerance=previous?.reviewed_end || note.reviewed_start ? 0 : .005;
       if(previous?.midi===note.midi && note.start<=previous.end+joinTolerance
         && (!Array.isArray(bassEvents) || note.attack_start===previous.attack_start)) {
@@ -114,7 +116,7 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
         else if(note.end===previous.end && note.reviewed_end)previous.reviewed_end=true;
         if(note.manual || previous.manual) {previous.manual=true;delete previous.confidence;}
       } else {
-        const copy={...note};merged.push(copy);lastByPitch.set(note.midi,copy);
+        const copy={...note};merged.push(copy);if(identity!==null)lastByAttack.set(identity,copy);
       }
     }
     return merged;

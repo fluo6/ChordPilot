@@ -95,7 +95,11 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
   const polyphonic=kind==='bass' || (kind==='melody' && chart.melody?.model==='dettato');
   const original=['bass','melody'].includes(kind) ? effectiveTranscriptionEvents(chart,bar,end,kind) : null;
   if(original)clean.forEach(note=>{
-    const source=original.find(item=>item.start===note.start && (!polyphonic||item.midi===note.midi));
+    const matches=original.filter(item=>item.start===note.start && (!polyphonic||item.midi===note.midi));
+    // Two overlapping detector attacks of the same pitch can have the same
+    // clipped onset but different tails. Retaining an existing tail must keep
+    // its own attack, not the first matching pitch in detector order.
+    const source=(polyphonic && matches.find(item=>item.end===note.end)) || matches[0];
     if(source && Number.isFinite(source.attack_start))note.attack_start=source.attack_start;
     else if(source)delete note.attack_start;
     if(kind==='melody'&&source){note.continuesFromPrevious=Boolean(source.continuesFromPrevious);

@@ -328,3 +328,25 @@ test('an explicitly reviewed gap between interleaved same-attack bass pieces is 
  const observed=bassChartNotes(chart,4)[0].filter(n=>n.midi===40);
  assert.deepEqual(plain(observed.map(n=>[n.start,n.end])),[[0,.998],[1,2]]);
 });
+
+test('interleaved same-pitch reattacks keep each explicit source attack joined through the barline',()=>{
+  const {bassBarNotes,bassChartNotes}=bass();
+  const first=[{start:.5,end:2,midi:40,attack_start:.5},{start:1.5,end:2,midi:40,attack_start:1.5}];
+  const second=[{start:2,end:2.75,midi:40,attack_start:.5},{start:2,end:3.25,midi:40,attack_start:1.5}];
+  const chart={duration:4,bars:[{start:0,bass_events:first},{start:2,bass_events:second}]};
+  const snapshot=JSON.stringify(chart);
+  for(const strings of [4,5,6]){
+    const phrase=bassBarNotes({start:0},4,strings,[...first,...second]);
+    assert.deepEqual(plain(phrase.map(n=>[n.start,n.end,n.attack_start])),[[.5,2.75,.5],[1.5,3.25,1.5]]);
+    const [a,b]=bassChartNotes(chart,strings);
+    for(const row of a){
+      const tail=b.find(n=>n.attack_start===row.attack_start);
+      assert.equal(row.continuesToNext,true);
+      assert.equal(tail.continuesFromPrevious,true);
+      assert.deepEqual(plain(row.position),plain(tail.position));
+    }
+    assert.ok(a.every(n=>n.position));
+    assert.notEqual(a[0].position.string,a[1].position.string);
+  }
+  assert.equal(JSON.stringify(chart),snapshot);
+});
