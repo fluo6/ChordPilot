@@ -267,7 +267,7 @@
       const left=Math.max(barBounds.realBounds.x,Math.min(x,barBounds.realBounds.x+barBounds.realBounds.w-width-3));
       const laneKey=Math.round(barBounds.realBounds.y),rows=lanes.get(laneKey)||[];let lane=rows.findIndex(right=>right+6<=left);
       if(lane<0)lane=rows.length;rows[lane]=left+width;lanes.set(laneKey,rows);
-      label.style.left=`${left}px`;label.style.top=`${barBounds.realBounds.y+21+lane*22}px`;
+      label.style.left=`${left}px`;label.style.top=`${barBounds.realBounds.y+21+lane*22}px`;label.dataset.width=String(width);
     }
     updateHighlights();
   }
@@ -302,11 +302,14 @@
     r.sheet.querySelector('.alpha-chart-print')?.remove();
     const print=document.createElement('div');print.className=`alpha-chart-print ${r.api.canvasElement.element.className}`;
     const parts=[...r.partials.values()].sort((a,b)=>a.y-b.y),font=r.api.settings.display.resources.smuflFontFamilyName;
+    const systems=r.api.boundsLookup?.staffSystems||[],attributions=[];
+    let maxWidth=0;
     for(const partial of parts){
       const chunk=document.createElement('div');chunk.className='alpha-chart-print-part';chunk.style.fontFamily=font;
       chunk.style.width=`${partial.width}px`;chunk.style.height=`${partial.height}px`;chunk.innerHTML=partial.renderResult;
       chunk.querySelectorAll('g.at').forEach(group=>group.style.fontFamily=font);
       const overlay=document.createElement('div');overlay.className='alpha-chart-overlay';
+      let overlayRight=0,overlayCount=0;
       for(const node of r.overlay.children){
         if(!node.matches('.alpha-chart-measure,.alpha-chart-chord,.alpha-chart-section-label'))continue;
         const y=parseFloat(node.style.top);if(y<partial.y-.5||y>=partial.y+partial.height-.5)continue;
@@ -321,11 +324,38 @@
         }
         const headingCollision=node.matches('.alpha-chart-measure')&&r.sectionNodes.some(({node:label,index})=>Number(node.dataset.index)===index&&Math.abs(parseFloat(label.style.top)-y)<20);
         copy.style.left=node.style.left;copy.style.top=`${y-partial.y+(headingCollision?22:0)}px`;copy.style.width=node.style.width;copy.style.height=node.style.height;overlay.append(copy);
+        const right=(parseFloat(node.style.left)||0)+(Number(node.dataset?.width)||parseFloat(node.style.width)||0);
+        if(right>overlayRight)overlayRight=right;
+        overlayCount++;
+      }
+      const matched=systems.filter(s=>s.realBounds&&s.realBounds.y<partial.y+partial.height-.5&&s.realBounds.y+s.realBounds.h>partial.y+.5);
+      const svg=chunk.querySelector('svg');
+      if(!overlayCount&&svg&&svg.children.length===1&&svg.children[0].tagName?.toLowerCase()==='text'&&/alphaTab/i.test(svg.children[0].textContent||'')){
+        attributions.push({chunk,svg,text:svg.children[0]});
+      }else if(matched.length){
+        let contentRight=overlayRight;
+        for(const s of matched){
+          contentRight=Math.max(contentRight,s.realBounds.x+s.realBounds.w,s.visualBounds?s.visualBounds.x+s.visualBounds.w:0);
+        }
+        const partWidth=contentRight>0
+          ?(overlayRight>partial.width+.5?Math.ceil(overlayRight+2):Math.min(partial.width,Math.ceil(contentRight+2)))
+          :partial.width;
+        chunk.style.width=`${partWidth}px`;
+        if(svg&&!svg.hasAttribute('viewBox')&&partWidth<partial.width)svg.setAttribute('width',`${partWidth}px`);
+        maxWidth=Math.max(maxWidth,partWidth);
+      }else{
+        maxWidth=Math.max(maxWidth,partial.width,Math.ceil(overlayRight));
       }
       chunk.append(overlay);print.append(chunk);
     }
     if(!parts.length)throw Error('alphaTab did not produce printable score pages.');
-    r.sheet.append(print);return parts.reduce((width,part)=>Math.max(width,part.width),700);
+    const printWidth=Math.max(700,Math.ceil(maxWidth));
+    for(const {chunk,svg,text} of attributions){
+      chunk.style.width=`${printWidth}px`;
+      if(!svg.hasAttribute('viewBox'))svg.setAttribute('width',`${printWidth}px`);
+      if(text.getAttribute('text-anchor')==='middle')text.setAttribute('x',String(printWidth/2));
+    }
+    r.sheet.append(print);return printWidth;
   }
   function destroyAlphaTabChart(){
     if(!runtime)return;

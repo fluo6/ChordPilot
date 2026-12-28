@@ -69,8 +69,12 @@ dialog. Preview and print use the same rendered music and notation scale.
 Systems are kept together on a page. Section labels stay with the following
 system. Playback highlights and controls are omitted from print. Paper is A4
 portrait when possible, A4 landscape for wider scores, and A3 landscape for dense
-scores. An exceptionally wide system can use wider paper rather than reducing
-every note's size. Choosing two bars per line generally reduces required width.
+scores. AlphaTab exports measure actual rendered staff, chord, and section bounds
+rather than empty wide-window canvas space, trimming excess right whitespace and
+centering the alphaTab attribution to the chosen paper width while preserving
+full width and glyph scale on dense or multi-system scores. An exceptionally wide
+system can use wider paper rather than reducing every note's size. Choosing two
+bars per line generally reduces required width.
 
 ## Rendering changes
 
