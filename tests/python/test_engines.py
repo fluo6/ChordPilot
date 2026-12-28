@@ -263,6 +263,18 @@ K:C
         chart=parse_sheetsage_abc(abc)
         self.assertEqual([b["section"] for b in chart["bars"]],["Intro","Verse","Chorus"])
 
+    def test_abc_late_key_cannot_supply_missing_opening_key(self):
+        header='M:4/4\nL:1/8\nQ:1/4=120\n'
+        for change in ('K:G\n', '[K:G]'):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "key"):
+                parse_sheetsage_abc(header+'"C"F8 |\n'+change+'"G"F8 |')
+
+    def test_abc_initial_inline_key_applies_to_both_voices(self):
+        abc='M:4/4\nL:1/8\nQ:1/4=120\n[V:1][K:G]"G"F8 |\n[V:2]F8 |'
+        chart=parse_sheetsage_abc(abc)
+        self.assertEqual(chart["key"],"G")
+        self.assertEqual([t["events"][0]["midi"] for t in chart["tracks"]],[66,66])
+
     def test_abc_midscore_key_change_updates_voice_spelling_and_keeps_initial_key(self):
         abc=('X:1\nM:4/4\nL:1/8\nQ:1/4=120\n'
              'V:Vocal name="Vocal"\nV:Ins name="Ins"\nK:A\n'
