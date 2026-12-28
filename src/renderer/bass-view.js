@@ -97,6 +97,16 @@ function repairOverlappingBassPositions(notes,strings) {
   notes.forEach((note,i)=>{note.position=best[i];});
 }
 
+function clipBassNote(note,barStart,barEnd) {
+  const start=Math.max(barStart,note.start),end=Math.min(barEnd,note.end);
+  // A confirmed passing note can vanish when both halves fall below the
+  // display threshold. Credit its full length only to the half containing
+  // its midpoint, preferring the attack bar on an even split.
+  const midpoint=(note.start+note.end)/2;
+  const ownsMidpoint=midpoint>barStart+1e-9 && midpoint<=barEnd+1e-9;
+  return {...note,start,end,scoreDuration:ownsMidpoint?note.end-note.start:end-start};
+}
+
 function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
   if (!bar || !Number.isFinite(bar.start) || !(barEnd > bar.start)) return [];
   const notes = [];
@@ -129,8 +139,7 @@ function bassBarNotes(bar, barEnd, strings = 4, bassEvents = bar?.bass_events) {
       && Number.isFinite(note.start) && Number.isFinite(note.end) && note.end>note.start));
     bassFingerings(phrase,strings);
     notes.push(...phrase.filter(note=>note.end>bar.start && note.start<barEnd)
-      .map(note => ({...note, start: Math.max(bar.start, note.start), end: Math.min(barEnd, note.end),
-        position:note.position})).filter(note => note.end > note.start));
+      .map(note=>clipBassNote(note,bar.start,barEnd)).filter(note => note.end > note.start));
   } else {
     const events = Array.isArray(bar.chord_events) && bar.chord_events.length ? bar.chord_events : [bar];
     for (const event of events) {
@@ -191,9 +200,17 @@ function bassChartNotes(chart, strings = 4) {
   const track = typeof reviewedBassTrack==='function' ? reviewedBassTrack(chart) : bars.flatMap(bar => bar.bass_events || []);
   // Plan the complete phrase once so adjacent measures keep the same fingering.
   const measured = transpose(bassBarNotes({start:bars[0]?.start}, end(bars.length - 1), strings, track));
+  // Assign before clipping so a held note stays in its voice after the other
+  // voice rests. Further overlaps use the first available voice's diagnostics.
+  const busy=[-Infinity,-Infinity];
+  for(const note of measured){
+    const free=busy.findIndex(until=>until<=note.start+1e-6);
+    note.scoreVoice=free>=0 ? free : busy.indexOf(Math.min(...busy));
+    busy[note.scoreVoice]=Math.max(busy[note.scoreVoice],note.end);
+  }
   return bars.map((bar, index) => {
-    const stop=end(index),covered=measured.filter(note=>note.end>bar.start && note.start<stop).map(note=>({...note,
-      start:Math.max(bar.start,note.start),end:Math.min(stop,note.end),
+    const stop=end(index),covered=measured.filter(note=>note.end>bar.start && note.start<stop).map(note=>({
+      ...clipBassNote(note,bar.start,stop),
       continuesFromPrevious:Boolean(note.continuesFromPrevious || note.start<bar.start),
       continuesToNext:Boolean(note.continuesToNext || note.end>stop)}));
     if(typeof hasReviewedBassEvents==='function' ? hasReviewedBassEvents(chart,bar,stop) : Array.isArray(bar.bass_events)) return covered;
@@ -280,7 +297,8 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     return Math.round((settle && Math.abs(beat-eighth)<=1/6 ? eighth : beat)*pulse);
   };
   const held=note=>Math.min(barEnd,note.end)-Math.max(bar.start,note.start)>=(barEnd-bar.start)/beats*.5;
-  const confirmedShort=note=>note.manual===true || (note.confidence>=.8 && Math.min(barEnd,note.end)-Math.max(bar.start,note.start)>=.039);
+  const confirmedShort=note=>note.manual===true || (note.confidence>=.8 &&
+    (note.scoreDuration ?? (Math.min(barEnd,note.end)-Math.max(bar.start,note.start)))>=.039);
   if(notes.some(note=>confirmedShort(note) && quantize(note.end)<=quantize(note.start))) {
     unitDenominator=32; pulse*=2; totalUnits*=2;
   }
@@ -328,7 +346,7 @@ function bassRhythm(notes, bar, barEnd, chart = {}) {
     if(end<=start){diagnostics.push({sourceIndex:index,midi:note.midi,start:note.start,end:note.end,
       reason:'This bass note portion is shorter than the display grid or overlaps a quantized note. Original evidence is retained.'});return;}
     if(displacedOverlap)diagnostics.push({sourceIndex:index,midi:note.midi,start:note.start,end:note.end,
-      reason:'Overlapping pitches cannot be represented exactly in the single bass voice. The written onset is displaced; original audio timing is retained.'});
+      reason:'The pitches overlap in the same bass voice. The written onset is displaced. Original audio timing is retained.'});
     if(start>cursor) append(cursor,start,null);
     append(start,end,index); cursor=end;
   });
@@ -599,14 +617,14 @@ function bassNotationDiagnostics(items, extraClass = '') {
   const allDisplaced = hasDisplaced && items.every(item => /displaced/i.test(item.reason || ''));
   const summary = document.createElement('summary');
   summary.textContent = allDisplaced
-    ? `${items.length} overlapping bass note${items.length === 1 ? '' : 's'} displaced in single-voice notation`
+    ? `${items.length} overlapping bass note${items.length === 1 ? '' : 's'} displaced in notation`
     : hasDisplaced
     ? `${items.length} bass notation adjustment${items.length === 1 ? '' : 's'} or omitted portion${items.length === 1 ? '' : 's'}`
     : `${items.length} bass note portion${items.length === 1 ? '' : 's'} not drawn`;
   const description = document.createElement('p');
   description.textContent = allDisplaced
-    ? 'Overlapping notes were shifted to fit the single-voice bass staff. Original note timing and pitch are unchanged.'
-    : 'These portions are shorter than the display grid, overlap after quantizing, or were displaced in single-voice notation. Original note timing and pitch are unchanged.';
+    ? 'Overlapping notes were shifted to fit the available voices. Original note timing and pitch are unchanged.'
+    : 'These portions are shorter than the display grid or overlap within a voice after quantizing. Original note timing and pitch are unchanged.';
   const list = document.createElement('ul');
   items.forEach(item => {
     const row = document.createElement('li');

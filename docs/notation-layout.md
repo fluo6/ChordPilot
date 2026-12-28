@@ -5,6 +5,13 @@ notation renderer selector, comparison view or legacy chart fallback. Pitches
 outside the detected 4/5-string tuning stay in complete standard notation with
 diagnostics. Rendering failures offer Retry, and PDF export waits for a complete
 score. Shared compact notation in the Analysis sidebar remains independent.
+The full bass score and its PDF use two voices when notes overlap. Each
+voice keeps its own rests and ties across barlines, including repeated
+pitches played on different strings. The compact sidebar still uses one
+voice. Check the display warnings for very short notes and overlaps beyond
+the available voices. The score rounds rhythm for reading. Click a note to
+seek to its source time. Display changes leave the saved evidence untouched.
+
 The development notes below also describe the earlier custom chart layouts.
 
 Run `npm run smoke:notation` for a headless bass/drum rendering, playback,

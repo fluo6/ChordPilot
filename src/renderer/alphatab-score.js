@@ -32,6 +32,25 @@
       return result;
     });
   }
+  function bassVoices(notes,bar,end,chart){
+    // Quantize each voice independently. Keep original note indices for
+    // seeking, diagnostics and TAB, and normalize offsets to one bar grid.
+    const voices=[0,1].map(voice=>{
+      const indices=notes.flatMap((note,i)=>(note.scoreVoice||0)===voice?[i]:[]);
+      return {indices,model:bassRhythm(indices.map(i=>notes[i]),bar,end,chart)};
+    });
+    const unitDenominator=Math.max(...voices.map(v=>v.model.unitDenominator));
+    const events=[],diagnostics=[];
+    voices.forEach(({indices,model},voice)=>{
+      const scale=unitDenominator/model.unitDenominator;
+      for(const event of model.events)events.push({...event,voice,offset:event.offset*scale,units:event.units*scale,
+        sourceIndex:event.sourceIndex===null?null:indices[event.sourceIndex]});
+      for(const item of model.diagnostics)diagnostics.push({...item,sourceIndex:indices[item.sourceIndex]});
+    });
+    const first=voices[0].model;
+    return {...first,unitDenominator,totalUnits:first.totalUnits*unitDenominator/first.unitDenominator,
+      events,diagnostics,splitBass:true};
+  }
   function createScore(alpha,fixture,{barsPerLine=4}={}){
     const m=alpha.model,score=new m.Score(),track=new m.Track(),staff=new m.Staff();
     const unsupported=fixture.kind==='bass'?fixture.measures.flatMap((measure,bar)=>measure.model.events
@@ -60,7 +79,8 @@
       staff.displayTranspositionPitch=-12;
     }
     const audit=[],annotations=[],diagnostics=[];
-    let previousSection='',previousEvent=null,previousNote=null;
+    let previousSection='';
+    const previous=[];
     const keyFifths={C:0,G:1,D:2,A:3,E:4,B:5,'F#':6,'C#':7,F:-1,Bb:-2,Eb:-3,Ab:-4,Db:-5,Gb:-6,Cb:-7,
       Am:0,Em:1,Bm:2,'F#m':3,'C#m':4,'G#m':5,'D#m':6,'A#m':7,Dm:-1,Gm:-2,Cm:-3,Fm:-4,Bbm:-5,Ebm:-6,Abm:-7};
     fixture.measures.forEach((source,index)=>{
@@ -90,7 +110,8 @@
       if(!staff.isPercussion && Object.hasOwn(keyFifths,fixture.key) && fixture.key.endsWith('m')){
         bar.keySignatureType=m.KeySignatureType.Minor;
       }
-      const lanes=pitched?[model.events]:drumLanes(model,splitDrums);
+      const lanes=model.splitBass?[0,1].map(v=>model.events.filter(e=>e.voice===v)):
+        pitched?[model.events]:drumLanes(model,splitDrums);
       const voices=lanes.map(()=>{const voice=new m.Voice();bar.addVoice(voice);return voice;});
       // Keep overlay anchors time-ordered even for bars with independent rhythms.
       const ordered=lanes.flatMap((lane,v)=>lane.map((event,i)=>({event,i,v})))
@@ -120,17 +141,18 @@
               reason:bassTuning.positions(event.midi,fixture.strings).length ? "Overlapping pitches cannot all be assigned to distinct strings." : bassTuning.unavailableReason(event.midi,fixture.strings)});
           }
           beat.addNote(note);
-          const connect=previousNote && previousEvent?.midi===event.midi &&
-            (previousEvent.tieToNext || previousEvent.tieToFollowingBar && event.tieFromPrevious);
-          if(connect){note.isTieDestination=true;note.tieOrigin=previousNote;previousNote.tieDestination=note;}
-          previousNote=note;previousEvent=event;
+          const prior=previous[v],attack=source.notes?.[event.sourceIndex]?.attack_start;
+          const connect=prior && prior.event.midi===event.midi &&
+            (prior.event.tieToNext || prior.event.tieToFollowingBar && event.tieFromPrevious && prior.attack===attack);
+          if(connect){note.isTieDestination=true;note.tieOrigin=prior.note;prior.note.tieDestination=note;}
+          previous[v]={event,note,attack};
         } else if(fixture.kind==='drums'){
           for(const instrument of event.instruments){
             const articulation=drumMap[instrument];
             if(!articulation)throw Error(`Unsupported drum class: ${instrument}`);
             const note=new m.Note();note.percussionArticulation=articulation;beat.addNote(note);
           }
-        } else {previousNote=null;previousEvent=null;}
+        } else {previous[v]=null;}
         const quarters=pitched?event.units*4/model.unitDenominator:
           event.beats*4/model.beatValue;
         audit.push({bar:index,event:eventIndex,beat,source:event,quarters});
@@ -173,13 +195,16 @@
         if(planned.every(row=>row.every(n=>n.position))){strings=candidate;bass=planned;break;}
       }
     }
+    const splitBass=bass?.some(row=>row.some(n=>n.scoreVoice===1));
     const melodySettings=kind==='melody'?melodyNotationSettings(state.melodyNotation):null;
     const melodyTrack=kind==='melody'&&typeof reviewedMelodyTrack==='function'?reviewedMelodyTrack(chart):undefined;
     const voiceReview=chart.melody?.voice_review?.melody_fingerprint===chart.melody?.fingerprint?chart.melody?.voice_review:null;
     const measures=bars.map((bar,index)=>{
       const end=ends[index];
       const notes=kind==='melody'?melodyBarNotes(chart,bar,end,melodyTrack):kind==='bass'?bass[index]:undefined;
-      const model=kind==='melody'?melodyRhythm(notes,bar,end,chart,melodySettings,melodyTrack):kind==='bass'?bassRhythm(notes,bar,end,chart):drumRhythm(drumBarEvents(chart,bar,end),bar,end,chart);
+      const model=kind==='melody'?melodyRhythm(notes,bar,end,chart,melodySettings,melodyTrack):
+        splitBass?bassVoices(notes,bar,end,chart):kind==='bass'?bassRhythm(notes,bar,end,chart):
+        drumRhythm(drumBarEvents(chart,bar,end),bar,end,chart);
       if(!model)throw Error(`Could not prepare bar ${displayedBarNumber(bar, index)} for notation.`);
       return {number:displayedBarNumber(bar, index),start:Number(bar.start),end,section:String(bar.section || '').trim(),sectionId:bar.section_id || bar.section,bar,
         notes,model,reviewIssues:kind==='melody'?melodyQualityDiagnostics(model,notes,voiceReview):[],

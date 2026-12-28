@@ -74,6 +74,8 @@
     // Keep ChordPilot's chord symbols in their own timed overlay above notation.
     s.display.firstNotationStaffPaddingTop=kind==='melody'?128:112;
     s.display.resources.engravingSettings.tabLineSpacing=14;
+    // Both bass voices carry played notes. Keep ties and frets legible on paper.
+    if(kind==='bass')s.display.resources.secondaryGlyphColor=s.display.resources.mainGlyphColor;
     s.display.resources.tablatureFont=new a.model.Font('Arial',18);
     s.display.notationStaffPaddingTop=12;s.display.notationStaffPaddingBottom=12;
     s.display.systemPaddingTop=42;s.display.systemPaddingBottom=16;
@@ -95,7 +97,7 @@
     if(fixture.kind==='bass'){
       const label=text('label','Bass strings (auto) '),select=document.createElement('select');
       select.setAttribute('aria-label','Automatically detected bass chart strings');
-      select.title='Automatically selected from the lowest transcribed bass note';
+      select.title='Selected from the pitch range and strings needed for overlapping notes';
       [4,5,6].forEach(count=>{const option=text('option',`${count} strings`);option.value=String(count);select.append(option);});
       select.value=String(fixture.strings);select.disabled=true;
       label.append(select);header.append(label);
@@ -159,7 +161,7 @@
     const tuning=BassTuning.configFor(fixture.strings);
     const lead=document.createElement('div');
     lead.textContent=converted.effectiveMode!==fixture.mode
-      ? `${fixture.mode==='tab'?'TAB-only':'Combined notation + TAB'} cannot represent every pitch on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). AlphaTab is showing the complete standard notation; no pitches or rhythms were changed.`
+      ? `${fixture.mode==='tab'?'TAB-only':'Combined notation + TAB'} cannot represent every pitch on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). The score uses standard notation to keep the original pitches. Check the timing notes for any display adjustments.`
       : `${converted.diagnostics.length} note${converted.diagnostics.length===1?'':'s'} have no playable fingering on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). The original pitch and rhythm remain in standard notation; affected TAB positions are left blank.`;
     panel.append(lead);
     if(converted.diagnostics.length){
@@ -367,7 +369,7 @@
       // A pickup's played beats can stay unchanged when the printed meter changes.
       source.bar?.time_signature || fixture.chart.time_signature,source.bar?.pickup_beats,
       source.model.beats,source.model.beatValue,source.model.unitDenominator,source.model.anchors,
-      source.model.events.map(event=>[event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
+      source.model.events.map(event=>[event.voice,event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
         event.position?.string,event.position?.fret,event.tieToNext,event.tieToFollowingBar,event.tieFromPrevious,event.instruments,
         event.hits?.map(hit=>[hit.time,hit.instrument])]),
       source.notes?.map(note=>[note.start,note.end,note.midi,note.position?.string,note.position?.fret,note.confidence,note.frequency_hz,note.attack_start]),
