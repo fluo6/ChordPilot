@@ -585,13 +585,19 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
     bars=primary["bars"]
     if not bars or any([b[:3] for b in v["bars"]] != [b[:3] for b in bars] for _,v in active):
         raise EngineError("ABC voices have incompatible measure grids.")
-    # A literal opening 3/4 before regular 4/4 is recorded as a 3-beat
-    # pickup; all later genuine meter changes retain their local meter.
-    if len(bars)>1 and bars[0][2]=="3/4" and bars[1][2]=="4/4":initial_meter="4/4"
     nominal_duration=float(bars[-1][1])*60/tempo
     duration=_duration(duration if duration is not None else nominal_duration)
     beats=_grid(beat_times,duration) if beat_times is not None else []
     db=_grid(downbeat_times,duration) if downbeat_times is not None else []
+    # A literal opening 3/4 before regular 4/4 is normally SheetSage's
+    # 3-beat pickup encoding. An explicit source downbeat at the opening
+    # pulse and one downbeat per complete measure instead disambiguate a
+    # real full 3/4 measure; strict anchor validation below still applies.
+    if len(bars)>1 and bars[0][2]=="3/4" and bars[1][2]=="4/4":
+        source_downbeats=[time for time in db if time<duration]
+        full_opening=(bars[0][1]-bars[0][0]==3 and beats and source_downbeats and
+                      len(source_downbeats)==len(bars) and abs(source_downbeats[0]-beats[0])<=1e-6)
+        if not full_opening:initial_meter="4/4"
     pickup=(bars[0][1]-bars[0][0]<4*_ratio(initial_meter))
     anchors=[]
     if db:

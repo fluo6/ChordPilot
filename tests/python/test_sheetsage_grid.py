@@ -48,6 +48,56 @@ class SheetSageGridTests(unittest.TestCase):
         self.assertEqual(normalize_engine_options({"sheetsage_grid":"model","chord_engine":"sheetsage2-refined"}),
                          {"chord_engine":"sheetsage2-refined","sheetsage_grid":"model"})
 
+    def test_measured_full_opening_three_four_keeps_real_meter_change(self):
+        # A literal full 3/4 followed by 4/4 is ambiguous without source
+        # downbeats. Here the exact supplied downbeat at time zero verifies
+        # the first complete measure, not a pickup.
+        from chordpilot_engines import parse_sheetsage_abc
+        abc = 'M:3/4\nL:1/8\nQ:1/4=120\nK:C\n"C"z6 | [M:4/4] "G"z8 |'
+        beats = [0,.5,1.,1.5,2.,2.5,3.]
+        downbeats = [0,1.5]
+        parsed = parse_sheetsage_abc(abc,beat_times=beats,downbeat_times=downbeats,duration=3.5)
+        self.assertEqual(parsed["time_signature"],"3/4")
+        self.assertEqual([b["time_signature"] for b in parsed["bars"]],["3/4","4/4"])
+        self.assertNotIn("pickup_beats",parsed["bars"][0])
+        self.assertEqual(parsed["downbeat_times"],downbeats)
+        chart = {"duration":3.5,"tempo":120,"time_signature":"3/4","beat_times":beats,
+                 "downbeat_times":downbeats,"bars":[{"number":1,"start":0,"chord":"N.C.","time_signature":"3/4"},
+                                                    {"number":2,"start":1.5,"chord":"N.C.","time_signature":"4/4"}]}
+        before = copy.deepcopy(chart)
+        result = self.overlay(chart,abc=abc)
+        self.assertEqual(chart,before)
+        self.assertEqual([b["start"] for b in result["bars"]],downbeats)
+        self.assertEqual([b["time_signature"] for b in result["bars"]],["3/4","4/4"])
+        self.assertNotIn("pickup_beats",result["bars"][0])
+        # Absent opening downbeat remains a qualified pickup, and no-source
+        # estimated model keeps the formerly documented pickup interpretation.
+        for timing in ({},{"beat_times":beats,"downbeat_times":[1.5],"duration":3.5}):
+            pickup = parse_sheetsage_abc(abc,**timing)
+            self.assertEqual(pickup["time_signature"],"4/4")
+            self.assertEqual(pickup["bars"][0]["pickup_beats"],3)
+        with self.assertRaises(EngineError):
+            parse_sheetsage_abc(abc,beat_times=beats,downbeat_times=[0,2],duration=3.5)
+        with self.assertRaises(EngineError):
+            parse_sheetsage_abc(abc.replace("M:3/4","M:4/4",1),
+                beat_times=beats,downbeat_times=downbeats,duration=3.5)
+
+    def test_measured_full_opening_with_uneven_pulses_and_terminal_sentinel(self):
+        from chordpilot_engines import parse_sheetsage_abc
+        abc = ('M:3/4\nL:1/8\nQ:1/4=120\nK:C\n'
+               '"C"z6 | [M:4/4] "G"z8 | [M:6/8] "Dm"z6 |')
+        beats = [.02,.54,1.02,1.51,2.04,2.53,3.01,3.55,3.96,4.42,4.85]
+        parsed = parse_sheetsage_abc(abc,beat_times=beats,
+            downbeat_times=[.02,1.51,3.55,4.85],duration=4.85)
+        self.assertEqual([b["time_signature"] for b in parsed["bars"]],["3/4","4/4","6/8"])
+        self.assertEqual(parsed["downbeat_times"],[.02,1.51,3.55])
+        self.assertNotIn("pickup_beats",parsed["bars"][0])
+        # Incomplete first measure and a claimed opening downbeat are not
+        # a complete 3/4 measure and must not be silently relabeled.
+        with self.assertRaises(EngineError):
+            parse_sheetsage_abc(abc.replace('"C"z6','"C"z4',1),
+                beat_times=beats,downbeat_times=[.02,1.51,3.55,4.85],duration=4.85)
+
     def test_default_measured_mismatch_still_rejected(self):
         with self.assertRaises(EngineError):self.overlay(baseline())
         with self.assertRaises(EngineError):self.overlay(baseline(),{"sheetsage_grid":"measured"})
