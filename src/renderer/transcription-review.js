@@ -89,18 +89,23 @@ function setTranscriptionCorrection(chart,bar,end,kind,events) {
   const clean=events.map(event=>kind==='drums' ? {time:Number(event.time),instrument:event.instrument,manual:true}
     : ['bass','melody'].includes(kind) ? {start:Number(event.start),end:Number(event.end),midi:typeof event.midi==='number'||typeof event.midi==='string'&&event.midi.trim()?Number(event.midi):NaN,attack_start:Number(event.start),manual:true}
       : {start:Number(event.start),end:Number(event.end),chord:String(event.chord || '').trim(),manual:true,evidence_stale:true});
-  clean.sort((a,b)=>(a.time ?? a.start)-(b.time ?? b.start));
   // Different voices can share a clipped start at a barline. Match by pitch
   // too, or saving one voice can split a different sustained note in MIDI.
   const polyphonic=kind==='bass' || (kind==='melody' && chart.melody?.model==='dettato');
   const original=['bass','melody'].includes(kind) ? effectiveTranscriptionEvents(chart,bar,end,kind) : null;
-  if(original)clean.forEach(note=>{
-    const source=original.find(item=>item.start===note.start && (!polyphonic||item.midi===note.midi));
+  if(original)clean.forEach((note,index)=>{
+    const matches=original.filter(item=>item.start===note.start && (!polyphonic||item.midi===note.midi));
+    // A release edit can make two clipped tails indistinguishable. Resolve
+    // the retained row against current evidence before sorting the edits.
+    const attack=events[index].attack_start;
+    const source=(polyphonic && Number.isFinite(attack) && matches.find(item=>item.attack_start===attack))
+      || (polyphonic && matches.find(item=>item.end===note.end)) || matches[0];
     if(source && Number.isFinite(source.attack_start))note.attack_start=source.attack_start;
     else if(source)delete note.attack_start;
     if(kind==='melody'&&source){note.continuesFromPrevious=Boolean(source.continuesFromPrevious);
       note.continuesToNext=Boolean(source.continuesToNext&&source.end===note.end);}
   });
+  clean.sort((a,b)=>(a.time ?? a.start)-(b.time ?? b.start));
   let previous=bar.start;
   const releases = new Map();
   clean.forEach(event=>{
@@ -528,8 +533,13 @@ function renderTranscriptionReview() {
   const form=document.createElement('form'),rows=text('div','','transcription-edit-rows'),error=text('p','','drum-error');
   const stale=kind!=='chords' && entry?.events && entry.basis!==transcriptionBasis(chart,bar,end,kind);
   if(stale)editor.append(text('p','Previous edits no longer match the current evidence. Review and apply them again, or reset to discard them.','drum-error'));
+  const rowSources=new Map();
   const addRow=event=>{
     const row=text('div','','transcription-edit-row');
+    if(!stale && ['bass','melody'].includes(kind) && Number.isFinite(event.attack_start)){
+      rowSources.set(row,event);
+      if(event.attack_start<event.start)row.append(text('small',`From ${event.attack_start.toFixed(3)}s`,'study-muted'));
+    }
     const field=(name,value,type='number')=>{const label=text('label',name==='midi'?'Pitch (e.g. C2)':name),n=document.createElement('input');
       n.type=type;n.value=value ?? '';if(type==='number')n.step=name==='midi'?'1':'any';n.name=name;n.required=true;label.append(n);row.append(label);};
     field(kind==='drums'?'time':'start',event.time ?? event.start);
@@ -546,7 +556,13 @@ function renderTranscriptionReview() {
   form.onsubmit=event=>{
     event.preventDefault();
     if(state.chart!==chart || chart.bars[state.selectedIndex]!==bar){error.textContent='Select this bar again before editing.';return;}
-    const events=[...rows.children].map(row=>Object.fromEntries([...row.querySelectorAll('input,select')].map(n=>[n.name,n.name==='midi'?parseReviewPitch(n.value):n.type==='number'?Number(n.value):n.value])));
+    const events=[...rows.children].map(row=>{
+      const edit=Object.fromEntries([...row.querySelectorAll('input,select')].map(n=>
+        [n.name,n.name==='midi'?parseReviewPitch(n.value):n.type==='number'?Number(n.value):n.value]));
+      const source=rowSources.get(row);
+      if(source && source.start===edit.start && source.midi===edit.midi)edit.attack_start=source.attack_start;
+      return edit;
+    });
     try {setTranscriptionCorrection(chart,bar,end,kind,events);renderBars();renderTimeline();updateRowState();}
     catch(failure){error.textContent=failure.message;}
   };

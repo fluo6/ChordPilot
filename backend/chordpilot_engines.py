@@ -426,8 +426,8 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
     quarter-clock anchor within each measure. No ambiguous auto-rescaling.
     """
     text=_text(data)
-    meter="4/4"; unit=Fraction(1,8); tempo=None; key_name="C"; signature={}
-    initial_meter=meter; initial_unit=unit; initial_section=""; initial_key=key_name; key_supplied=False
+    meter="4/4"; unit=Fraction(1,8); tempo=None
+    initial_meter=meter; initial_unit=unit; initial_section=""; initial_key=None; initial_signature={}
     voices={}; names={}; current="1"; section=""
     body_started=False
 
@@ -438,6 +438,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             voices[current]["section"]=initial_section if body_started else section
             voices[current]["meter"]=initial_meter
             voices[current]["unit"]=initial_unit
+            voices[current]["signature"]=initial_signature
         return voices[current]
 
     def finish(v):
@@ -451,7 +452,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
         v["bar_start"]=v["position"];v["accidentals"]={}
 
     def field(kind,value):
-        nonlocal meter,unit,tempo,key_name,signature,initial_meter,initial_unit,initial_key,key_supplied
+        nonlocal meter,unit,tempo,initial_meter,initial_unit,initial_key,initial_signature
         value=value.strip()
         if kind=="M":
             if value in ("C","C|"): value="4/4" if value=="C" else "2/2"
@@ -476,10 +477,17 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             else:
                 get_voice()["unit"]=unit
         elif kind=="K":
-            key_supplied=True
             key_name,signature=_key_signature(value)
-            if not body_started: initial_key=key_name
-            elif key_name!=initial_key: raise EngineError("mid-score ABC key change is unsupported.")
+            # A leading inline key may follow a voice selector. A later
+            # modulation cannot supply the missing key for earlier music.
+            if initial_key is None and any(v["position"] for v in voices.values()):
+                raise EngineError("ABC opening key is required before the first note or rest.")
+            if not body_started or initial_key is None:
+                initial_key=key_name; initial_signature=signature
+                for voice in voices.values():
+                    voice["signature"]=initial_signature
+            else:
+                v=get_voice(); v["signature"]=signature; v["accidentals"]={}
         elif kind=="Q":
             match=re.fullmatch(r"(?:(\d+/\d+)\s*=\s*)?(\d+(?:\.\d+)?)",value)
             if not match: raise EngineError("unsupported ABC tempo.")
@@ -496,7 +504,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
             label=line.lstrip("%").strip()
             if re.fullmatch(r"(?:intro|verse|pre[- ]chorus|chorus|bridge|outro|interlude|instrumental|solo|refrain|post[- ]chorus|breakdown)(?:[ -]?\d+)?",label,re.I):
                 section=label
-                if not body_started and not (key_supplied and current in voices):
+                if not body_started and not (initial_key and current in voices):
                     initial_section=section
                     for voice in voices.values():
                         if voice["position"]==voice["bar_start"]:voice["section"]=section
@@ -555,7 +563,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
                 length=4*v["unit"]*_note_length(length)
                 start=v["position"];end=start+length
                 if note[0] not in "zxy":
-                    pitch,base=_abc_midi(note,signature,v["accidentals"],tied=v["tie"])
+                    pitch,base=_abc_midi(note,v["signature"],v["accidentals"],tied=v["tie"])
                     if v["tie"] is not None:
                         prior=v["notes"][-1]
                         if prior["midi"]!=pitch or prior["end"]!=start:raise EngineError("invalid ABC tie.")
@@ -566,7 +574,7 @@ def parse_sheetsage_abc(data, *, beat_times=None, downbeat_times=None, duration=
                     v["tie"]=(pitch,base) if tie else None
                 elif tie or v["tie"] is not None:raise EngineError("invalid ABC rest or tie.")
                 v["position"]=end
-    if tempo is None or not key_supplied:raise EngineError("ABC tempo and key are required.")
+    if tempo is None or initial_key is None:raise EngineError("ABC tempo and key are required.")
     active=[(name,v) for name,v in voices.items() if v["started"]]
     if not active:raise EngineError("ABC contains no score.")
     for _,v in active:

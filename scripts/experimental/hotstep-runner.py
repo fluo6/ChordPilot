@@ -114,6 +114,9 @@ def run(engine, source):
     batch=os.environ.get("CHORDPILOT_HOTSTEP_DETTATO_BATCH") if engine=="dettato" else None
     if batch is not None and (len(batch)!=1 or batch not in "12345678"):
         raise RunnerError("CHORDPILOT_HOTSTEP_DETTATO_BATCH must be an integer from 1 to 8.")
+    sheet_fast=os.environ.get("CHORDPILOT_HOTSTEP_SHEETSAGE_FAST") if engine=="sheetsage2-refined" else None
+    if sheet_fast is not None and sheet_fast not in ("0","1"):
+        raise RunnerError("CHORDPILOT_HOTSTEP_SHEETSAGE_FAST must be 0 or 1.")
     with tempfile.TemporaryDirectory(prefix="chordpilot-hotstep-") as tmp:
         work=Path(tmp)
         audio=_prepare_audio(source,work)
@@ -125,7 +128,10 @@ def run(engine, source):
             # the canonical v1 import deliberately rejects unsupported modes.
             manifest=work/"manifest.json"
             manifest.write_text(json.dumps({"sources":[{"name":"input","source":str(audio)}]},ensure_ascii=False),encoding="utf8")
-            execute([exe,"yue2-sheet","--manifest",manifest,"--models",models,"--refined"],work,subprocess.DEVNULL)
+            argv=[exe,"yue2-sheet","--manifest",manifest,"--models",models,"--refined"]
+            if sheet_fast=="1":
+                argv.append("--fast")
+            execute(argv,work,subprocess.DEVNULL)
             try:
                 record=json.loads(read_output(manifest).decode("utf-8-sig"))["sources"]
                 if len(record)!=1 or record[0].get("source")!=str(audio) or record[0].get("abc_error"):

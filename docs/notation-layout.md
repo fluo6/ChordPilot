@@ -5,6 +5,13 @@ notation renderer selector, comparison view or legacy chart fallback. Pitches
 outside the detected 4/5-string tuning stay in complete standard notation with
 diagnostics. Rendering failures offer Retry, and PDF export waits for a complete
 score. Shared compact notation in the Analysis sidebar remains independent.
+The full bass score and its PDF use two voices when notes overlap. Each
+voice keeps its own rests and ties across barlines, including repeated
+pitches played on different strings. The compact sidebar still uses one
+voice. Check the display warnings for very short notes and overlaps beyond
+the available voices. The score rounds rhythm for reading. Click a note to
+seek to its source time. Display changes leave the saved evidence untouched.
+
 The development notes below also describe the earlier custom chart layouts.
 
 Run `npm run smoke:notation` for a headless bass/drum rendering, playback,
@@ -62,8 +69,12 @@ dialog. Preview and print use the same rendered music and notation scale.
 Systems are kept together on a page. Section labels stay with the following
 system. Playback highlights and controls are omitted from print. Paper is A4
 portrait when possible, A4 landscape for wider scores, and A3 landscape for dense
-scores. An exceptionally wide system can use wider paper rather than reducing
-every note's size. Choosing two bars per line generally reduces required width.
+scores. AlphaTab exports measure actual rendered staff, chord, and section bounds
+rather than empty wide-window canvas space, trimming excess right whitespace and
+centering the alphaTab attribution to the chosen paper width while preserving
+full width and glyph scale on dense or multi-system scores. An exceptionally wide
+system can use wider paper rather than reducing every note's size. Choosing two
+bars per line generally reduces required width.
 
 ## Rendering changes
 

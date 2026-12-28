@@ -137,7 +137,14 @@ does not improve recognition accuracy or replace native CUDA validation.
 Use HOT-Step-CPP v1.7.1 or a compatible version supporting
 `--dettato-batch`.
 
-The ABC parser supports standard major/minor key, fixed tempo, measured meter and
+For an 8 GiB GPU host where default exact-precision SheetSage2-Refined encoder
+weights (~2.5 GB plus ~4.3 GB compute) spill into system memory on full-length
+tracks, set `CHORDPILOT_HOTSTEP_SHEETSAGE_FAST=1` (0 or 1; unset keeps native
+exact precision) to pass `--fast` (~1.3 GB weights).
+
+The ABC parser supports standard major/minor key (including mid-score per-voice
+major/minor key changes while keeping the opening key on the chart), fixed tempo,
+measured meter and
 opening pickup, ties, section comments, note/rest durations, chord quotes,
 multi-bar rests and aligned voices. Select Beat This! if supported for a measured
 bar grid. **Detected grid (strict)** remains the default and refuses a bar/pulse
@@ -155,7 +162,7 @@ notes retain source seconds. The app and offline AI review packet identify the
 estimated clock; compare it with the source audio before using the chart in a gig.
 Neither timing mode extrapolates missing music or treats model estimates as
 musician-confirmed labels. Unsupported repeat expansions,
-modal keys, mid-score key or tempo changes and other ABC constructs fail
+modal keys, mid-score tempo changes and other ABC constructs fail
 explicitly. Native model outputs and Windows GPU integration need independent
 review before promotion.
 
@@ -193,3 +200,17 @@ attack of the same pitch, choose **Bass (with edits)** or **All tracks
 These options reconnect contiguous pieces of the same original attack
 before resolving overlaps, even without a manual edit. The detected
 exports retain their original behavior and can include an extra attack.
+
+In **Edit events**, a bass or vocal note that began in an earlier bar
+shows its original start time next to the editable interval. When two
+same-pitch notes carry into the bar, use that time to identify the row
+to keep. Remove the other row before applying edits. You can shorten
+the retained note without moving its original attack.
+
+When importing MIDI alongside the recording, place both at time zero
+and import the MIDI tempo map. Check the timing near the start, middle
+and end against the audio. In a Qtractor 1.5.4 import test, combined
+and separate files kept identical note ticks, but the imported project
+retained only 50 of 401 tempo events. Some notes drifted by over a second.
+Keep the original MIDI as the timing reference if the DAW simplifies
+tempo changes between beats.

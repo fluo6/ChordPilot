@@ -16,7 +16,7 @@ spec.loader.exec_module(module)
 
 
 class HotstepRunnerTests(unittest.TestCase):
-    def run_contract(self,engine,dettato_batch=None):
+    def run_contract(self,engine,dettato_batch=None,sheetsage_fast=None):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder).resolve()
             source=root/"source & opaque.wav";source.write_bytes(b"opaque")
@@ -27,6 +27,8 @@ class HotstepRunnerTests(unittest.TestCase):
                  "CHORDPILOT_HOTSTEP_DETTATO_MODELS":str(models),"CHORDPILOT_HOTSTEP_MOSS_MODELS":str(models)}
             if dettato_batch is not None:
                 env["CHORDPILOT_HOTSTEP_DETTATO_BATCH"]=dettato_batch
+            if sheetsage_fast is not None:
+                env["CHORDPILOT_HOTSTEP_SHEETSAGE_FAST"]=sheetsage_fast
             (models/"moss-lm-q8_0.gguf").write_bytes(b"opaque")
             before=source.read_bytes()
             calls=[]
@@ -40,12 +42,17 @@ class HotstepRunnerTests(unittest.TestCase):
                     self.assertIn("--refined",args)
                     self.assertNotIn("--melody-only",args)
                     self.assertNotIn("--key-mode",args)
+                    if sheetsage_fast=="1":
+                        self.assertIn("--fast",args)
+                    else:
+                        self.assertNotIn("--fast",args)
                     manifest=Path(args[args.index("--manifest")+1])
                     data=json.loads(manifest.read_text(encoding="utf8"))
                     self.assertEqual(data,{"sources":[{"name":"input","source":str(source)}]})
                     data["sources"][0]["abc"]="opaque abc"
                     manifest.write_text(json.dumps(data),encoding="utf8")
                 elif engine=="dettato":
+                    self.assertNotIn("--fast",args)
                     self.assertEqual(args[args.index("--transcribe")+1],str(source))
                     self.assertIn("--jsonl",args)
                     if dettato_batch:
@@ -56,6 +63,7 @@ class HotstepRunnerTests(unittest.TestCase):
                     Path(args[args.index("--out")+1]).write_bytes(b"opaque artifact")
                 else:
                     self.assertNotIn("--dettato-batch",args)
+                    self.assertNotIn("--fast",args)
                     self.assertEqual(args[args.index("--src-audio")+1],str(source))
                     self.assertEqual(args[args.index("--mode")+1],"lyrics")
                     self.assertEqual(args[args.index("--family")+1],"moss")
@@ -92,6 +100,23 @@ class HotstepRunnerTests(unittest.TestCase):
     def test_dettato_batch_does_not_propagate_to_other_engines(self):
         for engine in ("sheetsage2-refined","moss-music-8b"):
             with self.subTest(engine=engine):self.run_contract(engine,"invalid")
+
+    def test_sheetsage_optin_fast_mode(self):
+        for value in ("0","1"):
+            with self.subTest(fast=value):self.run_contract("sheetsage2-refined",sheetsage_fast=value)
+
+    def test_sheetsage_rejects_invalid_fast_before_audio_decode(self):
+        for value in (""," ","true","yes","2","01","--fast"):
+            with self.subTest(fast=value),self.assertRaisesRegex(module.RunnerError,"SHEETSAGE_FAST"):
+                with tempfile.TemporaryDirectory() as folder:
+                    source=Path(folder)/"recording.m4a";source.write_bytes(b"opaque")
+                    with patch.dict(os.environ,{"CHORDPILOT_HOTSTEP_SHEETSAGE_FAST":value},clear=True), \
+                         patch.object(module,"_prepare_audio",side_effect=AssertionError("unexpected decode")):
+                        module.run("sheetsage2-refined",source)
+
+    def test_sheetsage_fast_does_not_propagate_to_other_engines(self):
+        for engine in ("dettato","moss-music-8b"):
+            with self.subTest(engine=engine):self.run_contract(engine,sheetsage_fast="invalid")
 
     def test_non_wav_mp3_transcodes_to_temp_wav_without_modifying_original(self):
         with tempfile.TemporaryDirectory() as folder:

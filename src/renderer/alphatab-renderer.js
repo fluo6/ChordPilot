@@ -74,6 +74,8 @@
     // Keep ChordPilot's chord symbols in their own timed overlay above notation.
     s.display.firstNotationStaffPaddingTop=kind==='melody'?128:112;
     s.display.resources.engravingSettings.tabLineSpacing=14;
+    // Both bass voices carry played notes. Keep ties and frets legible on paper.
+    if(kind==='bass')s.display.resources.secondaryGlyphColor=s.display.resources.mainGlyphColor;
     s.display.resources.tablatureFont=new a.model.Font('Arial',18);
     s.display.notationStaffPaddingTop=12;s.display.notationStaffPaddingBottom=12;
     s.display.systemPaddingTop=42;s.display.systemPaddingBottom=16;
@@ -95,7 +97,7 @@
     if(fixture.kind==='bass'){
       const label=text('label','Bass strings (auto) '),select=document.createElement('select');
       select.setAttribute('aria-label','Automatically detected bass chart strings');
-      select.title='Automatically selected from the lowest transcribed bass note';
+      select.title='Selected from the pitch range and strings needed for overlapping notes';
       [4,5,6].forEach(count=>{const option=text('option',`${count} strings`);option.value=String(count);select.append(option);});
       select.value=String(fixture.strings);select.disabled=true;
       label.append(select);header.append(label);
@@ -159,7 +161,7 @@
     const tuning=BassTuning.configFor(fixture.strings);
     const lead=document.createElement('div');
     lead.textContent=converted.effectiveMode!==fixture.mode
-      ? `${fixture.mode==='tab'?'TAB-only':'Combined notation + TAB'} cannot represent every pitch on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). AlphaTab is showing the complete standard notation; no pitches or rhythms were changed.`
+      ? `${fixture.mode==='tab'?'TAB-only':'Combined notation + TAB'} cannot represent every pitch on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). The score uses standard notation to keep the original pitches. Check the timing notes for any display adjustments.`
       : `${converted.diagnostics.length} note${converted.diagnostics.length===1?'':'s'} have no playable fingering on the selected ${fixture.strings}-string bass (${tuning.label}, ${BassTuning.rangeLabel(fixture.strings)}, 24 frets). The original pitch and rhythm remain in standard notation; affected TAB positions are left blank.`;
     panel.append(lead);
     if(converted.diagnostics.length){
@@ -265,7 +267,7 @@
       const left=Math.max(barBounds.realBounds.x,Math.min(x,barBounds.realBounds.x+barBounds.realBounds.w-width-3));
       const laneKey=Math.round(barBounds.realBounds.y),rows=lanes.get(laneKey)||[];let lane=rows.findIndex(right=>right+6<=left);
       if(lane<0)lane=rows.length;rows[lane]=left+width;lanes.set(laneKey,rows);
-      label.style.left=`${left}px`;label.style.top=`${barBounds.realBounds.y+21+lane*22}px`;
+      label.style.left=`${left}px`;label.style.top=`${barBounds.realBounds.y+21+lane*22}px`;label.dataset.width=String(width);
     }
     updateHighlights();
   }
@@ -300,11 +302,14 @@
     r.sheet.querySelector('.alpha-chart-print')?.remove();
     const print=document.createElement('div');print.className=`alpha-chart-print ${r.api.canvasElement.element.className}`;
     const parts=[...r.partials.values()].sort((a,b)=>a.y-b.y),font=r.api.settings.display.resources.smuflFontFamilyName;
+    const systems=r.api.boundsLookup?.staffSystems||[],attributions=[];
+    let maxWidth=0;
     for(const partial of parts){
       const chunk=document.createElement('div');chunk.className='alpha-chart-print-part';chunk.style.fontFamily=font;
       chunk.style.width=`${partial.width}px`;chunk.style.height=`${partial.height}px`;chunk.innerHTML=partial.renderResult;
       chunk.querySelectorAll('g.at').forEach(group=>group.style.fontFamily=font);
       const overlay=document.createElement('div');overlay.className='alpha-chart-overlay';
+      let overlayRight=0,overlayCount=0;
       for(const node of r.overlay.children){
         if(!node.matches('.alpha-chart-measure,.alpha-chart-chord,.alpha-chart-section-label'))continue;
         const y=parseFloat(node.style.top);if(y<partial.y-.5||y>=partial.y+partial.height-.5)continue;
@@ -319,11 +324,38 @@
         }
         const headingCollision=node.matches('.alpha-chart-measure')&&r.sectionNodes.some(({node:label,index})=>Number(node.dataset.index)===index&&Math.abs(parseFloat(label.style.top)-y)<20);
         copy.style.left=node.style.left;copy.style.top=`${y-partial.y+(headingCollision?22:0)}px`;copy.style.width=node.style.width;copy.style.height=node.style.height;overlay.append(copy);
+        const right=(parseFloat(node.style.left)||0)+(Number(node.dataset?.width)||parseFloat(node.style.width)||0);
+        if(right>overlayRight)overlayRight=right;
+        overlayCount++;
+      }
+      const matched=systems.filter(s=>s.realBounds&&s.realBounds.y<partial.y+partial.height-.5&&s.realBounds.y+s.realBounds.h>partial.y+.5);
+      const svg=chunk.querySelector('svg');
+      if(!overlayCount&&svg&&svg.children.length===1&&svg.children[0].tagName?.toLowerCase()==='text'&&/alphaTab/i.test(svg.children[0].textContent||'')){
+        attributions.push({chunk,svg,text:svg.children[0]});
+      }else if(matched.length){
+        let contentRight=overlayRight;
+        for(const s of matched){
+          contentRight=Math.max(contentRight,s.realBounds.x+s.realBounds.w,s.visualBounds?s.visualBounds.x+s.visualBounds.w:0);
+        }
+        const partWidth=contentRight>0
+          ?(overlayRight>partial.width+.5?Math.ceil(overlayRight+2):Math.min(partial.width,Math.ceil(contentRight+2)))
+          :partial.width;
+        chunk.style.width=`${partWidth}px`;
+        if(svg&&!svg.hasAttribute('viewBox')&&partWidth<partial.width)svg.setAttribute('width',`${partWidth}px`);
+        maxWidth=Math.max(maxWidth,partWidth);
+      }else{
+        maxWidth=Math.max(maxWidth,partial.width,Math.ceil(overlayRight));
       }
       chunk.append(overlay);print.append(chunk);
     }
     if(!parts.length)throw Error('alphaTab did not produce printable score pages.');
-    r.sheet.append(print);return parts.reduce((width,part)=>Math.max(width,part.width),700);
+    const printWidth=Math.max(700,Math.ceil(maxWidth));
+    for(const {chunk,svg,text} of attributions){
+      chunk.style.width=`${printWidth}px`;
+      if(!svg.hasAttribute('viewBox'))svg.setAttribute('width',`${printWidth}px`);
+      if(text.getAttribute('text-anchor')==='middle')text.setAttribute('x',String(printWidth/2));
+    }
+    r.sheet.append(print);return printWidth;
   }
   function destroyAlphaTabChart(){
     if(!runtime)return;
@@ -367,7 +399,7 @@
       // A pickup's played beats can stay unchanged when the printed meter changes.
       source.bar?.time_signature || fixture.chart.time_signature,source.bar?.pickup_beats,
       source.model.beats,source.model.beatValue,source.model.unitDenominator,source.model.anchors,
-      source.model.events.map(event=>[event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
+      source.model.events.map(event=>[event.voice,event.offset,event.units,event.beats,event.duration,event.dots,event.triplet,event.sourceIndex,event.midi,
         event.position?.string,event.position?.fret,event.tieToNext,event.tieToFollowingBar,event.tieFromPrevious,event.instruments,
         event.hits?.map(hit=>[hit.time,hit.instrument])]),
       source.notes?.map(note=>[note.start,note.end,note.midi,note.position?.string,note.position?.fret,note.confidence,note.frequency_hz,note.attack_start]),
