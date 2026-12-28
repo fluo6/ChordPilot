@@ -193,3 +193,17 @@ attack of the same pitch, choose **Bass (with edits)** or **All tracks
 These options reconnect contiguous pieces of the same original attack
 before resolving overlaps, even without a manual edit. The detected
 exports retain their original behavior and can include an extra attack.
+
+In **Edit events**, a bass or vocal note that began in an earlier bar
+shows its original start time next to the editable interval. When two
+same-pitch notes carry into the bar, use that time to identify the row
+to keep. Remove the other row before applying edits. You can shorten
+the retained note without moving its original attack.
+
+When importing MIDI alongside the recording, place both at time zero
+and import the MIDI tempo map. Check the timing near the start, middle
+and end against the audio. In a Qtractor 1.5.4 import test, combined
+and separate files kept identical note ticks, but the imported project
+retained only 50 of 401 tempo events. Some notes drifted by over a second.
+Keep the original MIDI as the timing reference if the DAW simplifies
+tempo changes between beats.

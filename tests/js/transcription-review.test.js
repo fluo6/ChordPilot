@@ -506,3 +506,43 @@ test('retaining either of two same-pitch clipped tails preserves the exact origi
     }
   }
 });
+
+test('removing a row and shortening the other clipped tail keeps its source in reviewed exports',()=>{
+  const nodes=[];
+  const element=tag=>{
+    const node={tag,children:[],append(...children){this.children.push(...children);},
+      replaceChildren(){this.children=[];},setAttribute(){},
+      querySelectorAll(){return this.children.flatMap(label=>label.children.filter(n=>n.tag==='input'));}};
+    nodes.push(node);
+    return node;
+  };
+  const panel={querySelector:element};
+  const state={selectedIndex:1};
+  const review=loadScript('src/renderer/transcription-review.js',
+    ['renderTranscriptionReview','transcriptionBasis','effectiveTranscriptionEvents','reviewedMelodyTrack'],{
+      state,barEndTime:()=>4,bassPitchLabel:String,renderBars(){},renderTimeline(){},updateRowState(){},
+      document:{getElementById:()=>panel,createElement:element}
+    });
+  const {midiExportData}=loadScript('src/renderer/actions.js',['midiExportData'],review);
+  for(const kind of ['bass','melody'])for(const release of [3,2.75]){
+    nodes.length=0;
+    const raw=[{start:.5,end:2.75,midi:40},{start:1.5,end:3.25,midi:40}];
+    const chart={duration:4,bars:[{start:0},{start:2}]};
+    if(kind==='bass'){
+      chart.bars[0].bass_events=raw;
+      chart.bass_transcription={engine:'dettato'};
+    }else chart.melody={ok:true,model:'dettato',events:raw};
+    state.chart=chart;
+    state.reviewKind=kind;
+    review.renderTranscriptionReview();
+    const rows=nodes.find(n=>n.className==='transcription-edit-rows');
+    assert.deepEqual(rows.children.map(row=>row.children.find(n=>n.tag==='small').textContent),['From 0.500s','From 1.500s']);
+    rows.children.shift();
+    rows.children[0].querySelectorAll().find(n=>n.name==='end').value=release;
+    nodes.find(n=>n.tag==='form').onsubmit({preventDefault(){}});
+    const edited=midiExportData(chart,kind+'-reviewed');
+    const notes=kind==='bass'?edited.bars.flatMap(b=>b.bass_events):edited.melody.events;
+    assert.deepEqual(plain(notes.map(n=>[n.start,n.end])),[[.5,2],[1.5,release]],kind);
+    assert.deepEqual(raw.map(n=>n.end),[2.75,3.25]);
+  }
+});
