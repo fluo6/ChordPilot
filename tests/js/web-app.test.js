@@ -2738,3 +2738,76 @@ test('native review uploaded through web session endpoints keeps valid edits wit
  }
  assert.equal(JSON.stringify(chart),original);
 });
+
+test("verified range refuses an in-place overwrite after hashing before body bytes",async t=>{
+  const runtime=await startTestServer(t);
+  const song=await uploadFixture(runtime,"track.wav",Buffer.from("original"));
+  const file=runtime.storage.resolveMedia(song.id).path;
+  const hash=s=>require("node:crypto").createHash("sha256").update(s).digest("hex");
+  const url=runtime.url+"/api/media/"+song.id+"?sha256="+hash("original");
+  const before=await fetch(url,{headers:{Range:"bytes=0-3"}});
+  assert.equal(before.status,206);assert.equal(await before.text(),"orig");
+  const probe=await fs.promises.open(file,"r"),proto=Object.getPrototypeOf(probe);await probe.close();
+  const original=proto.createReadStream;
+  let changed=false;
+  proto.createReadStream=function(options){
+    if(options?.end!==undefined&&!changed){
+      // The same inode changes after digest/stat and immediately before body read.
+      const old=fs.statSync(file,{bigint:true});
+      fs.writeFileSync(file,"replaced");fs.utimesSync(file,Number(old.atimeNs)/1e9,Number(old.mtimeNs)/1e9);
+      assert.equal(fs.statSync(file,{bigint:true}).ino,old.ino);
+      changed=true;
+    }
+    return original.apply(this,arguments);
+  };
+  try{
+    const stale=await fetch(url,{headers:{Range:"bytes=0-3"}});
+    assert.equal(changed,true);
+    const body=await stale.text();
+    assert.equal(stale.status,409,`the old verified range must not serve changed bytes (status ${stale.status}, body ${body})`);
+    assert.equal(JSON.parse(body).error.code,"MEDIA_CHANGED");
+  }finally{proto.createReadStream=original;}
+  const current=await fetch(runtime.url+"/api/media/"+song.id+"?sha256="+hash("replaced"),{headers:{Range:"bytes=0-3"}});
+  assert.equal(current.status,206);assert.equal(await current.text(),"repl");
+});
+
+test("verified range never completes with changed in-place bytes during a body read",async t=>{
+  const runtime=await startTestServer(t);
+  const initial=Buffer.alloc(512*1024,0x5a),replacement=Buffer.alloc(initial.length,0x41);
+  const song=await uploadFixture(runtime,"opaque.wav",initial),file=runtime.storage.resolveMedia(song.id).path;
+  const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  const url=runtime.url+"/api/media/"+song.id+"?sha256="+hash(initial);
+  const probe=await fs.promises.open(file,"r"),proto=Object.getPrototypeOf(probe);await probe.close();
+  const original=proto.createReadStream;
+  let changed=false;
+  proto.createReadStream=function(options){
+    if(options?.end===undefined||changed)return original.apply(this,arguments);
+    const stream=original.call(this,{...options,highWaterMark:16*1024});
+    stream.once("data",()=>{
+      // First verified chunk has been read; remaining descriptor contents are overwritten.
+      fs.writeFileSync(file,replacement);changed=true;
+    });
+    stream.pause();
+    return stream;
+  };
+  let response,body,transportError;const partial=[];
+  try{
+    try{
+      response=await fetch(url,{headers:{Range:`bytes=0-${initial.length-1}`}});
+      if(response.status===206){
+        const reader=response.body.getReader();
+        for(;;){const {done,value}=await reader.read();if(done)break;partial.push(Buffer.from(value));}
+        body=Buffer.concat(partial);
+      }
+
+    }catch(error){transportError=error;}
+    assert.equal(changed,true,"actual body reader was reached after digest");
+    if(body)assert.equal(hash(body),hash(initial),"completed response must contain only verified bytes");
+    else {
+      assert.ok(response?.status===409||transportError,"mutation must fail closed");
+      assert.ok(partial.every(chunk=>chunk.every(byte=>byte===0x5a)),"no altered byte may be emitted before abort");
+    }
+  }finally{proto.createReadStream=original;}
+  const retry=await fetch(runtime.url+"/api/media/"+song.id+"?sha256="+hash(replacement),{headers:{Range:"bytes=17-44"}});
+  assert.equal(retry.status,206);assert.deepEqual(Buffer.from(await retry.arrayBuffer()),replacement.subarray(17,45));
+});

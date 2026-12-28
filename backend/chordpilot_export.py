@@ -751,7 +751,7 @@ def _score_pitch(note, midi, fifths):
 
 
 def _score_note_duration(measure, length, voice, *, midi=None, midis=None, fifths=0, tie_in=False, tie_out=False,
-                         drum=None, chord=False, measure_rest=False):
+                         drum=None, chord=False, measure_rest=False, staff=None):
     # Every duration is in 96th-quarter divisions and all written pieces are
     # conventional note/rest types. Split non-simple lengths with ties.
     pieces = []
@@ -794,6 +794,8 @@ def _score_note_duration(measure, length, voice, *, midi=None, midis=None, fifth
                 ET.SubElement(note, "dot")
             if drum is not None and _SCORE_DRUMS[drum][4]:
                 ET.SubElement(note, "notehead").text = _SCORE_DRUMS[drum][4]
+            if staff is not None:
+                ET.SubElement(note, "staff").text = str(staff)
             if ties:
                 notation = ET.SubElement(note, "notations")
                 for tie in ties:
@@ -804,32 +806,58 @@ def _score_pitched_measure(measure, voices, start, length, fifths, meter):
     end = start + length
     active = [[row for row in voice if row[0] < end and row[1] > start] for voice in voices]
     present = [(i + 1, rows) for i, rows in enumerate(active) if rows]
+    # Common score editors implement at most four independent voices on a
+    # single staff. More than four is legal XML, but native MuseScore drops
+    # those voices silently. Add a staff only for genuine polyphonic overflow,
+    # retaining each source voice's identity and all ties across measures.
+    staff_count = max(1, (len(voices) + 3) // 4)
+    if staff_count > 1:
+        attributes = measure.find("attributes")
+        clef = attributes.find("clef") if attributes is not None else None
+        if clef is not None:
+            import copy
+            attributes.insert(list(attributes).index(clef), ET.Element("staves"))
+            attributes.find("staves").text = str(staff_count)
+            clef.set("number", "1")
+            for staff in range(2, staff_count + 1):
+                other = copy.deepcopy(clef)
+                other.set("number", str(staff))
+                attributes.append(other)
+        # A wholly resting staff still needs its own measure rest and clock.
+        for staff in range(staff_count):
+            if not any((voice - 1) // 4 == staff for voice, _ in present):
+                present.append((staff * 4 + 1, []))
+        present.sort()
     if not present:
         _score_note_duration(measure, length, 1, measure_rest=measure.get("implicit") != "yes")
         return
     for i, (voice, rows) in enumerate(present):
         if i:
             ET.SubElement(ET.SubElement(measure, "backup"), "duration").text = str(length)
+        staff = (voice - 1) // 4 + 1 if staff_count > 1 else None
+        if not rows:
+            _score_note_duration(measure, length, voice, measure_rest=measure.get("implicit") != "yes", staff=staff)
+            continue
         cursor = start
         for left, right, midis in rows:
             a, b = max(start, left), min(end, right)
             if a > cursor:
-                _score_note_duration(measure, a - cursor, voice)
+                _score_note_duration(measure, a - cursor, voice, staff=staff)
             # In full 4/4, a syncopation beginning inside the first half
             # should expose beat three instead of hiding it in a long note.
             # Preserve downbeat durations, other meters, and source attacks.
             middle = start + 2 * _SCORE_DIVISIONS
             if meter == (4, 4, 4) and start < a < middle < b:
                 _score_note_duration(measure, middle - a, voice, midis=midis, fifths=fifths,
-                                     tie_in=left < start, tie_out=True)
+                                     tie_in=left < start, tie_out=True, staff=staff)
                 _score_note_duration(measure, b - middle, voice, midis=midis, fifths=fifths,
-                                     tie_in=True, tie_out=right > end)
+                                     tie_in=True, tie_out=right > end, staff=staff)
             else:
                 _score_note_duration(measure, b - a, voice, midis=midis, fifths=fifths,
-                                     tie_in=left < start, tie_out=right > end)
+                                     tie_in=left < start, tie_out=right > end, staff=staff)
             cursor = b
         if cursor < end:
-            _score_note_duration(measure, end - cursor, voice)
+            _score_note_duration(measure, end - cursor, voice, staff=staff)
 
 
 def _score_drum_hits(events, clock):

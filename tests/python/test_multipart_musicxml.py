@@ -234,3 +234,27 @@ class MultipartMusicXmlTests(unittest.TestCase):
         self.assertIn(('C','-1','5'),steps)
         p3=xml.find('./part[@id="P3"]/measure')
         self.assertEqual([int(n.findtext('duration')) for n in p3.findall('note[unpitched]')],[48,48,48,48])
+
+    def test_more_than_four_independent_voices_spill_to_staff_not_silent_import_loss(self):
+        # Native MuseScore accepts a maximum of four independent voices on each
+        # staff; it silently omitted the last staggered held notes on import.
+        chart={'title':'Independent overlap fixture','key':'C','tempo':120,'time_signature':'4/4','duration':6,
+               'beat_times':[i/2 for i in range(13)],'bars':[{'start':x,'number':i+1,'chord':'N.C.'}for i,x in enumerate((0,2,4))],
+               'melody':{'ok':True,'events':[{'start':i*.25,'end':2.5+i*.25,'midi':60+i} for i in range(6)]}}
+        original=copy.deepcopy(chart)
+        legacy=render_musicxml(chart)
+        for mode in ('lead-sheet','full-score'):
+            lead=ET.fromstring(render_musicxml(chart,mode)).find('part')
+            first=lead.find('measure/attributes')
+            self.assertEqual(first.findtext('staves'),'2')
+            self.assertEqual([(c.get('number'),c.findtext('sign'))for c in first.findall('clef')],[('1','G'),('2','G')])
+            self.assertEqual([measure_ticks(m)for m in lead],[384,384,384])
+            attacks=[n for n in lead.findall('measure/note[pitch]') if n.find('tie[@type="stop"]') is None]
+            self.assertEqual(len(attacks),6)
+            self.assertEqual(sum(n.findtext('staff')=='2' for n in attacks),2)
+            self.assertEqual({n.findtext('staff')for n in lead.findall('measure')[2].findall('note[rest]')},{'1','2'})
+        self.assertEqual(chart,original)
+        self.assertEqual(render_musicxml(chart),legacy)
+        simple=ET.fromstring(render_musicxml(control(),'lead-sheet'))
+        self.assertIsNone(simple.find('part/measure/attributes/staves'))
+        self.assertIsNone(simple.find('part/measure/note/staff'))
