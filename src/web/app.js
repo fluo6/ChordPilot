@@ -35,7 +35,7 @@ function inlineFilename(name) {
 // sendFile would reopen the pathname after verification, allowing a replaced
 // file to satisfy an old range URL. Unguarded media still uses Express.
 async function sendVerifiedMedia(req, res, media, expected) {
-  let handle;
+  let handle, body;
   const revision = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(":");
   const changed = () => new HttpError(409, "MEDIA_CHANGED", "The selected audio track changed. Choose the current source and try again.");
   try {
@@ -105,10 +105,34 @@ async function sendVerifiedMedia(req, res, media, expected) {
     if (partial) res.status(206).set("Content-Range",`bytes ${start}-${end}/${size}`);
     res.set("Content-Length",String(end-start+1));
     if (req.method === "HEAD") return res.end();
+    body = handle.createReadStream({start,end,autoClose:false});
+    const checkRevision = async () => {
+      try {
+        if (revision(await handle.stat({bigint:true})) !== revision(before)) throw changed();
+      } catch (_) { throw changed(); }
+    };
+    // The same descriptor can still be overwritten in place after digest
+    // verification. Check once more before sending any headers, then after
+    // every read and before yielding that chunk. If a revision changes during
+    // the body, abort the transfer instead of returning mixed source bytes.
+    try { await checkRevision(); }
+    catch (error) {
+      clearVerifiedHeaders();
+      res.removeHeader("Content-Length");
+      res.removeHeader("Content-Range");
+      throw error;
+    }
     await new Promise((resolve,reject)=>{
-      pipeline(handle.createReadStream({start,end}),res,error=>error?reject(error):resolve());
+      pipeline(body,async function* (source) {
+        for await (const chunk of source) {
+          if (req.aborted || res.destroyed) return;
+          await checkRevision();
+          yield chunk;
+        }
+      },res,error=>error?reject(error):resolve());
     });
   } finally {
+    body?.destroy();
     if (handle && handle.fd !== -1) await handle.close().catch(()=>{});
   }
 }
