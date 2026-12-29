@@ -68,7 +68,7 @@ function chordLabelFitScale(entries, trackWidth) {
 }
 
 function fitChordBeatTracks(preview) {
-  const sheet = preview.querySelector('.ireal-chart, .measure-grid-chart');
+  const sheet = preview.querySelector('.bandstand-chart, .ireal-chart, .measure-grid-chart');
   if (!sheet) return;
   const tracks = [...sheet.querySelectorAll('.chord-beat-track')];
   if (!tracks.length) return;
@@ -76,7 +76,7 @@ function fitChordBeatTracks(preview) {
   sheet.style.minWidth = '';
   const baseWidth = sheet.getBoundingClientRect().width / zoom;
   if (!baseWidth) return;
-  const ireal = sheet.classList.contains('ireal-chart');
+  const ireal = sheet.classList.contains('bandstand-chart') || sheet.classList.contains('ireal-chart');
   const rows = tracks.map(track => {
     const entries = [...track.querySelectorAll('.chord-beat-event')].flatMap(event => {
       const label = event.querySelector('.chord-beat-symbol');
@@ -140,7 +140,7 @@ function refreshChartFollow() {
   // Print changes the layout width. Keep its prepared score parts intact until afterprint.
   if (typeof chartWorkspace !== 'undefined' && chartWorkspace.printing) return;
   if(['drums','bass','melody','numbered'].includes(state.chartRenderer) && elements.chartPreview?.clientWidth>0) renderChartPreview();
-  else if(['ireal','grid','spreadsheet'].includes(state.chartRenderer) && elements.chartPreview?.clientWidth>0) finishChartLayout();
+  else if(['bandstand','ireal','grid','spreadsheet'].includes(state.chartRenderer) && elements.chartPreview?.clientWidth>0) finishChartLayout();
   chartFollowSystem=null;
   updateChartPlayback(chartPlaybackTime,chartPlaybackIndex);
 }
@@ -149,7 +149,7 @@ function registerChartPlayback() {
   const preview = state.chartRenderer === 'table' ? elements.barsTable : elements.chartPreview;
   if (!preview) return;
   chartPlaybackNodes = new Map();
-  preview.querySelectorAll('.ireal-measure, .measure-cell, .alpha-chart-measure, .chordpro-measure, .spreadsheet-measure, .numbered-chart-measure, tbody tr').forEach(node => {
+  preview.querySelectorAll('.bandstand-measure, .ireal-measure, .measure-cell, .alpha-chart-measure, .chordpro-measure, .spreadsheet-measure, .numbered-chart-measure, tbody tr').forEach(node => {
     const index = Number(node.dataset.index);
     if (!Number.isInteger(index)) return;
     if (!chartPlaybackNodes.has(index)) chartPlaybackNodes.set(index, []);
@@ -229,7 +229,7 @@ function updateChartPlayback(time, index) {
   if (!state.chartAutoFollow || elements.audioPlayer?.paused || performance.now() < chartFollowSuspendedUntil) return;
   if (elements.chartResumeFollowBtn) elements.chartResumeFollowBtn.hidden = true;
   const node = nodes[0];
-  const system = node?._alphaSystem || node?.closest('.alpha-chart-system, .ireal-row, .measure-grid-row, .chordpro-system, .spreadsheet-row, .numbered-chart-row') || node;
+  const system = node?._alphaSystem || node?.closest('.alpha-chart-system, .bandstand-row, .ireal-row, .measure-grid-row, .chordpro-system, .spreadsheet-row, .numbered-chart-row') || node;
   if (!system || system === chartFollowSystem) return;
   const bounds = system.getBoundingClientRect();
   const host = state.chartRenderer === 'table' ? elements.barsTable : elements.chartPreview;
@@ -250,7 +250,7 @@ function finishChartLayout(preview=elements.chartPreview,registerPlayback=true) 
   preview.style.setProperty('--bars-per-line', chartBarsPerLine());
   let width = 700;
   fitChordBeatTracks(preview);
-  const sheet=preview.querySelector('.alpha-chart, .ireal-chart, .measure-grid-chart, .chordpro-chart, .spreadsheet-chart, .numbered-chart');
+  const sheet=preview.querySelector('.alpha-chart, .bandstand-chart, .ireal-chart, .measure-grid-chart, .chordpro-chart, .spreadsheet-chart, .numbered-chart');
   const spreadsheetTable = preview.querySelector('.spreadsheet-chart-table');
   if (spreadsheetTable?.style.width === 'min-content') {
     // Print uses the intrinsic table width, independent of the viewport.
@@ -318,7 +318,7 @@ async function prepareChartPrint(stillCurrent = () => true) {
     if (!style) { style = document.createElement('style'); style.id = 'chartPageSize'; document.head.append(style); }
     const required=Math.ceil(width*25.4/96+24);
     const paper=required<=210 ? [210,297] : required<=297 ? [297,210] : required<=420 ? [420,297] : [required,297];
-    const margins=Number.isFinite(alphaWidth)||state.chartRenderer==='ireal'?'10mm 12mm':'12mm';
+    const margins=Number.isFinite(alphaWidth)||['bandstand','ireal'].includes(state.chartRenderer)?'10mm 12mm':'12mm';
     style.textContent = `@page { size: ${paper[0]}mm ${paper[1]}mm; margin: ${margins}; background: white; }`;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   } catch (error) {

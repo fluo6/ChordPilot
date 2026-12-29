@@ -1688,8 +1688,8 @@ function restoreSessionPayload(session) {
   if (typeof normalizeWaveformView === 'function') state.waveformView = normalizeWaveformView(session.ui?.waveformView);
   state.followTimeCursor = session.ui?.followTimeCursor !== false;
   state.barsPerLine = Number(session.ui?.barsPerLine) === 2 ? 2 : 4;
-  if(['ireal','table','spreadsheet','grid','bass','drums','melody','numbered','chordpro'].includes(session.ui?.chartRenderer)) {
-    state.chartRenderer=session.ui.chartRenderer;
+  if(['bandstand','ireal','table','spreadsheet','grid','bass','drums','melody','numbered','chordpro'].includes(session.ui?.chartRenderer)) {
+    state.chartRenderer = session.ui.chartRenderer === 'ireal' ? 'bandstand' : session.ui.chartRenderer;
     if(elements.chartRendererInput)elements.chartRendererInput.value=state.chartRenderer;
   }
   state.chartAutoFollow = Boolean(session.ui?.chartAutoFollow);

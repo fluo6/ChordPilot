@@ -390,6 +390,8 @@ def _write_chart(chart: dict[str, Any], format_key: str, destination: Path, cont
         destination.write_text(render_musicxml(chart, musicxml_mode), encoding="utf8")
     elif format_key == "midi":
         destination.write_bytes(render_midi(chart, reviewed_melody_contour=contour))
+    elif format_key == "irealpro":
+        destination.write_text(render_irealpro_html(chart), encoding="utf8")
     else:
         raise ValueError(f"Unsupported export format: {format_key}")
 
@@ -439,6 +441,165 @@ def render_txt(chart: dict[str, Any]) -> str:
         lines.append(f"{repeat_start} {number_text:>3}  {symbols:<24} {repeat_end}{lyric}")
     lines.append("")
     return "\n".join(lines)
+
+
+_IREAL_SECTION_CODES = {
+    "intro": "*i",
+    "verse": "*V",
+    "pre-chorus": "*B",
+    "prechorus": "*B",
+    "chorus": "*A",
+    "bridge": "*B",
+    "solo": "*C",
+    "interlude": "*C",
+    "outro": "*D",
+    "coda": "*D",
+}
+_IREAL_TIME_SIGS = {
+    "4/4": "T44", "3/4": "T34", "2/4": "T24", "5/4": "T54", "6/4": "T64", "7/4": "T74",
+    "6/8": "T68", "7/8": "T78", "9/8": "T98", "12/8": "T12", "2/2": "T22", "3/2": "T32",
+}
+
+
+def _ireal_chord_token(symbol: Any) -> str:
+    text = str(symbol or "").strip().replace("♭", "b").replace("♯", "#")
+    if not text or text.upper() in {"N", "N.C.", "NC", "NONE"}:
+        return "n"
+    bass = ""
+    if "/" in text:
+        head, tail = text.rsplit("/", 1)
+        bm = re.fullmatch(r"([A-G][b#]?)", tail.strip())
+        if bm and not head.rstrip().endswith("6"):
+            text = head.strip()
+            bass = "/" + bm.group(1)
+    m = re.match(r"^([A-G][b#]?)(.*)$", text)
+    if not m:
+        return "n"
+    root, q = m.group(1), m.group(2).strip()
+    q_low = q.lower()
+    if q_low in {"", "maj"}:
+        iq = ""
+    elif q_low in {"m", "min", "-"}:
+        iq = "-"
+    elif q_low in {"m7b5", "min7b5", "-7b5", "ø", "ø7", "h7", "half-dim"}:
+        iq = "h7"
+    elif q_low in {"dim7", "o7"}:
+        iq = "o7"
+    elif q_low in {"dim", "o"}:
+        iq = "o"
+    elif q_low in {"aug", "+"}:
+        iq = "+"
+    elif q_low in {"aug7", "+7", "7#5"}:
+        iq = "7#5"
+    elif q_low in {"mmaj7", "minmaj7", "min(maj7)", "m(maj7)", "-^7"}:
+        iq = "-^7"
+    elif q_low in {"maj7", "ma7", "Δ", "Δ7", "^7"} or q == "M7":
+        iq = "^7"
+    elif q_low in {"maj9", "ma9", "Δ9", "^9"} or q == "M9":
+        iq = "^9"
+    elif q_low in {"maj13", "ma13", "Δ13", "^13"} or q == "M13":
+        iq = "^13"
+    elif q_low in {"6/9", "69"}:
+        iq = "69"
+    elif q_low in {"m6/9", "min6/9", "-69"}:
+        iq = "-69"
+    elif q_low in {"7sus4", "7sus"}:
+        iq = "7sus"
+    elif q_low in {"9sus4", "9sus"}:
+        iq = "9sus"
+    elif q_low in {"sus4", "sus"}:
+        iq = "sus"
+    elif q_low == "sus2":
+        iq = "2"
+    elif q_low == "add9":
+        iq = "add9"
+    elif q_low.startswith("min"):
+        iq = "-" + q[3:]
+    elif q_low.startswith("m") and not q_low.startswith("maj"):
+        iq = "-" + q[1:]
+    else:
+        iq = q.replace("maj", "^").replace("Δ", "^").replace("sus4", "sus")
+    iq = re.sub(r"[^A-Za-z0-9^+\-#b()]", "", iq)
+    return f"{root}{iq}{bass}"
+
+
+def render_irealpro_url(chart: dict[str, Any]) -> str:
+    """Render an iReal Pro import URL (`irealbook://`) with sections, meters, repeats, and chords."""
+    from urllib.parse import quote
+
+    project_sections(chart)
+    clean_meta = lambda value, fallback: re.sub(r"[=\s]+", " ", str(value or "").strip()).strip() or fallback
+    title = clean_meta(chart.get("title"), "Untitled")
+    composer = clean_meta(chart.get("composer") or chart.get("artist"), "ChordPilot")
+    style = clean_meta(chart.get("style"), "Medium Swing")
+    raw_key = str(chart.get("key") or "C").strip().replace("♭", "b").replace("♯", "#")
+    key_m = re.match(r"^([A-G][b#]?)(m|min)?", raw_key, re.IGNORECASE)
+    key = (key_m.group(1) + ("-" if key_m.group(2) else "")) if key_m else "C"
+
+    bars = _chart_bars(chart)
+    tokens: list[str] = []
+    last_meter = None
+    last_section = None
+    for idx, bar in enumerate(bars):
+        beats, beat_type, _ = export_bar_meter(chart, bar)
+        meter = f"{beats}/{beat_type}"
+        section_name = str(bar.get("section") or "").strip()
+        section_id = bar.get("section_id") or section_name
+        is_new_section = bool(section_name) and section_id != last_section
+        if is_new_section:
+            if tokens and not tokens[-1].endswith(("}", "]")):
+                tokens.append("]")
+            code = _IREAL_SECTION_CODES.get(section_name.lower(), "*A")
+            tokens.append(code)
+            last_section = section_id
+        if meter != last_meter:
+            tokens.append(_IREAL_TIME_SIGS.get(meter, "T44"))
+            last_meter = meter
+
+        if bar.get("repeat_start"):
+            tokens.append("{")
+        elif idx == 0 or is_new_section:
+            tokens.append("[")
+        else:
+            tokens.append("|")
+
+        if has_valid_stored_events(chart, idx):
+            chords = [_ireal_chord_token(ev.get("chord")) for ev in bar_chord_events(chart, idx)]
+        else:
+            chords = [_ireal_chord_token(bar.get("chord"))]
+        chords = chords[:4] or ["n"]
+        tokens.append(" ".join(chords) + " ")
+
+        if export_repeat_count(bar.get("repeat_end")) > 0:
+            tokens.append("}")
+        elif idx == len(bars) - 1:
+            tokens.append("Z")
+
+    body = "".join(tokens) or "[T44n Z"
+    payload = f"{title}={composer}={style}={key}=n={body}"
+    return "irealbook://" + quote(payload, safe="=*/|[]{}^+-#() ")
+
+
+def render_irealpro_html(chart: dict[str, Any]) -> str:
+    """Wrap the iReal Pro URL in a standard .html import file recognized by iReal Pro."""
+    import html as html_lib
+
+    title = str(chart.get("title") or "Untitled").strip() or "Untitled"
+    url = render_irealpro_url(chart)
+    safe_title = html_lib.escape(title)
+    safe_url = html_lib.escape(url, quote=True)
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '  <meta charset="utf-8">\n'
+        f"  <title>{safe_title} — iReal Pro</title>\n"
+        "</head>\n"
+        "<body>\n"
+        f'  <p><a href="{safe_url}">{safe_title}</a></p>\n'
+        "</body>\n"
+        "</html>\n"
+    )
 
 def write_csv(chart: dict[str, Any], destination: Path) -> None:
     project_sections(chart)

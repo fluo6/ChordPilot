@@ -272,7 +272,7 @@ elements.chordTimingInput.addEventListener("change", () => {
 });
 updateAnalysisPresetState();
 elements.chartRendererInput.addEventListener("change", () => {
-  state.chartRenderer = elements.chartRendererInput.value || "ireal";
+  state.chartRenderer = elements.chartRendererInput.value || "bandstand";
   state.reviewKind=null;
   renderChartPreview();
 });

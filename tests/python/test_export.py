@@ -682,6 +682,54 @@ class Post76ExportKeyTests(unittest.TestCase):
             self.assertEqual(row["notes"], "測試")
             self.assertEqual(source.read_bytes(), before)
 
+    def test_irealpro_export_encodes_chords_sections_repeats_and_html_safely(self):
+        from urllib.parse import unquote
+        from chordpilot_export import export_chart, render_irealpro_html, render_irealpro_url
+
+        chart = {
+            "title": "A=B <Test>",
+            "composer": "Leah = Dou",
+            "key": "F",
+            "tempo": 130,
+            "time_signature": "4/4",
+            "duration": 8,
+            "bars": [
+                {"number": 1, "start": 0, "section": "Intro", "chord": "N.C."},
+                {"number": 2, "start": 2, "section": "Verse", "chord": "Gm7", "repeat_start": True},
+                {
+                    "number": 3, "start": 4, "section": "Verse", "chord": "Bm7b5/F",
+                    "chord_events": [
+                        {"start": 4.0, "end": 5.0, "chord": "Bm7b5/F"},
+                        {"start": 5.0, "end": 6.0, "chord": "C7sus4"},
+                    ],
+                },
+                {"number": 4, "start": 6, "section": "Chorus", "chord": "Cmaj7/G", "repeat_end": 2},
+            ],
+        }
+        url = render_irealpro_url(chart)
+        self.assertTrue(url.startswith("irealbook://"))
+        decoded = unquote(url[len("irealbook://"):])
+        fields = decoded.split("=")
+        self.assertEqual(len(fields), 6)
+        self.assertEqual(fields[0], "A B <Test>")
+        self.assertEqual(fields[1], "Leah Dou")
+        self.assertEqual(fields[3], "F")
+        self.assertEqual(fields[4], "n")
+        body = fields[5]
+        self.assertIn("*iT44[n ]*V{G-7 |Bh7/F C7sus ]*A[C^7/G }", body)
+
+        html_text = render_irealpro_html(chart)
+        self.assertIn("<title>A=B &lt;Test&gt; — iReal Pro</title>", html_text)
+        self.assertIn('href="irealbook://', html_text)
+
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "chart.json"
+            dst = Path(directory) / "song-irealpro.html"
+            src.write_text(json.dumps(chart), encoding="utf8")
+            result = export_chart(str(src), "irealpro", str(dst))
+            self.assertEqual(result["format"], "irealpro")
+            self.assertEqual(dst.read_text(encoding="utf8"), html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

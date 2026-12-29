@@ -479,7 +479,7 @@ function toggleChartLyricsDisclosure(lyrics, button) {
   chartSections.replaceWith(chartContext);chartContext.append(chartSections,chartMeta,byId('barsPerLineInput').closest('label'),chartTitle.querySelector('[data-export="pdf"]'));
   const chartOptions=prototypeElement('details','prototype-chart-options'),optionsSummary=prototypeElement('summary','','Display options');chartOptions.append(optionsSummary,byId('chartDetailInput').closest('label'),byId('chartZoomInput').closest('label'),byId('chartZoomReset'));chartTitle.append(chartOptions);
   const chartHeading=prototypeElement('strong','prototype-chart-heading','Charts');chartHeading.prepend(prototypeIcon('chart'));chartTitle.prepend(chartHeading);
-  for(const [format,icon] of [['ireal','loop'],['bass','bass'],['drums','drum'],['melody','mic']])prependPrototypeIcon(document.querySelector(`[data-chart-format="${format}"]`),icon);
+  for(const [format,icon] of [['bandstand','loop'],['bass','bass'],['drums','drum'],['melody','mic']])prependPrototypeIcon(document.querySelector(`[data-chart-format="${format}"]`),icon);
   for(const [mode,icon] of [['read','play'],['review','review'],['edit','pencil']])prependPrototypeIcon(document.querySelector(`[data-chart-mode="${mode}"]`),icon);
   const lyrics=document.querySelector('.chart-lyrics-disclosure');lyrics.hidden=true;
   const lyricsToggle=prototypeButton('Lyrics',()=>toggleChartLyricsDisclosure(lyrics,lyricsToggle));syncChartLyricsExpanded(lyrics,lyricsToggle);lyrics.addEventListener('toggle',()=>syncChartLyricsExpanded(lyrics,lyricsToggle));document.querySelector('.chart-format-toolbar').append(lyricsToggle);

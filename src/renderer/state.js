@@ -35,7 +35,7 @@ const state = {
   melodyBusy: false,
   drumError: null,
   detailSectionLayout: {order: ['chord', 'keyboard', 'bass', 'guitar', 'drums', 'spectrum', 'bar', 'lyrics', 'notes'], collapsed: []},
-  chartRenderer: "ireal",
+  chartRenderer: "bandstand",
   spreadsheetChart: {barsPerLine:8,beatsPerCell:2,roots:'letters',symbols:'text',colours:true},
   barsPerLine: 4,
   chartAutoFollow: false,
