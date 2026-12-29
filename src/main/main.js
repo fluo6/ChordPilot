@@ -291,16 +291,17 @@ ipcMain.handle('clipboard:spreadsheetChart', (_event, payload) => {
 
 ipcMain.handle("chart:export", async (_event, payload) => {
   const { chart, format } = payload || {};
-  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid", pdf: "pdf" };
+  const extensions = { txt: "txt", csv: "csv", json: "json", musicxml: "musicxml", midi: "mid", irealpro: "html", pdf: "pdf" };
   if (!chart || typeof chart !== "object" || !Object.hasOwn(extensions, format)) throw new Error("Unsupported chart export format.");
   validateMusicxmlMode(format, payload.musicxmlMode);
   const extension = extensions[format];
   const track = format === "midi" && ["bass", "drums", "melody"].includes(chart.midi_track)
-    ? ` - ${chart.midi_track}` : "";
+    ? ` - ${chart.midi_track}` : format === "irealpro" ? " - iReal Pro" : "";
+  const label = format === "irealpro" ? "iReal Pro HTML" : format.toUpperCase();
   const result = await dialog.showSaveDialog(activeWindow(), {
-    title: `Export ${format.toUpperCase()}`,
+    title: `Export ${label}`,
     defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(chart.title, "chord-chart")}${track}.${extension}`),
-    filters: [{ name: format.toUpperCase(), extensions: [extension] }]
+    filters: [{ name: label, extensions: [extension] }]
   });
   if (result.canceled || !result.filePath) return null;
   const protectedPaths = [...chartInputPaths(chart), ...(Array.isArray(payload.protectedPaths) ? payload.protectedPaths : [])];

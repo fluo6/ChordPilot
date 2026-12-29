@@ -17,7 +17,7 @@ const { getBuildInfo } = require("../runtime/build-info");
 
 const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "aif", "aiff", "flac", "m4a"]);
 const AUDIO_FORMAT_MESSAGE = "Upload an MP3, WAV, AIF, AIFF, FLAC, or M4A audio file.";
-const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi"]);
+const CHART_EXPORT_FORMATS = new Set(["txt", "csv", "json", "musicxml", "midi", "irealpro"]);
 const AUDIO_EXPORT_FORMATS = new Set(["wav", "mp3", "flac", "m4a"]);
 // The disk-backed session path can handle larger charts without raising the generic JSON limit.
 const DEFAULT_SESSION_UPLOAD_LIMIT_BYTES = 96 * 1024 * 1024;
@@ -521,11 +521,16 @@ function createWebApp({
     if (media.extension && media.extension !== "bin") {
       res.type(media.extension);
     }
+    const isHtmlExport = media.kind === "export" && media.extension === "html";
+    const disposition = isHtmlExport ? "attachment" : "inline";
     await new Promise((resolve, reject) => {
       res.sendFile(media.path, {
         acceptRanges: true,
         dotfiles: "allow",
-        headers: { "Content-Disposition": `inline; filename="${inlineFilename(media.name)}"` }
+        headers: {
+          "Content-Disposition": `${disposition}; filename="${inlineFilename(media.name)}"`,
+          ...(isHtmlExport ? { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox" } : {})
+        }
       }, (error) => {
         if (error?.status === 416) {
           res.set("Content-Range", error.headers?.["Content-Range"] || `bytes */${media.size}`);
@@ -963,8 +968,10 @@ function createWebApp({
     }
     const track = format === "midi" && ["bass", "drums", "melody"].includes(req.body?.chart?.midi_track)
       ? ` - ${req.body.chart.midi_track}` : "";
-    const filename = exportFilename(req.body?.chart?.title || "chord-chart", format === "midi" ? "mid" : format, true)
-      .replace(/\.mid$/, `${track}.mid`);
+    const ext = format === "midi" ? "mid" : format === "irealpro" ? "html" : format;
+    const filename = exportFilename(req.body?.chart?.title || "chord-chart", ext, true)
+      .replace(/\.mid$/, `${track}.mid`)
+      .replace(/\.html$/, format === "irealpro" ? " - iReal Pro.html" : ".html");
     const outputPath = storage.createGeneratedPath(`.part.${format}`);
     let exported;
     try {

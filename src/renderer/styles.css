@@ -3167,20 +3167,148 @@ table {
   overflow: hidden;
 }
 
-.ireal-chart {
+.bandstand-chart {
   background: #fff;
-  border: 1px solid #e2e2e2;
-  border-radius: 0;
+  border: 1px solid #d7dfdd;
+  border-radius: 6px;
   box-shadow: 0 2px 12px #0002;
-  color: #050505;
+  color: #111816;
   color-scheme: light;
   display: grid;
   font-family: "MuseJazz Text", "Segoe UI", sans-serif;
   font-synthesis: none;
-  gap: 2px;
-  max-width: 900px;
+  gap: 5px;
+  max-width: 960px;
   min-width: 580px;
-  padding: 12px 14px 14px 56px;
+  padding: 16px 18px 18px;
+}
+
+.bandstand-section-pill {
+  --sec-accent: #365458;
+  justify-self: start;
+  margin: 8px 0 1px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--sec-accent);
+  color: #fff;
+  font: 700 10.5px/1.45 "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  break-after: avoid;
+}
+.bandstand-section-pill:first-of-type { margin-top: 2px; }
+
+.bandstand-row {
+  --sec-accent: #365458;
+  --sec-bg: #f6f8f7;
+  --sec-border: #d5dedb;
+  display: grid;
+  grid-template-columns: repeat(var(--bars-per-line, 4), minmax(0, 1fr));
+  gap: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--sec-border);
+  border-left: 3.5px solid var(--sec-accent);
+  background: var(--sec-bg);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+[data-section-tone="intro"] { --sec-accent: #475569; --sec-bg: #f4f6f8; --sec-border: #d8dee6; }
+[data-section-tone="verse"] { --sec-accent: #2f6b53; --sec-bg: #f1f8f4; --sec-border: #cde0d7; }
+[data-section-tone="prechorus"] { --sec-accent: #62468a; --sec-bg: #f6f2fb; --sec-border: #dcd2eb; }
+[data-section-tone="chorus"] { --sec-accent: #a63d40; --sec-bg: #fdf2f2; --sec-border: #ebd0d1; }
+[data-section-tone="bridge"] { --sec-accent: #9a5b13; --sec-bg: #fdf7ee; --sec-border: #eadbc4; }
+[data-section-tone="interlude"] { --sec-accent: #1d6b7a; --sec-bg: #eff8fa; --sec-border: #c8dfe4; }
+[data-section-tone="outro"] { --sec-accent: #4a5568; --sec-bg: #f3f5f7; --sec-border: #d5dbe3; }
+
+.bandstand-measure {
+  align-items: stretch;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: #111816;
+  display: grid;
+  font-family: inherit;
+  grid-template-columns: 7px minmax(0, 1fr) auto 7px;
+  min-height: 50px;
+  padding: 2px 2px 4px;
+  position: relative;
+  text-align: left;
+  cursor: pointer;
+}
+.bandstand-measure:focus-visible { outline: 2px solid #266b63; outline-offset: -2px; }
+.bandstand-measure:hover { background: rgba(17, 24, 22, 0.05); }
+.bandstand-measure.selected { background: rgba(49, 130, 206, 0.16); }
+.bandstand-measure.active { background: rgba(234, 88, 12, 0.16); box-shadow: inset 0 -3px var(--sec-accent); }
+
+.bandstand-body { display: flex; flex-direction: column; min-width: 0; padding: 2px 4px 2px; }
+.bandstand-measure strong {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 25px;
+  font-weight: 400;
+  gap: 6px 14px;
+  justify-content: flex-start;
+  letter-spacing: 0;
+  line-height: 1.3;
+  min-width: 0;
+}
+.bandstand-measure strong.chord-beat-track { height: 38px; margin: 1px 2px; }
+.bandstand-chart .chord-beat-event { top: 3px; bottom: 0; }
+.bandstand-chart .chord-beat-event::after { display: none; }
+.bandstand-chart .chord-beat-tick { top: auto; height: 9px; bottom: 0; font-size: 8px; color: #58666c; border-color: #a9b5bb; }
+.bandstand-chart .chord-beat-track[data-beat-guides="false"] .chord-beat-tick { visibility: hidden; }
+.bandstand-chart .chord-beat-event.offset-label::before { top: auto; bottom: 2px; height: 4px; }
+
+.bandstand-lyrics {
+  color: #155bb6;
+  font: 500 10.5px/1.3 "Segoe UI", "Noto Sans CJK TC", system-ui, sans-serif;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bandstand-measure small {
+  align-self: center;
+  color: #4a5568;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding-left: 2px;
+}
+
+.bandstand-barline {
+  align-self: stretch;
+  color: #1a2422;
+  display: inline-flex;
+  font-size: 0;
+  margin: 5px 0;
+  position: relative;
+  width: 6px;
+}
+.bandstand-barline.left { justify-self: start; }
+.bandstand-barline.right { justify-self: end; }
+.bandstand-measure:not(:first-of-type) .bandstand-barline.left { visibility: hidden; }
+.bandstand-measure:first-of-type .bandstand-barline.left:not(.repeat) { visibility: hidden; }
+.bandstand-measure:last-of-type .bandstand-barline.right:not(.repeat) { visibility: hidden; }
+.bandstand-barline::before { background: rgba(26, 36, 34, 0.35); content: ""; display: block; height: 100%; width: 1.25px; }
+.bandstand-barline.repeat::before { background: #111816; width: 1.6px; }
+.bandstand-barline.repeat::after { background: #111816; border-radius: 1px; content: ""; display: block; height: 100%; margin-left: 2.5px; width: 2.5px; }
+
+.bandstand-measure em {
+  top: 2px;
+  color: #6b7b77;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 600;
+  position: absolute;
+  right: 6px;
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 .ireal-header {
@@ -3347,13 +3475,12 @@ table {
 
 /* Shared chart density, stable notation scale and playback state. */
 #chartPreview { --bars-per-line: 4; --chart-paper-width: 700px; scroll-behavior: smooth; }
-#chartPreview .ireal-row, #chartPreview .measure-grid-row { grid-template-columns: repeat(var(--bars-per-line), minmax(0, 1fr)); }
-#chartPreview > .ireal-chart, #chartPreview > .measure-grid-chart, #chartPreview > .chordpro-chart {
+#chartPreview .bandstand-row, #chartPreview .measure-grid-row { grid-template-columns: repeat(var(--bars-per-line), minmax(0, 1fr)); }
+#chartPreview > .bandstand-chart, #chartPreview > .measure-grid-chart, #chartPreview > .chordpro-chart {
   box-sizing: border-box; width: 100%; max-width: none; margin-inline: auto;
 }
-#chartPreview > .ireal-chart, #chartPreview > .measure-grid-chart { min-width: 0; }
-/* Compact chord-chart paper; timed events and all labels remain in the musical model. */
-#chartPreview > .ireal-chart { max-width:900px; }
+#chartPreview > .bandstand-chart, #chartPreview > .measure-grid-chart { min-width: 0; }
+#chartPreview > .bandstand-chart { max-width: 960px; }
 /* Keep the left badge in the row's vertical flow, with a zero-width
    reserved grid column. Long section names cannot overlap the next row. */
 #chartPreview .ireal-row:has(.ireal-section-label) {
@@ -3467,7 +3594,7 @@ table {
     border: 0 !important; background: white !important; transform: none !important;
   }
   #chartPreview { overflow: visible !important; display: block; width: var(--chart-paper-width); max-width: none; padding: 0; background: white !important; border: 0 !important; }
-  #chartPreview.hidden, #barsTable.hidden { display: none !important; } #chartPreview .ireal-chart { border: 0; box-shadow: none; padding: 0 0 0 52px; } #chartPreview .drum-controls{ display: none; }
+  #chartPreview.hidden, #barsTable.hidden { display: none !important; } #chartPreview .bandstand-chart { border: 0; box-shadow: none; padding: 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; } #chartPreview .drum-controls{ display: none; }
   #chartPreview button { print-color-adjust: exact; }
   #chartPreview .active, #chartPreview .selected { background: transparent !important; box-shadow: none !important; }
   #chartPreview .active::after { display: none; }
@@ -3891,9 +4018,9 @@ td input {
   .chart-lyrics-disclosure .lyrics-reference-panel { max-height:120px; border:0; padding:5px 8px; }
   .app-shell[data-chart-mixer="false"] #tableStemMixer { display:none!important; }
   .app-shell[data-chart-mode="read"] .chart-lyrics-disclosure { display:none; }
-  #chartPreview > :is(.alpha-chart,.ireal-chart,.measure-grid-chart,.chordpro-chart,.spreadsheet-chart,.numbered-chart) { zoom:var(--chart-zoom,1); }
+  #chartPreview > :is(.alpha-chart,.bandstand-chart,.measure-grid-chart,.chordpro-chart,.spreadsheet-chart,.numbered-chart) { zoom:var(--chart-zoom,1); }
   .app-shell[data-chart-detail="clean"] #chartPreview :is([data-beat-guides="false"] .chord-beat-tick,.alpha-chart-footer,.bass-beat-number) { visibility:hidden; }
-  .app-shell[data-chart-detail="detailed"] #chartPreview .ireal-chart .chord-beat-tick { visibility:visible; }
+  .app-shell[data-chart-detail="detailed"] #chartPreview .bandstand-chart .chord-beat-tick { visibility:visible; }
   .chart-inspector-scroll { min-height:0; overflow:auto; scrollbar-gutter:stable; background:#141a21; }
   .chart-inspector-scroll .chart-reason-content { overflow:visible; }
   .chart-inspector-scroll #transcriptionReview { margin:0 7px 8px; max-height:none; border:1px solid #36434d; border-radius:3px; }

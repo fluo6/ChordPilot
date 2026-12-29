@@ -913,6 +913,7 @@ fresh power(f, t) = max(0, current power(f, t)
             <button data-export="txt" type="button" disabled>TXT</button>
             <button data-export="csv" type="button" disabled>CSV</button>
             <button data-export="json" type="button" disabled>JSON</button>
+            <button data-export="irealpro" type="button" title="Export chord chart for iReal Pro (.html)" disabled>iReal Pro</button>
             <select id="musicxmlExportMode" aria-label="MusicXML score contents">
               <option value="chords">Chord chart</option>
               <option value="lead-sheet">Lead sheet (detected melody)</option>
@@ -1154,7 +1155,7 @@ fresh power(f, t) = max(0, current power(f, t)
           </div>
           <div class="chart-format-toolbar">
             <div class="chart-format-tabs" role="group" aria-label="Quick chart formats">
-              <button type="button" data-chart-format="ireal" aria-pressed="true">Chords</button>
+              <button type="button" data-chart-format="bandstand" aria-pressed="true">Chords</button>
               <button type="button" data-chart-format="bass" aria-pressed="false">Bass + TAB</button>
               <button type="button" data-chart-format="drums" aria-pressed="false">Drums</button>
               <button type="button" data-chart-format="melody" aria-pressed="false">Melody</button>
@@ -1162,7 +1163,7 @@ fresh power(f, t) = max(0, current power(f, t)
             <label class="renderer-picker" title="Views share chords, bars and playback; bass and drums add estimated instrument parts.">
               All formats
               <select id="chartRendererInput">
-                <option value="ireal" selected>Chord Chart</option>
+                <option value="bandstand" selected>Chord Chart</option>
                 <option value="table">Editable Table</option>
                 <option value="spreadsheet">Spreadsheet Chart</option>
                 <option value="grid">Measure Grid</option>

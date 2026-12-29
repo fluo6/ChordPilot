@@ -943,25 +943,46 @@ function renderMeasureGridPreview(container) {
   container.appendChild(grid);
 }
 
-function renderIrealPreview(container) {
+function bandstandSectionTone(label) {
+  const key = String(label || "").trim().toLowerCase();
+  if (!key) return "default";
+  if (key.includes("intro")) return "intro";
+  if (key.includes("pre")) return "prechorus";
+  if (key.includes("chorus") || key.includes("hook")) return "chorus";
+  if (key.includes("bridge")) return "bridge";
+  if (key.includes("solo") || key.includes("interlude") || key.includes("inst")) return "interlude";
+  if (key.includes("outro") || key.includes("coda") || key.includes("end")) return "outro";
+  if (key.includes("verse")) return "verse";
+  return "default";
+}
+
+function renderBandstandPreview(container) {
   const chart = document.createElement("div");
-  chart.className = "ireal-chart";
+  chart.className = "bandstand-chart";
   chart.appendChild(chordChartHeader());
 
-  let lastSection='';
+  let lastSection = "";
+  let currentTone = "default";
   chartRows().forEach((row) => {
-    const rowEl = document.createElement("div");
-    rowEl.className = "ireal-row";
-    if(row[0].section && row[0].sectionId!==lastSection) {
-      const section=document.createElement('span');
-      section.className='ireal-section-label';section.textContent=row[0].section;
-      section.title=row[0].section;rowEl.append(section);lastSection=row[0].sectionId;
+    const first = row[0];
+    if (first.section && first.sectionId !== lastSection) {
+      currentTone = bandstandSectionTone(first.section);
+      const heading = document.createElement("h3");
+      heading.className = "bandstand-section-pill";
+      heading.dataset.sectionTone = currentTone;
+      heading.textContent = first.section;
+      chart.appendChild(heading);
+      lastSection = first.sectionId;
     }
+    const rowEl = document.createElement("div");
+    rowEl.className = "bandstand-row";
+    rowEl.dataset.sectionTone = currentTone;
     row.forEach(({ bar, index }) => {
       const measure = document.createElement("button");
       measure.type = "button";
-      measure.className = "ireal-measure";
+      measure.className = "bandstand-measure";
       measure.dataset.index = String(index);
+      measure.dataset.sectionTone = currentTone;
       measure.classList.toggle("selected", index === state.selectedIndex);
       measure.classList.toggle("active", index === state.activeIndex);
       measure.title = `Bar ${displayedBarNumber(bar, index)} - ${formatSeconds(bar.start)}s`;
@@ -969,20 +990,33 @@ function renderIrealPreview(container) {
       enableMeasureChordKeyboard(measure, index);
 
       const leftBar = document.createElement("span");
-      leftBar.className = "ireal-barline left";
+      leftBar.className = "bandstand-barline left";
       leftBar.classList.toggle("repeat", Boolean(bar.repeat_start));
       leftBar.textContent = bar.repeat_start ? "|:" : "|";
+
+      const body = document.createElement("span");
+      body.className = "bandstand-body";
       const chord = document.createElement("strong");
       appendChordBeatTrack(chord, index, true);
+      body.appendChild(chord);
+      const lyricText = barLyricText(bar);
+      if (lyricText) {
+        const lyrics = document.createElement("span");
+        lyrics.className = "bandstand-lyrics";
+        lyrics.textContent = lyricText;
+        body.appendChild(lyrics);
+      }
+
       const rightBar = document.createElement("span");
-      rightBar.className = "ireal-barline right";
+      rightBar.className = "bandstand-barline right";
       rightBar.classList.toggle("repeat", repeatEndCount(bar.repeat_end) > 0);
       rightBar.textContent = repeatEndCount(bar.repeat_end) > 0 ? ":|" : "|";
+
       const number = document.createElement("em");
       number.textContent = displayedBarNumber(bar, index);
       const repeat = document.createElement("small");
       repeat.textContent = repeatEndCount(bar.repeat_end) > 1 ? `${repeatEndCount(bar.repeat_end)}x` : "";
-      measure.append(leftBar, chord, repeat, rightBar, number);
+      measure.append(leftBar, body, repeat, rightBar, number);
       rowEl.appendChild(measure);
     });
     chart.appendChild(rowEl);
@@ -1041,7 +1075,7 @@ function renderChartPreview() {
   if(typeof renderTranscriptionReview==='function') renderTranscriptionReview();
 
   if (typeof syncChartWorkspace === "function") syncChartWorkspace();
-  const renderer = state.chartRenderer || "ireal";
+  const renderer = state.chartRenderer || "bandstand";
   if(typeof updateSpreadsheetChartControls==='function') updateSpreadsheetChartControls();
   if(elements.barsPerLineInput) elements.barsPerLineInput.disabled=renderer==='table';
   const showTable = renderer === "table";
@@ -1067,8 +1101,8 @@ function renderChartPreview() {
     return;
   }
 
-  if (renderer === "ireal") {
-    renderIrealPreview(elements.chartPreview);
+  if (renderer === "bandstand" || renderer === "ireal") {
+    renderBandstandPreview(elements.chartPreview);
   } else if (renderer === "spreadsheet") {
     renderSpreadsheetChart(elements.chartPreview);
   } else if (renderer === "numbered") {
