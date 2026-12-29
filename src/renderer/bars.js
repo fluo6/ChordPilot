@@ -956,6 +956,92 @@ function bandstandSectionTone(label) {
   return "default";
 }
 
+function joinBandstandLyricTokens(tokens) {
+  let out = "";
+  for (const tok of tokens) {
+    if (!tok) continue;
+    if (!out) out = tok;
+    else if (/[A-Za-z0-9]$/.test(out) || /^[A-Za-z0-9]/.test(tok)) out += ` ${tok}`;
+    else out += tok;
+  }
+  return out;
+}
+
+function bandstandBarLyricCues(bar, index) {
+  if (!bar || bar.lyrics_source === "manual" || state.chart?.lyrics?.stale) return null;
+  const raw = Array.isArray(bar.lyric_events) ? bar.lyric_events : [];
+  const events = raw.filter(
+    (ev) => ev && typeof ev.text === "string" && ev.text.trim() && Number.isFinite(Number(ev.start))
+  );
+  if (!events.length) return null;
+
+  const barStart = Number(bar.start) || 0;
+  const barEnd = Math.max(barStart + 0.05, Number(barEndTime(index)) || barStart + 2);
+  const timing = chordBeatLayout(bar, barEnd, state.chart, chordEventsForBar(index));
+  const beats = Math.max(1, Number(timing?.beats) || 4);
+  const beatSec = (barEnd - barStart) / beats;
+  const chordOffsets = (timing?.events || [])
+    .map((item) => Number(item.offset) || 0)
+    .filter((off) => off > 0.35)
+    .sort((a, b) => a - b);
+
+  const groups = [];
+  for (const ev of events) {
+    const start = Number(ev.start);
+    const end = Math.max(start, Number(ev.end) || start);
+    const beat = Math.max(0, Math.min(beats - 0.01, (start - barStart) / beatSec));
+    let bucket = 0;
+    for (let k = 0; k < chordOffsets.length; k++) {
+      if (beat >= chordOffsets[k] - 0.38) bucket = k + 1;
+    }
+    const text = ev.text.trim();
+    if (!groups.length) {
+      groups.push({ bucket, beat, end, tokens: [text] });
+    } else {
+      const prev = groups[groups.length - 1];
+      const gapBeats = (start - prev.end) / beatSec;
+      if (bucket !== prev.bucket || (gapBeats >= 1.15 && beat >= 1.75)) {
+        groups.push({ bucket, beat, end, tokens: [text] });
+      } else {
+        prev.tokens.push(text);
+        prev.end = Math.max(prev.end, end);
+      }
+    }
+  }
+
+  const cues = [];
+  for (const g of groups) {
+    let slot;
+    let anchor;
+    if (g.bucket > 0 && chordOffsets[g.bucket - 1] !== undefined) {
+      slot = chordOffsets[g.bucket - 1];
+      anchor = "chord";
+    } else if (g.beat < 0.75) {
+      slot = 0;
+      anchor = "downbeat";
+    } else {
+      slot = Math.min(beats - 1, Math.max(0, Math.round(g.beat)));
+      if (chordOffsets.length && g.bucket === 0 && slot >= chordOffsets[0]) {
+        slot = Math.max(0, Math.floor(chordOffsets[0] - 0.5));
+      }
+      anchor = slot === 0 ? "downbeat" : "beat";
+    }
+    const text = joinBandstandLyricTokens(g.tokens);
+    if (cues.length && Math.abs(cues[cues.length - 1].slot - slot) < 0.05) {
+      cues[cues.length - 1].text = joinBandstandLyricTokens([cues[cues.length - 1].text, text]);
+    } else {
+      cues.push({ slot, anchor, text });
+    }
+  }
+
+  return cues.map((cue, idx) => {
+    const nextSlot = idx + 1 < cues.length ? cues[idx + 1].slot : beats;
+    const left = (cue.slot / beats) * 100;
+    const width = Math.max(100 / beats, ((Math.max(cue.slot + 0.5, nextSlot) - cue.slot) / beats) * 100);
+    return { ...cue, left, width: Math.min(100 - left, width) };
+  });
+}
+
 function renderBandstandPreview(container) {
   const chart = document.createElement("div");
   chart.className = "bandstand-chart";
@@ -999,12 +1085,29 @@ function renderBandstandPreview(container) {
       const chord = document.createElement("strong");
       appendChordBeatTrack(chord, index, true);
       body.appendChild(chord);
-      const lyricText = barLyricText(bar);
-      if (lyricText) {
+      const timedCues = bandstandBarLyricCues(bar, index);
+      if (timedCues && timedCues.length) {
         const lyrics = document.createElement("span");
-        lyrics.className = "bandstand-lyrics";
-        lyrics.textContent = lyricText;
+        lyrics.className = "bandstand-lyrics bandstand-lyrics-timed";
+        timedCues.forEach((cue) => {
+          const item = document.createElement("span");
+          item.className = "bandstand-lyric-cue";
+          item.dataset.anchor = cue.anchor;
+          item.style.left = `${+cue.left.toFixed(2)}%`;
+          item.style.width = `${+cue.width.toFixed(2)}%`;
+          item.textContent = cue.text;
+          item.title = cue.text;
+          lyrics.appendChild(item);
+        });
         body.appendChild(lyrics);
+      } else {
+        const lyricText = barLyricText(bar);
+        if (lyricText) {
+          const lyrics = document.createElement("span");
+          lyrics.className = "bandstand-lyrics";
+          lyrics.textContent = lyricText;
+          body.appendChild(lyrics);
+        }
       }
 
       const rightBar = document.createElement("span");

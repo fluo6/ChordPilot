@@ -3270,6 +3270,29 @@ table {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bandstand-lyrics-timed {
+  display: block;
+  height: 15px;
+  overflow: visible;
+  position: relative;
+}
+.bandstand-lyric-cue {
+  bottom: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 0 2px 0 3px;
+  position: absolute;
+  text-overflow: clip;
+  top: 0;
+  white-space: nowrap;
+}
+.bandstand-lyric-cue[data-anchor="downbeat"] {
+  background: linear-gradient(to bottom, rgba(21, 91, 182, 0.32) 0 100%) left top / 1px 100% no-repeat;
+}
+.bandstand-lyric-cue[data-anchor="chord"],
+.bandstand-lyric-cue[data-anchor="beat"] {
+  background: linear-gradient(to bottom, rgba(21, 91, 182, 0.48) 0 3.5px, transparent 3.5px) left top / 1px 100% no-repeat;
+}
 
 .bandstand-measure small {
   align-self: center;

@@ -89,3 +89,81 @@ test("renderBandstandPreview renders section colour pills, bars, and aligned lyr
   assert.equal(body.children[1].className, "bandstand-lyrics");
   assert.equal(body.children[1].textContent, "California Baby");
 });
+
+test("renderBandstandPreview anchors word-timed lyric_events to bar beats and mid-bar chord changes", () => {
+  const makeEl = (tag) => ({
+    tagName: tag.toUpperCase(),
+    className: "",
+    dataset: {},
+    style: {},
+    children: [],
+    textContent: "",
+    title: "",
+    classList: {
+      set: new Set(),
+      toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); },
+      add(c) { this.set.add(c); },
+      contains(c) { return this.set.has(c); }
+    },
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); return node; },
+    addEventListener() {},
+    setAttribute() {},
+  });
+  const container = makeEl("div");
+  const bars = [
+    {
+      start: 0,
+      section: "Verse 1",
+      chord: "Gm7",
+      chord_events: [
+        { start: 0, end: 1, chord: "Gm7" },
+        { start: 1, end: 2, chord: "Csus4" },
+      ],
+      lyrics: "黑漆漆的眼",
+      lyrics_source: "auto",
+      lyric_events: [
+        { start: 0.05, end: 0.4, text: "黑漆" },
+        { start: 1.02, end: 1.7, text: "漆的眼" },
+      ],
+    },
+  ];
+  const { renderBandstandPreview } = loadScript(
+    "src/renderer/bars.js",
+    ["renderBandstandPreview"],
+    {
+      state: { chart: { title: "California Baby", tempo: 130, key: "F", bars }, selectedIndex: 0, activeIndex: -1, barsPerLine: 4 },
+      elements: {},
+      document: { createElement: makeEl },
+      hasChart: () => true,
+      chartDisplayTitle: () => "California Baby",
+      chartKeyText: () => "F",
+      formatSeconds: (v) => String(v),
+      selectBar() {},
+      barChordEvents: (bar) => bar.chord_events,
+      barEndTime: () => 2,
+      isShortChartCarry: () => false,
+      chordBeatLayout: (_bar, _end, _chart, evs) => ({
+        beats: 4,
+        labels: [1, 2, 3, 4],
+        anchors: [0, 0.5, 1, 1.5, 2],
+        events: evs.map((event, eventIndex) => ({
+          event, eventIndex, offset: eventIndex * 2, duration: 2, left: eventIndex * 50, width: 50
+        })),
+      }),
+      formatChordDisplay: (s) => s,
+    }
+  );
+  renderBandstandPreview(container);
+  const measure = container.children[0].children.find((n) => n.className === "bandstand-row").children[0];
+  const lyrics = measure.children[1].children[1];
+  assert.equal(lyrics.className, "bandstand-lyrics bandstand-lyrics-timed");
+  assert.equal(lyrics.children.length, 2);
+  assert.deepEqual(
+    lyrics.children.map((c) => [c.textContent, c.dataset.anchor, c.style.left, c.style.width]),
+    [
+      ["黑漆", "downbeat", "0%", "50%"],
+      ["漆的眼", "chord", "50%", "50%"],
+    ]
+  );
+});

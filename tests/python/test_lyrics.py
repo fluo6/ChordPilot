@@ -219,6 +219,54 @@ class LyricsTests(unittest.TestCase):
         with patch.object(chordpilot_audio, "load_audio", side_effect=RuntimeError("no ffmpeg")):
             self.assertEqual(lyrics_mod.load_lyrics_audio(target), str(target))
 
+    def test_faster_whisper_extracts_merged_word_timestamps(self):
+        words = [
+            types.SimpleNamespace(start=0.2, end=0.45, word=" Cal"),
+            types.SimpleNamespace(start=0.45, end=0.7, word="ifornia"),
+            types.SimpleNamespace(start=0.75, end=1.0, word=" baby,"),
+        ]
+        seg = types.SimpleNamespace(start=0.2, end=1.0, text="California baby", words=words, no_speech_prob=0.1, avg_logprob=-0.2)
+
+        class FakeModel:
+            def __init__(self, *args, **kwargs):
+                pass
+            def transcribe(self, audio, **kwargs):
+                self.kwargs = kwargs
+                return [seg], types.SimpleNamespace(language="en")
+
+        fake = FakeModel()
+        fake_mod = types.SimpleNamespace(WhisperModel=lambda *a, **k: fake)
+        with patch.dict(sys.modules, {"faster_whisper": fake_mod}), \
+             patch.object(lyrics_mod, "load_lyrics_audio", return_value=[0]), \
+             patch.object(lyrics_mod, "resolve_lyrics_device", return_value="cpu"):
+            lines, _lang = lyrics_mod.transcribe_with_faster_whisper(Path("v.wav"), "small", 5.0, "en")
+        self.assertTrue(fake.kwargs["word_timestamps"])
+        self.assertEqual(lines[0]["words"], [
+            {"start": 0.2, "end": 0.7, "text": "California"},
+            {"start": 0.75, "end": 1.0, "text": "baby"},
+        ])
+
+    def test_apply_lyrics_splits_word_timestamps_across_bars_and_snaps_phrase_pickup(self):
+        bars = [{"start": 0.0}, {"start": 2.0}, {"start": 4.0}]
+        lines = [{
+            "start": 1.6,
+            "end": 4.8,
+            "text": "每次逗留时候",
+            "words": [
+                {"start": 1.65, "end": 1.95, "text": "每"},
+                {"start": 2.1, "end": 2.5, "text": "次"},
+                {"start": 3.2, "end": 3.6, "text": "逗"},
+                {"start": 4.1, "end": 4.7, "text": "留时候"},
+            ],
+        }]
+        apply_lyrics_to_bars(bars, lines, 6.0)
+        self.assertEqual(bars[0]["lyrics"], "")
+        self.assertEqual(bars[1]["lyrics"], "每次逗")
+        self.assertEqual([ev["text"] for ev in bars[1]["lyric_events"]], ["每", "次", "逗"])
+        self.assertEqual(bars[1]["lyric_events"][0]["start"], 2.0)
+        self.assertEqual(bars[2]["lyrics"], "留时候")
+        self.assertEqual([ev["text"] for ev in bars[2]["lyric_events"]], ["留时候"])
+
 
 if __name__ == "__main__":
     unittest.main()
